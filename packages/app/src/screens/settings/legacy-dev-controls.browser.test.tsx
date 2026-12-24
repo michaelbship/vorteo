@@ -7,6 +7,7 @@ import type { DevEnvironmentStatus } from "@getpaseo/protocol/dev-environment";
 const fixture = vi.hoisted(() => ({
   readDev: vi.fn<() => Promise<DevEnvironmentStatus>>(),
   changeDev: vi.fn<(input: unknown) => Promise<DevEnvironmentStatus>>(),
+  retireExecutionEnvironment: vi.fn<(serverId: string) => Promise<void>>(() => Promise.resolve()),
 }));
 
 const ownerClient = {
@@ -43,6 +44,9 @@ vi.mock("@/execution-installation/policy", () => ({
 }));
 
 vi.mock("@/runtime/host-runtime", () => ({
+  getHostRuntimeStore: () => ({
+    retireExecutionEnvironment: (serverId: string) => fixture.retireExecutionEnvironment(serverId),
+  }),
   useHosts: () => [{ serverId: "host-1", label: "Home Host" }],
   useHostRuntimeSnapshot: () => ({ connectionStatus: "online" }),
 }));
@@ -74,6 +78,8 @@ beforeEach(async () => {
   vi.stubGlobal("React", React);
   fixture.readDev.mockReset();
   fixture.changeDev.mockReset();
+  fixture.retireExecutionEnvironment.mockReset();
+  fixture.retireExecutionEnvironment.mockResolvedValue(undefined);
   await page.viewport(1280, 800);
 });
 
@@ -141,10 +147,23 @@ test("a blocked move can retry without excluding conflicts or retiring Dev", asy
       },
     },
   };
+  const moved = {
+    ...previous,
+    revision: "staged",
+    migration: {
+      stage: "migrated" as const,
+      result: {
+        ...previous.migration!.result!,
+        conflictsCount: 0,
+        conflictPaths: [],
+        registryImportPending: true,
+      },
+    },
+  };
   fixture.readDev.mockResolvedValue(previous);
   fixture.changeDev
     .mockResolvedValueOnce({ ...previous, revision: "fresh" })
-    .mockResolvedValueOnce(previous);
+    .mockResolvedValueOnce(moved);
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -165,4 +184,35 @@ test("a blocked move can retry without excluding conflicts or retiring Dev", asy
       [{ action: "inspect-migration", revision: "previous" }],
       [{ action: "migrate-data", revision: "fresh", recoverLegacyHistory: true }],
     ]);
+  await expect.element(page.getByTestId("dev-migration-check-import")).toBeVisible();
+  expect(document.querySelector('[data-testid="dev-migration-delete-container"]')).toBeNull();
+
+  const applied = {
+    ...moved,
+    revision: "applied",
+    migration: {
+      ...moved.migration,
+      result: { ...moved.migration.result, registryImportPending: false },
+    },
+  };
+  fixture.readDev.mockResolvedValue(applied);
+  await page.getByTestId("dev-migration-check-import").click();
+  fixture.changeDev
+    .mockResolvedValueOnce({ ...applied, revision: "checked" })
+    .mockResolvedValueOnce({ state: "removed", revision: "removed", environmentId: "srv_dev_old" });
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  try {
+    await page.getByTestId("dev-migration-delete-container").click();
+    await expect
+      .poll(() => fixture.changeDev.mock.calls.slice(2))
+      .toEqual([
+        [{ action: "inspect-migration", revision: "applied" }],
+        [{ action: "remove", revision: "checked", confirmRemoval: true }],
+      ]);
+    await expect
+      .poll(() => fixture.retireExecutionEnvironment.mock.calls)
+      .toEqual([["srv_dev_old"]]);
+  } finally {
+    confirm.mockRestore();
+  }
 });

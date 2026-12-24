@@ -360,6 +360,33 @@ describe("paseo daemon bootstrap", () => {
     });
     const staticDir = path.join(paseoHomeRoot, "static");
     await mkdir(staticDir);
+    const seedLogger = pino({ level: "silent" });
+    const registryDir = path.join(paseoHomeRoot, ".paseo", "projects");
+    const timestamp = new Date().toISOString();
+    await new FileBackedProjectRegistry(path.join(registryDir, "projects.json"), seedLogger).upsert(
+      createPersistedProjectRecord({
+        projectId: "prj_artifacts",
+        rootPath: agentCwd,
+        kind: "non_git",
+        displayName: "artifacts",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }),
+    );
+    await new FileBackedWorkspaceRegistry(
+      path.join(registryDir, "workspaces.json"),
+      seedLogger,
+    ).upsert(
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_artifacts",
+        projectId: "prj_artifacts",
+        cwd: agentCwd,
+        kind: "directory",
+        displayName: "artifacts",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }),
+    );
     const options = { paseoHomeRoot, staticDir, cleanup: false };
     const first = await createTestPaseoDaemon(options);
     let agentId: string;

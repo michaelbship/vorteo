@@ -9,6 +9,21 @@ const { compileModsAsync } = requireFromExpoCli(
   "@expo/config-plugins/build/plugins/mod-compiler.js",
 );
 
+const { getConfig } = requireFromExpoCli("@expo/config");
+const { getAsyncRoutesFromExpoConfig } = requireFromExpoCli(
+  "./build/src/start/server/middleware/metroOptions.js",
+);
+
+it("uses asynchronous routes on web while keeping iOS and Android synchronous", () => {
+  const { exp } = getConfig(__dirname);
+  expect(exp.experiments.typedRoutes).toBe(true);
+  for (const mode of ["development", "production"]) {
+    expect(getAsyncRoutesFromExpoConfig(exp, mode, "web")).toBe(true);
+    expect(getAsyncRoutesFromExpoConfig(exp, mode, "ios")).toBe(false);
+    expect(getAsyncRoutesFromExpoConfig(exp, mode, "android")).toBe(false);
+  }
+});
+
 interface ManifestEntry {
   $: Record<string, string>;
 }
@@ -140,5 +155,73 @@ describe("hardware keyboard scene integration", () => {
       configured.indexOf(".observing(window)"),
     );
     expect(configureHardwareKeyboardAppDelegate(configured)).toBe(configured);
+  });
+});
+
+// The manifest is inlined into the web entry and parsed on every native start. Large text
+// (the release notes, xterm's stylesheet) reaches the app through Metro's transformer
+// instead, as modules imported on demand (bundled-text-modules.cjs).
+describe("bundled text modules", () => {
+  const path = require("node:path");
+  const { readFileSync } = require("node:fs");
+  const transformer = require("./metro-babel-transformer.cjs");
+  const { BUNDLED_TEXT_MODULES } = require("./bundled-text-modules.cjs");
+  const generate = require("@babel/generator").default;
+
+  function bundledExport(filename: string): unknown {
+    const { ast } = transformer.transform({
+      filename,
+      src: 'export default "";',
+      plugins: [],
+      options: {
+        projectRoot: __dirname,
+        dev: false,
+        hot: false,
+        minify: false,
+        platform: "web",
+        type: "module",
+        customTransformOptions: {},
+        enableBabelRCLookup: true,
+      },
+    });
+    const exports: { default?: unknown } = {};
+    new Function("exports", generate(ast).code)(exports);
+    return exports.default;
+  }
+
+  it("keep the release notes out of the app manifest", () => {
+    const { default: config } = require("./app.config.js");
+    expect(config.expo.extra).not.toHaveProperty("vorteoChangelog");
+    expect(JSON.stringify(config).length).toBeLessThan(64 * 1024);
+    expect(require("./metro.config.cjs").transformer.babelTransformerPath).toBe(
+      require.resolve("./metro-babel-transformer.cjs"),
+    );
+  });
+
+  it.each([...BUNDLED_TEXT_MODULES])("bundle %s as the text of %s", (module, source) => {
+    const text = readFileSync(source, "utf8");
+    expect(text.length).toBeGreaterThan(0);
+    expect(bundledExport(path.relative(__dirname, module))).toBe(text);
+  });
+
+  it("leave every other module's source alone", () => {
+    expect(bundledExport("src/changelog/internal/other-module.ts")).toBe("");
+    // Same name, but not a file on disk (a virtual module): an ordinary module.
+    expect(bundledExport("virtual/release-notes-text.ts")).toBe("");
+  });
+});
+
+// The app renders Markdown with math off, but the web renderer's KaTeX loader holds a
+// literal require that would otherwise put all of KaTeX in the web bundle.
+it("resolves the web Markdown renderer's KaTeX to an empty module", () => {
+  const path = require("node:path");
+  const katexLoader = path.join(
+    path.dirname(require.resolve("react-native-enriched-markdown/package.json")),
+    "src/web/katex.ts",
+  );
+  const { resolver } = require("./metro.config.cjs");
+
+  expect(resolver.resolveRequest({ originModulePath: katexLoader }, "katex", "web")).toEqual({
+    type: "empty",
   });
 });

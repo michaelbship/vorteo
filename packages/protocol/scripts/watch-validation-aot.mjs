@@ -41,9 +41,24 @@ async function collectSourceFiles(dir, protocolSrcDir) {
   return files;
 }
 
+async function generatorInputs(root) {
+  const src = join(root, "src");
+  const files = await collectSourceFiles(src, src);
+  for (const name of ["codegen/schemas.ts", "scripts/generate-validation-aot.mjs"]) {
+    const file = join(root, name);
+    try {
+      await stat(file);
+      files.push(file);
+    } catch (error) {
+      // Isolated test fixtures can omit the compiler and schema entry point.
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+  return files;
+}
+
 async function fingerprintSources(root = packageRoot) {
-  const protocolSrcDir = join(root, "src");
-  const files = await collectSourceFiles(protocolSrcDir, protocolSrcDir);
+  const files = await generatorInputs(root);
   const stats = await Promise.all(
     files.sort().map(async (file) => {
       const fileStat = await stat(file);
@@ -56,7 +71,7 @@ async function fingerprintSources(root = packageRoot) {
 
 /**
  * True when any generated AOT validator file is missing or older than a non-generated protocol
- * source file (or the generator script itself). Ensures startup after git pull/merge/checkout
+ * source file, schema entry point or generator script. Ensures startup after git pull/merge/checkout
  * never leaves ws-outbound.aot.ts out of sync with ws-outbound-schema-metadata.ts.
  */
 export async function isGeneratedAotStale(root = packageRoot) {
@@ -71,17 +86,7 @@ export async function isGeneratedAotStale(root = packageRoot) {
   }
   const oldestOutputMtime = Math.min(...outputMtimes);
 
-  const protocolSrcDir = join(root, "src");
-  const sourceFiles = await collectSourceFiles(protocolSrcDir, protocolSrcDir);
-  const generatorScript = join(root, "scripts/generate-validation-aot.mjs");
-  try {
-    await stat(generatorScript);
-    sourceFiles.push(generatorScript);
-  } catch {
-    // Optional in isolated test fixtures.
-  }
-
-  for (const file of sourceFiles) {
+  for (const file of await generatorInputs(root)) {
     const info = await stat(file);
     if (info.mtimeMs > oldestOutputMtime) {
       return true;
@@ -91,8 +96,7 @@ export async function isGeneratedAotStale(root = packageRoot) {
 }
 
 function runGenerateSync(root = packageRoot) {
-  const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
-  execFileSync(npmCommand, ["run", "generate:validators"], {
+  execFileSync(process.execPath, [join(root, "scripts", "generate-validation-aot.mjs")], {
     cwd: root,
     stdio: "inherit",
   });
@@ -105,14 +109,31 @@ function runGenerate() {
   }
 
   generateInFlight = true;
-  const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
-  const child = spawn(npmCommand, ["run", "generate:validators"], {
-    cwd: packageRoot,
-    stdio: "inherit",
+  let settled = false;
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    generateInFlight = false;
+    if (generateAgain) {
+      generateAgain = false;
+      runGenerate();
+    }
+  };
+  const child = spawn(
+    process.execPath,
+    [join(packageRoot, "scripts", "generate-validation-aot.mjs")],
+    {
+      cwd: packageRoot,
+      stdio: "inherit",
+    },
+  );
+
+  child.on("error", (error) => {
+    console.error("validation AOT generation failed to start", error);
+    finish();
   });
 
   child.on("exit", (code, signal) => {
-    generateInFlight = false;
     if (code !== 0) {
       console.error(
         signal
@@ -120,11 +141,7 @@ function runGenerate() {
           : `validation AOT generation failed with exit code ${code}`,
       );
     }
-
-    if (generateAgain) {
-      generateAgain = false;
-      runGenerate();
-    }
+    finish();
   });
 }
 
@@ -140,12 +157,18 @@ async function poll() {
   }
 }
 
+function schedulePoll() {
+  setTimeout(() => {
+    void poll().finally(schedulePoll);
+  }, pollIntervalMs);
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  currentFingerprint = await fingerprintSources();
   if (await isGeneratedAotStale(packageRoot)) {
     console.log("Generated validation AOT files are stale; regenerating before watching...");
     runGenerateSync(packageRoot);
   }
-  currentFingerprint = await fingerprintSources();
   console.log("Watching protocol schema sources for validation AOT changes...");
-  setInterval(poll, pollIntervalMs);
+  schedulePoll();
 }

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import type { ProviderOverride } from "@getpaseo/protocol/provider-config";
-import { getClaudeManifestModels } from "../providers/claude/model-manifest.js";
 import type { StoredAgentRecord } from "../agent-storage.js";
 import { hasAccountOrderCandidate, type AccountOrderTurnOptions } from "./owner-send.js";
 import { readSharedAccountOrder } from "./shared-order.js";
@@ -12,7 +11,7 @@ import { readSharedAccountOrder } from "./shared-order.js";
 
 const NOW = Date.parse("2026-12-10T20:00:00.000Z");
 const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
-const MODEL = getClaudeManifestModels()[0]!.id;
+const MODEL = "claude-opus-5-5";
 
 /** A Claude account as Settings connects it: no `installationAccountId`. */
 function connected(label: string, order: number): ProviderOverride {
@@ -101,5 +100,114 @@ describe("where a thread may move when its account is out", () => {
     ["a plan other than Pro or Max", { binding: plain, planLabel: "Team" }],
   ])("never moves to %s", async (_name, destination) => {
     expect(await hasAccountOrderCandidate(options(destination), onHome)).toBe(false);
+  });
+});
+
+// Every provider family moves between its own accounts by the same rule, with nothing written
+// for it: the destination is an account of the thread's family, not a gateway, whose fresh reading
+// shows room for the thread's model. A move outside Claude starts a new session from a summary,
+// so it waits until the provider has refused the thread at its usage limit.
+const GEMINI = "gemini-test";
+interface Window {
+  id: string;
+  remainingPct: number;
+  antigravityModelGroup?: string;
+}
+const gemini = (remainingPct: number): Window => ({
+  id: "gemini-5h",
+  remainingPct,
+  antigravityModelGroup: "gemini",
+});
+// The pool for other vendors' models through the same account, used up.
+const thirdPartyOut: Window = {
+  id: "3p-5h",
+  remainingPct: 0,
+  antigravityModelGroup: "third_party",
+};
+
+function familyOptions(input: {
+  next: ProviderOverride;
+  home?: Window[];
+  /** null: the destination has no usage reading. */
+  nextReading?: Window[] | null;
+}): AccountOrderTurnOptions {
+  const config = {
+    accountOrderMoves: { enabled: true, afterLast: "wait" },
+    providers: {
+      "google-home": { extends: "antigravity", label: "Home", order: 0 },
+      next: input.next,
+    },
+  } as unknown as MutableDaemonConfig;
+  const reading = (providerId: string, windows: Window[]) => ({
+    providerId,
+    displayName: providerId,
+    status: "available" as const,
+    fetchedAt: at(-1),
+    windows: windows.map((window) => ({ ...window, label: window.id, resetsAt: at(5 * 60) })),
+  });
+  const nextReading =
+    input.nextReading === undefined ? [gemini(80), thirdPartyOut] : input.nextReading;
+  return {
+    store: { read: async () => readSharedAccountOrder(config) },
+    getSettings: () => config,
+    readUsage: () => ({
+      fetchedAt: at(-1),
+      providers: [
+        reading("google-home", input.home ?? [gemini(0)]),
+        ...(nextReading ? [reading("next", nextReading)] : []),
+      ],
+    }),
+    readProviders: async () =>
+      ["google-home", "next"].map((provider) => ({
+        provider,
+        enabled: true,
+        status: "ready",
+        models: [{ id: GEMINI }, { id: MODEL }],
+      })),
+    switchDependencies: {
+      agentManager: { isAccountQuotaAllowed: async () => ({ allowed: true }) },
+    },
+    now: () => NOW,
+  } as unknown as AccountOrderTurnOptions;
+}
+
+/** A thread on Home that its provider refused at a usage limit five minutes ago. */
+const onGoogleHome = {
+  id: "thread",
+  provider: "google-home",
+  cwd: "/tmp/fixture/workspace",
+  config: { model: GEMINI, usageLimitHold: { stoppedAt: at(-5), attempts: 0 } },
+} as unknown as StoredAgentRecord;
+const sibling: ProviderOverride = { extends: "antigravity", label: "Next", order: 0.01 };
+
+describe("where a thread of another provider family may move when its account is out", () => {
+  it("moves to the next account of its own family whose reading shows room for its model", async () => {
+    // The destination's pool for other vendors' models is used up; the thread's own is not.
+    expect(await hasAccountOrderCandidate(familyOptions({ next: sibling }), onGoogleHome)).toBe(
+      true,
+    );
+  });
+
+  it.each<[string, Parameters<typeof familyOptions>[0]]>([
+    ["onto a gateway", { next: { ...sibling, gateway: { id: "next" } } as ProviderOverride }],
+    [
+      "onto an account of another family",
+      { next: plain, nextReading: [{ id: "weekly", remainingPct: 90 }] },
+    ],
+    ["onto an account with no usage reading", { next: sibling, nextReading: null }],
+    [
+      "onto an account whose own pool for the model is out",
+      { next: sibling, nextReading: [gemini(0)] },
+    ],
+  ])("never moves %s", async (_name, input) => {
+    expect(await hasAccountOrderCandidate(familyOptions(input), onGoogleHome)).toBe(false);
+  });
+
+  it("never moves on a reading alone, before the provider has refused the thread", async () => {
+    const unrefused = {
+      ...onGoogleHome,
+      config: { model: GEMINI },
+    } as unknown as StoredAgentRecord;
+    expect(await hasAccountOrderCandidate(familyOptions({ next: sibling }), unrefused)).toBe(false);
   });
 });

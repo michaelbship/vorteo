@@ -1,8 +1,9 @@
 import { workerHoldOf, type WorkerHold } from "@getpaseo/protocol/worker-finish";
 import type { Agent } from "@/stores/session-store";
-import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
+import type { SidebarStateBucket, SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { deriveSidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { providerSubagentLifecycleStatus } from "./provider-store";
+import type { BulkArchiveMode } from "./archive-finished";
 import type { PaseoSubagentRow, SubagentRow } from "./select";
 
 /** What the reader would do about a row, which is how the card orders, counts and clears it. */
@@ -18,8 +19,15 @@ export type ManagedWorkerFacts = Pick<PaseoSubagentRow, "status" | "turn"> & {
   pendingPermissionCount?: number;
   openQuestionCount?: number;
   recordedWait?: boolean;
+  /** Its checklist's state: a confirmed wait, open tasks with none, or nothing open. */
+  taskState?: PaseoSubagentRow["taskState"];
+  usageLimitHeld?: boolean;
+  /** Concise reason why this worker is held in a waiting state (for row tooltips). */
+  waitReason?: string | null;
   /** A worker it started, which an archive of it would take along, is not finished. */
   unfinishedBelow?: boolean;
+  /** A descendant that archiving this worker would take along is still running or needs input. */
+  hasRunningBelow?: boolean;
   /** Its host does not advertise the shared rule, so the card judges it by main's rule. */
   mainFinishRule?: boolean;
 };
@@ -40,19 +48,36 @@ export function managedWorkerHold(worker: ManagedWorkerFacts): WorkerHold | null
     pendingPermissionCount: worker.pendingPermissionCount ?? 0,
     openQuestionCount: worker.openQuestionCount ?? 0,
     recordedWait: worker.recordedWait ?? false,
+    usageLimitHeld: worker.usageLimitHeld,
   });
 }
 
-export function managedWorkerBucket(worker: ManagedWorkerFacts): SidebarStateBucket {
+export function managedWorkerBucket(worker: ManagedWorkerFacts): SidebarStatusKeyState {
   const hold = managedWorkerHold(worker);
   if (hold === "needs_you") return "needs_input";
   // A worker keeps the error of a failed turn after its idle session is released (`closed`).
   if (hold === "failed") return "failed";
   if (hold === "working" && worker.turn.phase === "open") return "running";
+  if (hold === "waiting" && worker.usageLimitHeld) return "quota_held";
+  // A blocked task keeps the worker's record from being archived, but proves no wait: unless an
+  // owner question blocks it, the worker reads as Unfinished. Its group is unchanged.
+  if (
+    hold === "waiting" &&
+    worker.taskState === "unfinished" &&
+    isTaskOnlyWait(worker.waitReason)
+  ) {
+    return "unfinished";
+  }
+  if (hold === "waiting" || (hold === null && worker.unfinishedBelow)) return "waiting";
   return deriveSidebarStateBucket({
     status: worker.status === "running" ? "idle" : worker.status,
     requiresAttention: false,
   });
+}
+
+/** The wait reason a blocked task alone gives (`describeOwnWaitReason`); a Review item waits. */
+function isTaskOnlyWait(reason: string | null | undefined): boolean {
+  return reason === "blocked task";
 }
 
 export function managedWorkerGroup(worker: ManagedWorkerFacts): SubagentRowGroup {
@@ -79,9 +104,9 @@ function mainManagedBucket(worker: ManagedWorkerFacts): SidebarStateBucket {
   });
 }
 
-function groupOfBucket(bucket: SidebarStateBucket, finished: boolean): SubagentRowGroup {
+function groupOfBucket(bucket: SidebarStatusKeyState, finished: boolean): SubagentRowGroup {
   if (bucket === "needs_input" || bucket === "failed") return "needsYou";
-  if (bucket === "running") return "working";
+  if (bucket === "running" || bucket === "waiting") return "working";
   return finished ? "finished" : "working";
 }
 
@@ -100,7 +125,7 @@ function mainRowBucket(row: SubagentRow): SidebarStateBucket {
   });
 }
 
-export function subagentRowBucket(row: SubagentRow): SidebarStateBucket {
+export function subagentRowBucket(row: SubagentRow): SidebarStatusKeyState {
   if (row.mainFinishRule) return mainRowBucket(row);
   if (row.kind === "paseo") return managedWorkerBucket(row);
   return deriveSidebarStateBucket({
@@ -128,4 +153,45 @@ export function isClearableSubagent(row: SubagentRow): boolean {
   // shares the workspace.
   if (row.kind === "paseo" && row.ownWorker === false) return false;
   return subagentRowGroup(row) === "finished";
+}
+
+/** A row's place on the card, as the Threads card marks it (`select.ts`). */
+interface BulkArchiveRowFacts extends ManagedWorkerFacts {
+  /** False for another thread of the workspace that is not this thread's worker. */
+  ownWorker?: boolean;
+  /** True for the thread the card belongs to. */
+  current?: boolean;
+}
+
+/**
+ * Whether a worker may be archived by an explicit, confirmed bulk sweep ("Archive failed" or
+ * "Archive all stopped"). An allow list: every condition must hold, and anything not named here
+ * keeps the worker. Bulk archive takes the workers below a worker without checking them, so a
+ * worker with anything unfinished below it is kept.
+ */
+export function isManagedWorkerBulkArchivable(
+  worker: BulkArchiveRowFacts,
+  mode: BulkArchiveMode,
+): boolean {
+  if (worker.ownWorker === false || worker.current === true) return false;
+  if (worker.turn.phase === "open" || worker.hasRunningBelow || worker.unfinishedBelow) {
+    return false;
+  }
+  const hold = managedWorkerHold(worker);
+  if (mode === "failed") return hold === "failed";
+  return hold === null || hold === "failed";
+}
+
+/** Rows "Archive failed" may archive, or provider rows "Hide failed" may hide. */
+export function isBulkArchivableFailedSubagent(row: SubagentRow): boolean {
+  if (row.kind === "provider") return row.status === "failed";
+  return isManagedWorkerBulkArchivable(row, "failed");
+}
+
+/** Rows "Archive all stopped" may archive: finished or failed workers of this thread only. */
+export function isBulkArchivableStoppedSubagent(row: SubagentRow): boolean {
+  if (row.kind === "provider") {
+    return row.status === "completed" || row.status === "failed" || row.status === "canceled";
+  }
+  return isManagedWorkerBulkArchivable(row, "stopped");
 }

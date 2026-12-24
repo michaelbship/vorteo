@@ -6,7 +6,9 @@ import {
   aggregateSidebarStateBuckets,
   cornerStateMark,
   deriveSidebarStateBucket,
+  resolveWorkspaceStatusState,
   type SidebarStateBucket,
+  type SidebarStatusKeyState,
   STATUS_BUCKET_ORDER,
   STATUS_KEY_ORDER,
   statusKeyEntries,
@@ -138,7 +140,24 @@ describe("statusKeyEntries", () => {
 
   it("keeps the states a mark can show in the order the status groups use", () => {
     const shown = statusKeyEntries("waiting").map((entry) => entry.state);
-    expect(shown.filter((state) => state !== "waiting")).toEqual(STATUS_BUCKET_ORDER);
+    const quiet = new Set(["waiting", "quota_held", "unfinished"]);
+    const buckets = shown.filter((state) => !quiet.has(state));
+    expect(buckets).toEqual(STATUS_BUCKET_ORDER);
+    expect(shown.slice(-4)).toEqual(["waiting", "quota_held", "unfinished", "done"]);
+  });
+});
+
+describe("resolveWorkspaceStatusState", () => {
+  it.each<{ bucket: SidebarStateBucket; threads: SidebarStatusKeyState[]; state: string }>([
+    { bucket: "done", threads: ["unfinished", "done"], state: "unfinished" },
+    { bucket: "done", threads: ["unfinished", "quota_held"], state: "quota_held" },
+    { bucket: "done", threads: ["unfinished", "waiting"], state: "waiting" },
+    { bucket: "attention", threads: ["unfinished", "attention"], state: "attention" },
+    { bucket: "running", threads: ["unfinished"], state: "running" },
+  ])("$threads on a $bucket workspace shows $state", ({ bucket, threads, state }) => {
+    expect(resolveWorkspaceStatusState({ bucket, threadStates: threads, reviewTaskCount: 0 })).toBe(
+      state,
+    );
   });
 });
 

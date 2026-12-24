@@ -6,7 +6,8 @@ import {
 import { hexColorWithAlpha, opaqueHexColor } from "@/utils/color";
 import { Platform } from "react-native";
 import { resolveAppearanceFont } from "./appearance-font";
-import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight";
+import { resolveThemeDepth, type DeclaredDepth } from "./depth";
+import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight/colors";
 
 /** Internal rules retain the border hue at just over half its opacity. */
 function internalDividerColor(border: string): string {
@@ -337,6 +338,8 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     surfaceSelectedTab: tint.surface2,
     surfacePanel: tint.surfaceSidebar,
     surfaceWorkspace: tint.surface0,
+    userMessageBackground: tint.surface3,
+    composerBackground: tint.surface1,
     interactionHighlight: "rgba(0, 0, 0, 0.06)",
 
     foreground: tint.foreground,
@@ -378,6 +381,8 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     ...lightStatusColors,
     ...lightStatusTints,
     ...lightStatusDotColors,
+    // A thread paused until its account's usage resets; a plugin theme may set `status.held`.
+    statusDotHeld: lightStatusDotColors.statusDotWarning,
 
     terminal: {
       background: tint.surface0,
@@ -458,6 +463,8 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     surfaceSelectedTab: tint.surface2,
     surfacePanel: tint.surfaceSidebar,
     surfaceWorkspace: tint.surface1,
+    userMessageBackground: tint.surface3,
+    composerBackground: tint.surface1,
     interactionHighlight: "rgba(255, 255, 255, 0.08)",
 
     foreground,
@@ -500,6 +507,7 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     ...darkStatusColors,
     ...darkStatusTints,
     ...darkStatusDotColors,
+    statusDotHeld: darkStatusDotColors.statusDotWarning,
 
     terminal: {
       background: tint.surface0,
@@ -545,6 +553,33 @@ export const FONT_SIZE = {
   "3xl": 22,
   "4xl": 26,
 } as const;
+
+/** Classic themes (Starship, Dark Star, Ember) scale typography by 1.1× so 100% zoom matches 110%. */
+export const CLASSIC_THEME_FONT_SCALE = 1.1;
+
+/**
+ * Scale the canonical `FONT_SIZE` ramp from the requested UI, content, and code sizes.
+ * Classic themes apply `CLASSIC_THEME_FONT_SCALE` while plugin themes (e.g. Strata) stay at 1×.
+ */
+export function scaleThemeFontSize(
+  uiBaseSize: number,
+  contentSize: number,
+  codeSize: number,
+  themeScale = 1,
+): Record<keyof typeof FONT_SIZE, number> {
+  const r = (uiBaseSize * themeScale) / FONT_SIZE.base;
+  return {
+    sm: Math.round(FONT_SIZE.sm * r),
+    base: Math.round(FONT_SIZE.base * r),
+    lg: Math.round(FONT_SIZE.lg * r),
+    xl: Math.round(FONT_SIZE.xl * r),
+    "2xl": Math.round(FONT_SIZE["2xl"] * r),
+    "3xl": Math.round(FONT_SIZE["3xl"] * r),
+    "4xl": Math.round(FONT_SIZE["4xl"] * r),
+    content: Math.round(contentSize * themeScale),
+    code: Math.round(codeSize * themeScale),
+  };
+}
 
 export const LINE_HEIGHT = {
   diff: 22,
@@ -669,6 +704,20 @@ export function resolveThemeShape({
   };
 }
 
+/**
+ * How the panels sit in the window. `floating`: panels float on the window background with a gap
+ * and rounded corners. `docked`: panels sit flush, separated by 1px lines, and the tab row and
+ * headers take the sidebar tone. Frame only: every control is present, in the same order, either
+ * way.
+ */
+export type ThemeChrome = "floating" | "docked";
+
+/**
+ * How clickable controls look at rest. `stock`: borderless until hovered. `hairline`: a quiet 1px
+ * frame at rest, and passive counts and badges go flat so they do not read as buttons.
+ */
+export type ThemeAffordance = "stock" | "hairline";
+
 // Chat and markdown content column; the appearance updater patches the user's width in.
 export const DEFAULT_CONTENT_MAX_WIDTH = 820;
 
@@ -681,6 +730,8 @@ interface CommonTheme {
   fontSize: Record<keyof typeof FONT_SIZE, number>;
   fontFamily: { ui: string; mono: string; display: string };
   appearance: AppearanceDefinition | null;
+  chrome: ThemeChrome;
+  affordance: ThemeAffordance;
   shape: ThemeShape;
   lineHeight: Record<keyof typeof LINE_HEIGHT, number>;
   contentMaxWidth: number;
@@ -700,6 +751,8 @@ const commonTheme: CommonTheme = {
     display: DEFAULT_UI_FONT_STACK,
   },
   appearance: null,
+  chrome: "floating",
+  affordance: "stock",
   shape: VORTON_SHAPE,
   lineHeight: LINE_HEIGHT,
   contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
@@ -785,6 +838,18 @@ interface AppearancePalette {
   deep: string;
   surface: string;
   raised: string;
+  /** Lower-contrast background for classic theme sidebar, cards, queue, tabs, and user messages. */
+  subtleSurface: string;
+  /** Subtle hover lift over `subtleSurface`. */
+  subtleHover: string;
+  /** Selected row fill over `subtleSurface`. */
+  subtleSelected: string;
+  /** Solid chip/badge fill (queue count, queued media, outline buttons) over `subtleSurface`. */
+  subtleBadge: string;
+  /** Messaging field surface, kept distinct from the quieter chrome around it. */
+  composerSurface: string;
+  /** Elevated contrasting surface for borderless menus, tooltips, hover cards, and popovers. */
+  popoverSurface: string;
   text: string;
   secondary: string;
   muted: string;
@@ -792,35 +857,52 @@ interface AppearancePalette {
   strong: string;
   accent: string;
   bright: string;
+  accentHover?: string;
   // Accent-coloured text when neither the accent (light) nor bright (dark) reaches 4.5:1 on
   // root through raised.
   accentText?: string;
   // Focus ring when it differs from bright.
   ring?: string;
+  destructive?: string;
 }
 const APPEARANCE_PALETTES: Record<AppearanceId, AppearancePalette> = {
   "starship-light": {
-    root: "#e2e2ee",
-    deep: "#e8e8f1",
-    surface: "#eeeef6",
-    raised: "#f0f0f8",
-    text: "#16163a",
-    secondary: "#4a4a84",
-    muted: "#5f5f9c",
-    border: "rgba(0,0,40,0.1)",
-    strong: "rgba(0,0,40,0.22)",
-    // Darker than the dark theme's #2997ff so accent text reaches 4.5:1 on every light surface
-    // (4.83:1 on root); white text on it is 6.20:1. Was #2997ff at 2.35:1.
-    accent: "#0a5fbd",
-    bright: "#1672c8",
-    // Vorton's ring: 4.83:1 on root, the worst surface (was #1672c8 at 3.82:1).
-    ring: "#0a5fbd",
+    // Strata Light's neutral hues a step darker: the owner found its page too bright here. The
+    // sidebar, cards and tabs sit below the page, and fields and menus stay white above it.
+    root: "#f0f0f2",
+    // Hovered tabs: between the page and the selected tab (subtleSurface).
+    deep: "#e9e9ed",
+    surface: "#ffffff",
+    raised: "#dedee3",
+    subtleSurface: "#e6e6ea",
+    subtleHover: "#dddde2",
+    subtleSelected: "#d6d6dc",
+    subtleBadge: "#dadadf",
+    composerSurface: "#ffffff",
+    popoverSurface: "#ffffff",
+    text: "#1a1a1e",
+    secondary: "#52525b",
+    muted: "#56565c",
+    border: "#cfcfd5",
+    strong: "#bebec6",
+    accent: "#20744a",
+    bright: "#299f51",
+    accentHover: "#1c6a43",
+    accentText: "#1c6a43",
+    ring: "#20744a",
+    destructive: "#8f3a33",
   },
   "starship-dark": {
     root: "#222222",
     deep: "#29292b",
     surface: "#2c2c2e",
     raised: "#38383a",
+    subtleSurface: "#262628",
+    subtleHover: "#2e2e31",
+    subtleSelected: "#363639",
+    subtleBadge: "#323235",
+    composerSurface: "#29292b",
+    popoverSurface: "#36363a",
     text: "#f5f5f7",
     secondary: "#c7c7cc",
     muted: "#aeaeb2",
@@ -829,42 +911,17 @@ const APPEARANCE_PALETTES: Record<AppearanceId, AppearancePalette> = {
     accent: "#2997ff",
     bright: "#64d2ff",
   },
-  scriptorium: {
-    root: "#f4ead7",
-    deep: "#ece0ca",
-    surface: "#f8efdf",
-    raised: "#faf2e4",
-    text: "#2a1f17",
-    secondary: "#5d4634",
-    // Extra-muted text clears 4.5:1 on every surface (was #85684b, 3.94:1 on deep).
-    muted: "#795e44",
-    border: "rgba(136,106,74,0.18)",
-    strong: "rgba(132,100,68,0.28)",
-    accent: "#86684a",
-    bright: "#86684a",
-    // The accent is 3.93:1 on deep, so accent text uses Vorton's darker heading-gradient start
-    // (6.01, 5.49, 6.28, 6.45:1 on root, deep, surface, raised).
-    accentText: "#6e5239",
-  },
-  midas: {
-    root: "#2b231d",
-    deep: "#352b23",
-    surface: "#3e3229",
-    raised: "#493c30",
-    text: "#f3e9da",
-    secondary: "#d0b89c",
-    // Extra-muted text clears 4.5:1 on every surface (was #a8967f, 3.72:1 on raised).
-    muted: "#b8a68f",
-    border: "rgba(188,157,108,0.28)",
-    strong: "rgba(176,138,72,0.34)",
-    accent: "#b08a48",
-    bright: "#d0b89c",
-  },
   ember: {
     root: "#180f0d",
     deep: "#221411",
     surface: "#2a1a16",
     raised: "#38221c",
+    subtleSurface: "#1e1210",
+    subtleHover: "#271714",
+    subtleSelected: "#301d19",
+    subtleBadge: "#2b1a16",
+    composerSurface: "#221411",
+    popoverSurface: "#34201b",
     text: "#f7ede9",
     secondary: "#d5b4a6",
     // Extra-muted text clears 4.5:1 on every surface (was #ab8474, 4.45:1 on raised).
@@ -874,26 +931,26 @@ const APPEARANCE_PALETTES: Record<AppearanceId, AppearancePalette> = {
     accent: "#c15a2e",
     bright: "#e99468",
   },
-  neon: {
-    root: "#0a0a0a",
-    deep: "#0f0f15",
-    surface: "#14141b",
-    raised: "#20202d",
-    text: "#f7f7fb",
-    secondary: "#c2c3d5",
-    muted: "#8b8da8",
-    border: "rgba(255,255,255,0.08)",
-    strong: "rgba(139,92,246,0.24)",
-    // Vorton's violet (owner decision 2026-11-14, was blue #3b82f6). Black text on it is 4.96:1.
-    // As small text it reaches 4.5:1 only on root and deep (4.33 on surface, 3.80 on raised), so
-    // accent text uses the #a78bfa variant, also the focus ring, at 5.9:1 or more on every surface.
-    accent: "#8b5cf6",
-    bright: "#a78bfa",
-  },
 };
 
 function appearanceFont(stack: string): string {
   return resolveAppearanceFont({ stack, platform: Platform.OS, systemFont: DEFAULT_UI_FONT_STACK });
+}
+
+/**
+ * The translucent colour that, laid over `surface` at `alpha`, gives exactly `hover`. Used as the
+ * app-wide hover lift, so a control hovered on the sidebar matches the sidebar's rows and a control
+ * anywhere else is lifted by the same tint.
+ */
+export function hoverLift(surface: string, hover: string, alpha: number): string {
+  const channel = (hex: string, index: number) =>
+    parseInt(hex.slice(1 + index * 2, 3 + index * 2), 16);
+  const [r, g, b] = [0, 1, 2].map((index) => {
+    const from = channel(surface, index);
+    const lifted = from + (channel(hover, index) - from) / alpha;
+    return Math.max(0, Math.min(255, Math.round(lifted)));
+  });
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
 function buildAppearanceTheme(id: AppearanceId) {
@@ -907,7 +964,7 @@ function buildAppearanceTheme(id: AppearanceId) {
     surface3: p.raised,
     surface4: p.strong,
     surfaceDiffEmpty: p.deep,
-    surfaceSidebar: id === "starship-light" ? p.surface : p.root,
+    surfaceSidebar: p.subtleSurface,
     foreground: p.text,
     foregroundMuted: p.secondary,
     foregroundExtraMuted: p.muted,
@@ -915,12 +972,13 @@ function buildAppearanceTheme(id: AppearanceId) {
     borderAccent: p.strong,
     accent: p.accent,
     accentBright: p.bright,
+    accentHover: p.accentHover,
     accentText: p.accentText ?? (light ? p.accent : p.bright),
-    // Starship light's darker accent carries white text, like Scriptorium's.
-    accentForeground: id === "scriptorium" || id === "starship-light" ? "#ffffff" : "#000000",
+    // Starship light's darker accent carries white text.
+    accentForeground: id === "starship-light" ? "#ffffff" : "#000000",
     primary: p.text,
     primaryForeground: p.root,
-    destructive: light ? "#b3261e" : "#ff7168",
+    destructive: p.destructive ?? (light ? "#b3261e" : "#ff7168"),
     terminalBlack: light ? "#353540" : "#777780",
     terminalBrightBlack: light ? "#5f5f69" : "#aeaeb2",
     ring: p.ring ?? p.bright,
@@ -928,11 +986,28 @@ function buildAppearanceTheme(id: AppearanceId) {
   const base = light
     ? buildLightTheme(buildLightSemanticColors(config))
     : buildDarkTheme(buildDarkSemanticColors(config));
+  const classicFontSize = scaleThemeFontSize(
+    FONT_SIZE.base,
+    FONT_SIZE.content,
+    FONT_SIZE.code,
+    CLASSIC_THEME_FONT_SCALE,
+  );
   return {
     ...base,
+    fontSize: classicFontSize,
+    lineHeight: { ...base.lineHeight, diff: Math.round(classicFontSize.code * 1.5) },
     colors: {
       ...base.colors,
-      surfaceSidebarSelected: id === "starship-light" ? p.root : base.colors.surfaceSidebarSelected,
+      surfaceSidebar: p.subtleSurface,
+      surfaceSidebarHover: p.subtleHover,
+      surfaceSidebarSelected: p.subtleSelected,
+      // Hover lifts across the app carry the theme's own tint, not a neutral grey.
+      interactionHighlight: hoverLift(p.subtleSurface, p.subtleHover, light ? 0.06 : 0.08),
+      surfacePanel: p.subtleSurface,
+      surfaceSelectedTab: p.subtleSurface,
+      userMessageBackground: p.subtleSurface,
+      composerBackground: p.composerSurface,
+      popover: p.popoverSurface,
       ...appearanceStatusColors(light),
       successForeground: light ? "#ffffff" : "#000000",
       destructiveForeground: light ? "#ffffff" : "#000000",
@@ -976,10 +1051,155 @@ export function statusFamilyColors(status: typeof lightStatusColors, light: bool
   };
 }
 
+/**
+ * Resting fills and borders of the shared controls. `stock` gives each control exactly what it
+ * painted before these tokens existed; `hairline` frames clickable controls and flattens passive
+ * counts and badges.
+ */
+function classicStockAffordanceColors(base: BaseTheme, classic: AppearancePalette) {
+  const zoomControlBackground =
+    base.colorScheme === "light" ? base.colors.surface0 : classic.subtleBadge;
+  return {
+    statusBadgeBackground: classic.subtleBadge,
+    statusBadgeBorder: "transparent",
+    countBadgeBackground: classic.subtleBadge,
+    buttonOutlineBackground: classic.subtleBadge,
+    buttonOutlineBorder: "transparent",
+    iconButtonRestingBackground: "transparent",
+    iconButtonRestingBorder: "transparent",
+    toolbarTriggerRestingBackground: "transparent",
+    toolbarTriggerRestingBorder: "transparent",
+    dropdownTriggerBackground: "transparent",
+    floatingPanelBorder: "transparent",
+    cardBorder: "transparent",
+    cardHeaderHover: classic.subtleHover,
+    composerBorder: "transparent",
+    popoverBorder: "transparent",
+    controlBorder: "transparent",
+    controlBorderAccent: "transparent",
+    zoomControlBackground,
+    ...pointerColors(base),
+  };
+}
+
+function affordanceColors(base: BaseTheme) {
+  const { colors } = base;
+  const classic = base.appearance ? APPEARANCE_PALETTES[base.appearance.id] : null;
+  const light = base.colorScheme === "light";
+  if (base.affordance !== "hairline") {
+    if (classic) return classicStockAffordanceColors(base, classic);
+    return {
+      statusBadgeBackground: colors.surface3,
+      statusBadgeBorder: colors.border,
+      countBadgeBackground: colors.surface2,
+      buttonOutlineBackground: colors.surface2,
+      buttonOutlineBorder: "transparent",
+      iconButtonRestingBackground: "transparent",
+      iconButtonRestingBorder: "transparent",
+      toolbarTriggerRestingBackground: "transparent",
+      toolbarTriggerRestingBorder: "transparent",
+      dropdownTriggerBackground: "transparent",
+      floatingPanelBorder: colors.border,
+      cardBorder: colors.border,
+      cardHeaderHover: colors.surfaceSidebarHover,
+      composerBorder: colors.borderAccent,
+      popoverBorder: colors.borderAccent,
+      controlBorder: colors.border,
+      controlBorderAccent: colors.borderAccent,
+      zoomControlBackground: colors.surface1,
+      ...pointerColors(base),
+    };
+  }
+  const foreground = opaqueHexColor(colors.foreground);
+  return {
+    statusBadgeBackground: hexColorWithAlpha(foreground, light ? 0.05 : 0.06),
+    statusBadgeBorder: "transparent",
+    countBadgeBackground: "transparent",
+    buttonOutlineBackground: hexColorWithAlpha(foreground, light ? 0.03 : 0.04),
+    buttonOutlineBorder: colors.borderAccent,
+    iconButtonRestingBackground: hexColorWithAlpha(foreground, light ? 0.03 : 0.035),
+    iconButtonRestingBorder: colors.border,
+    toolbarTriggerRestingBackground: hexColorWithAlpha(foreground, light ? 0.035 : 0.04),
+    toolbarTriggerRestingBorder: colors.borderAccent,
+    dropdownTriggerBackground: hexColorWithAlpha(foreground, light ? 0.035 : 0.04),
+    floatingPanelBorder: colors.border,
+    cardBorder: colors.border,
+    cardHeaderHover: colors.surfaceSidebarHover,
+    composerBorder: colors.borderAccent,
+    popoverBorder: colors.borderAccent,
+    controlBorder: colors.border,
+    controlBorderAccent: colors.borderAccent,
+    zoomControlBackground: colors.surface1,
+    ...pointerColors(base),
+  };
+}
+
+/**
+ * Hover fills and menu surfaces. The built-in appearances lift a control with a translucent
+ * overlay and float menus on their popover shade; plugin themes step through their own surfaces.
+ */
+function pointerColors({ appearance, colors }: BaseTheme) {
+  return {
+    hoverFill: appearance ? colors.interactionHighlight : colors.surface2,
+    hoverFillSubtle: appearance ? colors.interactionHighlight : colors.surface1,
+    menuBackground: appearance ? colors.popover : colors.surface1,
+  };
+}
+
+/**
+ * Adds the tokens derived from the final palette, after built-in or plugin overrides: the
+ * resting colours of the shared controls, the five depth shades (aliases of the theme's own
+ * surfaces unless it declares depth) and the translucent colours. Web stylesheets receive CSS
+ * variables in place of colour strings, so a stylesheet cannot parse a colour or append alpha
+ * digits to it; anything that needs real channels is computed here and read by name. Each
+ * translucent value is what its reader computed in place before.
+ */
+export function finishTheme<T extends BaseTheme>(base: T, declaredDepth?: DeclaredDepth) {
+  const { colors } = base;
+  const { depth, colors: depthColors } = resolveThemeDepth({
+    colorScheme: base.colorScheme,
+    declared: declaredDepth,
+    surface0: colors.surface0,
+    surfaceSidebar: colors.surfaceSidebar,
+    surfacePanel: colors.surfacePanel,
+    border: colors.border,
+  });
+  return {
+    ...base,
+    // Web stylesheets receive CSS variables in place of strings, so one cannot compare `chrome`;
+    // booleans reach it unchanged.
+    docked: base.chrome === "docked",
+    depth,
+    colors: {
+      ...colors,
+      ...depthColors,
+      // A theme that declares depth paints its workspace surface and its sidebar in the workspace
+      // shade, so row cutouts and fades match the docked box they sit in.
+      surfaceWorkspace: declaredDepth ? depthColors.depthWorkspace : colors.surfaceWorkspace,
+      surfaceSidebar: declaredDepth ? depthColors.depthWorkspace : colors.surfaceSidebar,
+      ...affordanceColors(base),
+      // Blockquote text: the foreground at 80%.
+      markdownQuote: `${opaqueHexColor(colors.foreground)}cc`,
+      // Busy overlay over a sidebar row: the thread surface at 80%.
+      surfaceOverlay: `${opaqueHexColor(colors.surface0)}cc`,
+      // Selected segment in the browser pane's device selector: the accent at 12.5%.
+      accentSelection: `${opaqueHexColor(colors.accent)}20`,
+      // Row fills behind added and removed lines in a diff. `diffAddition` and `diffDeletion`
+      // stay the solid text colours of a +/- line.
+      diffAdditionBackground: hexColorWithAlpha(colors.statusSuccess, 0.15),
+      diffDeletionBackground: hexColorWithAlpha(colors.statusDanger, 0.1),
+    },
+  };
+}
+
+function buildRegisteredTheme(id: AppearanceId) {
+  return finishTheme(buildAppearanceTheme(id));
+}
+
 // Keep these public aliases for terminal and plugin consumers. They now refer to
 // the Starship pair, which also occupies Unistyles' adaptive light/dark slots.
-export const lightTheme = buildAppearanceTheme("starship-light");
-export const darkTheme = buildAppearanceTheme("starship-dark");
+export const lightTheme = buildRegisteredTheme("starship-light");
+export const darkTheme = buildRegisteredTheme("starship-dark");
 export const theme = darkTheme;
 
 export const THEME_OPTIONS = [
@@ -988,7 +1208,7 @@ export const THEME_OPTIONS = [
     group: "primary",
     unistylesName: "light",
     theme: lightTheme,
-    swatch: "#e2e2ee",
+    swatch: "#f0f0f2",
   },
   {
     name: "starship-dark",
@@ -998,32 +1218,11 @@ export const THEME_OPTIONS = [
     swatch: "#222222",
   },
   {
-    name: "scriptorium",
-    group: "variant",
-    unistylesName: "scriptorium",
-    theme: buildAppearanceTheme("scriptorium"),
-    swatch: "#d8c4a1",
-  },
-  {
-    name: "midas",
-    group: "variant",
-    unistylesName: "midas",
-    theme: buildAppearanceTheme("midas"),
-    swatch: "#b08a48",
-  },
-  {
     name: "ember",
     group: "variant",
     unistylesName: "ember",
-    theme: buildAppearanceTheme("ember"),
+    theme: buildRegisteredTheme("ember"),
     swatch: "#c15a2e",
-  },
-  {
-    name: "neon",
-    group: "variant",
-    unistylesName: "neon",
-    theme: buildAppearanceTheme("neon"),
-    swatch: "#8b5cf6",
   },
   { name: "auto", group: "primary" },
 ] as const;
@@ -1039,11 +1238,14 @@ export type ThemePreference =
   | typeof PLUGIN_THEME_PREFERENCE;
 export type ThemeName = Exclude<ThemePreference, "auto" | typeof PLUGIN_THEME_PREFERENCE>;
 type ConcreteThemeOption = Exclude<(typeof THEME_OPTIONS)[number], { name: "auto" }>;
-export interface Theme extends CommonTheme {
+/** A theme before `finishTheme` adds the tokens derived from its final palette. */
+export interface BaseTheme extends CommonTheme {
   colorScheme: "light" | "dark";
   colors: ReturnType<typeof buildAppearanceTheme>["colors"];
   shadow: typeof lightShadow | typeof darkShadow;
 }
+
+export type Theme = ReturnType<typeof finishTheme<BaseTheme>>;
 
 const CONCRETE_THEME_OPTIONS = THEME_OPTIONS.filter(
   (option): option is ConcreteThemeOption => option.name !== "auto",

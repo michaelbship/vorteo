@@ -1,12 +1,13 @@
 import { UnistylesRuntime } from "react-native-unistyles";
-import { resolveSyntaxColors, type SyntaxThemeId } from "@getpaseo/highlight";
+import { resolveSyntaxColors, type SyntaxThemeId } from "@getpaseo/highlight/colors";
 import {
+  CLASSIC_THEME_FONT_SCALE,
   DEFAULT_UI_FONT_STACK,
   DEFAULT_MONO_FONT_STACK,
-  FONT_SIZE,
   PLUGIN_THEME_NAMES,
   REGISTERED_THEMES,
   resolveThemeShape,
+  scaleThemeFontSize,
   type Theme,
 } from "@/styles/theme";
 import { applyRootUiFont } from "./apply-root-font";
@@ -44,42 +45,24 @@ function authoredTheme(key: ThemeKey, contributed: Theme | undefined): Theme {
   return REGISTERED_THEMES[key];
 }
 
-/**
- * Build the font-size ramp from the canonical `FONT_SIZE` ramp, scaled
- * proportionally from the requested base size so the type hierarchy is preserved
- * sizes. Deriving from the authored ramp — NOT the live (possibly already-scaled)
- * theme — makes `applyAppearance` idempotent: repeated applies never compound, and a
- * code-size change (base size unchanged) leaves the UI ramp at its authored values.
- * `code` is set absolutely to `codeSize`, never scaled by the UI factor — a separate
- * control on a separate semantic axis (mono/diff text).
- */
-function scaleFontSize(
-  uiBaseSize: number,
-  contentSize: number,
-  codeSize: number,
-): Theme["fontSize"] {
-  const r = uiBaseSize / FONT_SIZE.base;
-  return {
-    sm: Math.round(FONT_SIZE.sm * r),
-    base: Math.round(FONT_SIZE.base * r),
-    lg: Math.round(FONT_SIZE.lg * r),
-    xl: Math.round(FONT_SIZE.xl * r),
-    "2xl": Math.round(FONT_SIZE["2xl"] * r),
-    "3xl": Math.round(FONT_SIZE["3xl"] * r),
-    "4xl": Math.round(FONT_SIZE["4xl"] * r),
-    content: contentSize, // absolute, NOT scaled
-    code: codeSize, // absolute, NOT scaled
-  };
-}
-
 /** The user's appearance values for one theme, resolved against its authored typography and shape. */
-function appearanceValues(input: AppearanceInput, authored: Pick<Theme, "fontFamily" | "shape">) {
+function appearanceValues(
+  input: AppearanceInput,
+  authored: Pick<Theme, "appearance" | "fontFamily" | "shape">,
+) {
   const uiOverride = input.dataSaver
     ? "system-ui, -apple-system, BlinkMacSystemFont, sans-serif"
     : input.uiFontFamily.trim();
   const mono = input.dataSaver
     ? "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
     : input.monoFontFamily.trim() || DEFAULT_MONO_FONT_STACK;
+  const themeScale = authored.appearance ? CLASSIC_THEME_FONT_SCALE : 1;
+  const fontSize = scaleThemeFontSize(
+    input.uiBaseFontSize,
+    input.contentFontSize,
+    input.codeFontSize,
+    themeScale,
+  );
   return {
     fontFamily: {
       ui: uiOverride || authored.fontFamily.ui,
@@ -91,8 +74,8 @@ function appearanceValues(input: AppearanceInput, authored: Pick<Theme, "fontFam
       touch: input.touch ?? false,
       uiBaseFontSize: input.uiBaseFontSize,
     }),
-    fontSize: scaleFontSize(input.uiBaseFontSize, input.contentFontSize, input.codeFontSize),
-    diffLineHeight: Math.round(input.codeFontSize * 1.5), // couple to code size
+    fontSize,
+    diffLineHeight: Math.round(fontSize.code * 1.5), // couple to code size
     contentMaxWidth: input.contentMaxWidth,
     syntaxTheme: input.syntaxTheme,
   };

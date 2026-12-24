@@ -18,6 +18,7 @@ import { Check, CheckCircle } from "lucide-react-native";
 import { AdaptiveTextInput } from "@/components/adaptive-modal-sheet";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
 import { hoverStyle } from "@/styles/hover";
 import { MenuDepthProvider, useMenuContext } from "./menu-context";
@@ -308,14 +309,15 @@ export function MenuItem({
   );
 
   const itemPressableStyle = useCallback(
-    // Hover is CSS (`itemHoverable`), so the fill clears when the row moves from a resting cursor.
+    // Hover and keyboard focus (`:focus-visible`) are CSS on web (`itemHoverable`), so pointer
+    // focus never leaves a row stuck highlighted when the cursor moves away.
     ({ pressed, focused = false }: PressableStateCallbackType & { focused?: boolean }) => [
       styles.item,
       active ? styles.itemActive : null,
       isDisabled ? styles.itemDisabled : null,
       muted && !isDisabled ? styles.itemMuted : null,
       isDisabled ? null : styles.itemHoverable,
-      focused && !isDisabled ? styles.itemHovered : null,
+      !isWeb && focused && !isDisabled ? styles.itemHovered : null,
       pressed && !isDisabled ? styles.itemPressed : null,
     ],
     [active, isDisabled, muted],
@@ -457,12 +459,12 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[2],
     paddingVertical: theme.spacing[1],
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     borderRadius: theme.borderRadius.md,
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.hoverFill,
   },
   fieldFocused: {
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.controlBorderAccent,
   },
   fieldInput: {
     flex: 1,
@@ -473,15 +475,18 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: 0,
   },
   itemHovered: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.hoverFill,
   },
-  itemHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  itemHoverable: hoverStyle(
+    { backgroundColor: theme.colors.hoverFill },
+    { "_focus-visible": { backgroundColor: theme.colors.hoverFill } },
+  ),
   itemPressed: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.hoverFill,
   },
   // The row you are inside, not the value you chose. A chosen value is marked by its check.
   itemActive: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.hoverFill,
   },
   itemDisabled: {
     opacity: 0.5,

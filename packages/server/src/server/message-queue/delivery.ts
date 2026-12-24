@@ -43,6 +43,11 @@ export interface QueueDeliveryPort {
   failed(error: unknown, agentId: string): void;
 }
 
+// Do not clear a failed switch warning when an idle provider wakes a paused queue.
+function deliveryHeld(snapshot: QueueSnapshot): boolean {
+  return Boolean(snapshot.pendingProfileSwitch || (snapshot.paused && snapshot.deliveryError));
+}
+
 /** A stream that ended before acceptance. */
 function unacceptedOutcome(error: unknown): QueueSettlementOutcome {
   // Refused before it was written, so it certainly did not arrive. Failed waits for the owner,
@@ -202,6 +207,7 @@ export class QueueDeliveryWorker {
   private async drain(agentId: string): Promise<void> {
     while (!this.unavailable(agentId)) {
       const snapshot = await this.store.read(agentId);
+      if (deliveryHeld(snapshot)) return;
       const head = snapshot.items[0];
       if (head?.delivery.status === "uncertain" && this.port.history) {
         const history = await this.port.history(agentId);

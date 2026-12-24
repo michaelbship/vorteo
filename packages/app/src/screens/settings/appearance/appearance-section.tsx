@@ -1,5 +1,3 @@
-import { useContributedThemes } from "@/appearance/provider";
-import type { PluginThemeOption } from "@/plugins/themes";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -9,12 +7,13 @@ import {
   SYNTAX_THEME_OPTIONS,
   type SyntaxThemeId,
   type SyntaxThemeOption,
-} from "@getpaseo/highlight";
+} from "@getpaseo/highlight/colors";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { SettingsCard, SettingsRow } from "@/components/settings";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
+import type { ProviderMark } from "@/components/provider-lab";
 import {
   EditingTextInput as TextInput,
   type EditingTextInputHandle,
@@ -36,12 +35,7 @@ import {
   type AppSettings,
   type WorkspaceStatusLineMode,
 } from "@/hooks/use-settings";
-import {
-  DEFAULT_MONO_FONT_STACK,
-  DEFAULT_UI_FONT_STACK,
-  ICON_SIZE,
-  type Theme,
-} from "@/styles/theme";
+import { DEFAULT_MONO_FONT_STACK, DEFAULT_UI_FONT_STACK, type Theme } from "@/styles/theme";
 import { isNative, isWeb } from "@/constants/platform";
 import { settingsStyles } from "@/styles/settings";
 import { Button } from "@/components/ui/button";
@@ -49,6 +43,7 @@ import { clearDataSaverOverride, useDataSaver, useDataSaverOverride } from "@/ne
 import { ThemePreviewGrid } from "./theme-preview-grid";
 import { AppearancePreview } from "./appearance-preview";
 import { ResetGroupButton } from "./reset-group-button";
+import { LayoutSettingRows } from "./layout-setting-rows";
 import { BrowserTitleBarRow } from "./browser-title-bar-row";
 
 // ---------------------------------------------------------------------------
@@ -85,74 +80,14 @@ function sizeDraftToOverride(value: string): number | undefined {
 // Theme picker
 // ---------------------------------------------------------------------------
 
-interface ThemeSwatchProps {
-  color: string;
-}
-
-function ThemeSwatch({ color }: ThemeSwatchProps) {
-  const swatchStyle = useMemo(() => [styles.swatch, { backgroundColor: color }], [color]);
-  return <View style={swatchStyle} />;
-}
-
-interface PluginThemeMenuItemProps {
-  option: PluginThemeOption;
-  selected: boolean;
-  onSelect: (option: PluginThemeOption) => void;
-}
-
-function PluginThemeMenuItem({ option, selected, onSelect }: PluginThemeMenuItemProps) {
-  const handleSelect = useCallback(() => {
-    onSelect(option);
-  }, [onSelect, option]);
-  const leading = useMemo(() => <ThemeSwatch color={option.swatch} />, [option.swatch]);
-  return (
-    <DropdownMenuItem selected={selected} onSelect={handleSelect} leading={leading}>
-      {option.name}
-    </DropdownMenuItem>
-  );
-}
-
-interface ThemeRowProps {
-  pluginThemes: PluginThemeOption[];
-  selectedPluginTheme: PluginThemeOption | null;
-  onSelectPluginTheme: (option: PluginThemeOption) => void;
-}
-
 /**
- * The theme bubbles, as in the sidebar menu. The section heading already says "Theme", so the
- * row has no title of its own. Plugin themes have no bubble, so a menu lists them only when
- * one is installed.
+ * The theme bubbles (built-in and plugin themes together), as in the sidebar menu. The section
+ * heading already says "Theme", so the row has no title of its own.
  */
-function ThemeRow({ pluginThemes, selectedPluginTheme, onSelectPluginTheme }: ThemeRowProps) {
-  const { t } = useTranslation();
-  const leading = useMemo(
-    () => (selectedPluginTheme ? <ThemeSwatch color={selectedPluginTheme.swatch} /> : null),
-    [selectedPluginTheme],
-  );
+function ThemeRow() {
   return (
     <View style={[settingsStyles.row, styles.themeRow]}>
       <ThemePreviewGrid />
-      {pluginThemes.length > 0 ? (
-        <DropdownMenu>
-          <DropdownTrigger
-            accessibilityRole="button"
-            accessibilityLabel={t("settings.appearance.theme.pluginThemes")}
-            leading={leading}
-          >
-            {selectedPluginTheme?.name ?? t("settings.appearance.theme.pluginThemes")}
-          </DropdownTrigger>
-          <DropdownMenuContent side="bottom" align="end" width={200} scrollable>
-            {pluginThemes.map((option) => (
-              <PluginThemeMenuItem
-                key={option.id}
-                option={option}
-                selected={selectedPluginTheme?.id === option.id}
-                onSelect={onSelectPluginTheme}
-              />
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : null}
     </View>
   );
 }
@@ -439,11 +374,6 @@ function SyntaxRow({ value, onChange }: SyntaxRowProps) {
 export function AppearanceSection() {
   const { t } = useTranslation();
   const { settings, updateSettings } = useAppSettings();
-  const {
-    options: pluginThemes,
-    selected: selectedPluginTheme,
-    select: selectPluginTheme,
-  } = useContributedThemes();
   const showInterfaceFontFamilyRow = !isNative;
   // While the browser asks to save data, the app keeps system fonts whatever these fields say.
   const dataSaver = useDataSaver();
@@ -466,13 +396,6 @@ export function AppearanceSection() {
   useEffect(() => {
     setCodeSizeDraft(String(settings.codeFontSize));
   }, [settings.codeFontSize]);
-
-  const handlePluginThemeChange = useCallback(
-    (option: PluginThemeOption) => {
-      selectPluginTheme(option);
-    },
-    [selectPluginTheme],
-  );
 
   const handleContentMaxWidthChange = useCallback(
     (contentMaxWidth: AppSettings["contentMaxWidth"]) => {
@@ -571,6 +494,13 @@ export function AppearanceSection() {
     return next;
   }, [contentSizeDraft, settings.contentFontSize, updateSettings]);
 
+  const handleProviderMarkChange = useCallback(
+    (providerMark: ProviderMark) => {
+      void updateSettings({ providerMark });
+    },
+    [updateSettings],
+  );
+
   const handleWorkspaceStatusLineChange = useCallback(
     (workspaceStatusLine: WorkspaceStatusLineMode) => {
       void updateSettings({ workspaceStatusLine });
@@ -601,11 +531,24 @@ export function AppearanceSection() {
     <View>
       <SettingsSection title={t("settings.appearance.theme.title")} trailing={themeReset}>
         <View style={settingsStyles.card}>
-          <ThemeRow
-            pluginThemes={pluginThemes}
-            selectedPluginTheme={selectedPluginTheme}
-            onSelectPluginTheme={handlePluginThemeChange}
+          <ThemeRow />
+        </View>
+      </SettingsSection>
+      <SettingsSection title={t("settings.appearance.layout.title")} trailing={layoutReset}>
+        <View style={settingsStyles.card}>
+          <ContentWidthRow
+            value={settings.contentMaxWidth}
+            onChange={handleContentMaxWidthChange}
           />
+          {isWeb ? (
+            <View style={settingsStyles.rowBorder}>
+              <BrowserTitleBarRow />
+            </View>
+          ) : null}
+          <LayoutSettingRows />
+          <View style={settingsStyles.rowBorder}>
+            <ProviderMarkRow value={settings.providerMark} onChange={handleProviderMarkChange} />
+          </View>
         </View>
       </SettingsSection>
       <SettingsSection title={t("settings.appearance.fonts.title")} trailing={fontsReset}>
@@ -671,19 +614,6 @@ export function AppearanceSection() {
             onCommit={commitCodeSize}
           />
           <DataSaverOverrideRow />
-        </View>
-      </SettingsSection>
-      <SettingsSection title={t("settings.appearance.layout.title")} trailing={layoutReset}>
-        <View style={settingsStyles.card}>
-          <ContentWidthRow
-            value={settings.contentMaxWidth}
-            onChange={handleContentMaxWidthChange}
-          />
-          {isWeb ? (
-            <View style={settingsStyles.rowBorder}>
-              <BrowserTitleBarRow />
-            </View>
-          ) : null}
         </View>
       </SettingsSection>
       <SettingsSection title={t("settings.appearance.statusLine.title")} trailing={statusLineReset}>
@@ -773,6 +703,46 @@ function WorkspaceStatusLineRow({
   );
 }
 
+/** App keeps each provider's own letter; Lab shows the letter of the lab that makes it. */
+function ProviderMarkRow({
+  value,
+  onChange,
+}: {
+  value: ProviderMark;
+  onChange: (value: ProviderMark) => void;
+}) {
+  const { t } = useTranslation();
+  const options = useMemo<SegmentedControlOption<ProviderMark>[]>(
+    () => [
+      {
+        value: "app",
+        label: t("settings.appearance.layout.accountsShownByApp"),
+        testID: "accounts-shown-by-app",
+      },
+      {
+        value: "lab",
+        label: t("settings.appearance.layout.accountsShownByLab"),
+        testID: "accounts-shown-by-lab",
+      },
+    ],
+    [t],
+  );
+  return (
+    <SettingsRow
+      label={t("settings.appearance.layout.accountsShownBy")}
+      hint={t("settings.appearance.layout.accountsShownByHint")}
+      testID="accounts-shown-by-setting"
+    >
+      <SegmentedControl
+        options={options}
+        value={value}
+        onValueChange={onChange}
+        accessibilityLabel={t("settings.appearance.layout.accountsShownBy")}
+      />
+    </SettingsRow>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
   themeRow: {
     flexWrap: "wrap",
@@ -806,13 +776,6 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     flexBasis: { xs: "auto", md: 0 },
     minWidth: 0,
-  },
-  swatch: {
-    width: ICON_SIZE.md,
-    height: ICON_SIZE.md,
-    borderRadius: ICON_SIZE.md / 2,
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
   },
   fontFamilyInput: {
     flexGrow: 0,

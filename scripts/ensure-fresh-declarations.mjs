@@ -18,7 +18,7 @@ export const TARGETS = [
     script: "build:protocol",
     stamp: "packages/protocol/dist",
     sources: ["packages/protocol/src", "packages/protocol/codegen", "packages/protocol/scripts"],
-    ignoreSourceSubdirs: ["packages/protocol/src/generated", "packages/protocol/codegen/generated"],
+    ignoreSourceSubdirs: ["packages/protocol/src/generated"],
     requiredOutputs: [
       "packages/protocol/src/generated/validation/ws-outbound.aot.ts",
       "packages/protocol/src/generated/validation/ws-outbound-schema-metadata.ts",
@@ -36,14 +36,14 @@ export const TARGETS = [
       "packages/relay/src",
       "packages/client/src",
     ],
-    ignoreSourceSubdirs: ["packages/protocol/src/generated", "packages/protocol/codegen/generated"],
+    ignoreSourceSubdirs: ["packages/protocol/src/generated"],
   },
   {
     name: "plugin",
     script: "build:plugin",
     stamp: "packages/plugin/dist",
     sources: ["packages/protocol/src", "packages/plugin/src"],
-    ignoreSourceSubdirs: ["packages/protocol/src/generated", "packages/protocol/codegen/generated"],
+    ignoreSourceSubdirs: ["packages/protocol/src/generated"],
   },
 ];
 

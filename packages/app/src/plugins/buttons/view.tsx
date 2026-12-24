@@ -680,7 +680,7 @@ const styles = StyleSheet.create((theme) => ({
   button: { flexShrink: 1, minWidth: 0, maxWidth: 160 },
   active: { backgroundColor: theme.colors.surface2 },
   // CSS hover, left out while disabled because `:hover` outranks the base class.
-  hoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  hoverable: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   disabled: { opacity: theme.opacity[50] },
   tooltipLabel: { fontSize: theme.fontSize.sm, color: theme.colors.foreground },
   composerLabel: {

@@ -123,6 +123,7 @@ describe("snapshot mutation ownership boundary", () => {
           assertAgentArchiveAllowed: async () => {},
           archiveSnapshot,
           updateAgentMetadata,
+          countActiveProviderSubagents: () => 0,
         }),
         agentStorage: createStub<SessionOptions["agentStorage"]>({
           list: async () => [],

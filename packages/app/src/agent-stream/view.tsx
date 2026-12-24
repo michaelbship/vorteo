@@ -19,6 +19,7 @@ import { QuotaNotice, useLegacyQuotaRecovery } from "@/profile-switch/quota-noti
 import { updateUsageLimitExpansion } from "@/usage-limit/model";
 import { QueueDragScrollContext, useQueueDragScroll } from "@/message-queue/drag-scroll";
 import { AgentTaskCards, AgentQueueCards } from "./task-cards";
+import { usePhoneThreadCardRoute } from "@/phone-layout/hooks";
 import { JumpToLatest } from "./jump-to-latest";
 
 import { isQuotaExhaustionMessage } from "./quota-notice";
@@ -74,15 +75,19 @@ import type {
   AgentPermissionResponse,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentScreenAgent } from "@/hooks/use-agent-screen-state-machine";
-import { useSessionStore } from "@/stores/session-store";
+import { RewindTimeline, RewindRow, useRewindTimeline } from "@/components/rewind/timeline";
+import { RewindNotice, RewindProgress } from "@/components/rewind/status";
+import { selectRewindAgent, useSessionStore } from "@/stores/session-store";
 import {
   conversationLanding,
   threadPermissions,
   useConversationTarget,
   useConversationTargetStore,
 } from "@/open-questions/conversation-target";
+import { extractSafetyDetails, isBypassSafetyStop } from "@/open-questions/global-model";
+import { useVortonTouch } from "@/vorton-touch";
 import { InlineTimelineQuestion } from "@/open-questions/inline-question";
-import { InlineArtifactTile } from "@/previews/inline-artifact";
+import { ImageRunsProvider, InlineArtifactTile } from "@/previews/inline-artifact";
 import { publishedArtifactOfToolCall } from "@/previews/model";
 import { useJumpToPosition, type JumpOutcome } from "./use-jump-to-position";
 import { useRevealedText } from "@/hooks/use-revealed-text";
@@ -143,6 +148,7 @@ import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store"
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useForkAgent } from "@/hooks/use-fork-agent";
 import { isNative, isWeb } from "@/constants/platform";
+import { CARD_NO_SHADOW } from "@/styles/depth";
 import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { recordRenderProfileReasons } from "@/utils/render-profiler";
@@ -170,17 +176,56 @@ function extractAskedQuestionId(toolName: string, rawInput: unknown): string | n
   return record.id;
 }
 
+function SafetyStopStickyBar({ onPress }: { onPress: () => void }) {
+  const isTouch = useVortonTouch();
+  const jumpButtonStyle = useCallback(
+    ({ pressed }: PressableStateCallbackType) => [
+      stylesheet.safetyStickyJumpButton,
+      isTouch ? stylesheet.safetyStickyJumpButtonTouch : stylesheet.safetyStickyJumpButtonDesktop,
+      pressed && stylesheet.safetyStickyJumpButtonPressed,
+    ],
+    [isTouch],
+  );
+  return (
+    <View style={stylesheet.safetyStickyBarOuter}>
+      <View style={stylesheet.safetyStickyBarShell} testID="permission-safety-sticky-bar">
+        <View style={stylesheet.safetyStickyBarInner}>
+          <View style={stylesheet.safetyStickyBarLabelRow}>
+            <View style={stylesheet.safetyStickyBarDot} />
+            <Text style={stylesheet.safetyStickyBarText} numberOfLines={1}>
+              Stopped by safety check
+            </Text>
+          </View>
+          <Pressable
+            onPress={onPress}
+            style={jumpButtonStyle}
+            accessibilityRole="button"
+            accessibilityLabel="Jump to approval"
+            testID="permission-safety-sticky-jump"
+          >
+            <Text style={stylesheet.safetyStickyJumpText}>Jump to approval</Text>
+            <ChevronDown size={16} color={stylesheet.safetyStickyJumpIcon.color} />
+          </Pressable>
+        </View>
+      </View>
+    </View>
+  );
+}
+
 function StreamJumpButton({
   serverId,
   agentId,
   onPress,
   label,
+  hasPendingSafetyStop = false,
 }: {
   serverId?: string;
   agentId: string;
   onPress: () => void;
   label: string;
+  hasPendingSafetyStop?: boolean;
 }) {
+  if (hasPendingSafetyStop) return <SafetyStopStickyBar onPress={onPress} />;
   if (serverId) return <JumpToLatest serverId={serverId} agentId={agentId} onPress={onPress} />;
   return (
     <Pressable
@@ -202,8 +247,14 @@ interface WorkspaceStreamColumnsInput {
   contentMaxWidth: number;
 }
 
-function resolveCardsHost(inline: string | null, sidebar: string | null) {
-  return inline ?? sidebar;
+function selectThreadCardsHost(
+  usesPhoneSheet: boolean,
+  phoneHost: string | null,
+  inlineHost: string | null,
+  sidebarHost: string | null,
+) {
+  if (usesPhoneSheet) return phoneHost;
+  return inlineHost ?? sidebarHost;
 }
 
 function useWorkspaceStreamColumns({
@@ -306,6 +357,20 @@ function renderPendingPermissionsNode(input: {
  * turn's last row. The rail runs through the gaps between them so the turn reads as one block.
  */
 type TurnIndent = "none" | "openedHost" | "nested" | "lastNested";
+
+function StreamMessageProviders({
+  timeline,
+  children,
+}: {
+  timeline: ReturnType<typeof useRewindTimeline>;
+  children: ReactNode;
+}) {
+  return (
+    <RewindTimeline.Provider value={timeline}>
+      <MessageOuterSpacingProvider disableOuterSpacing>{children}</MessageOuterSpacingProvider>
+    </RewindTimeline.Provider>
+  );
+}
 
 function renderStreamItemWithTurnFooter(input: {
   content: ReactNode;
@@ -913,6 +978,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         conversationTarget?.kind === "permission" ? conversationTarget.id : lastApprovalId;
       return threadPermissions(pendingPermissions.values(), agentId, selectedId);
     }, [pendingPermissions, agentId, conversationTarget, lastApprovalId]);
+    const hasPendingSafetyStop = useMemo(
+      () => pendingPermissionItems.some((item) => isBypassSafetyStop(item.request)),
+      [pendingPermissionItems],
+    );
     const cancelApprovalJump = useApprovalJump({
       target: conversationTarget,
       active: isActive,
@@ -1250,7 +1319,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           }
           const artifactVersionId = publishedArtifactOfToolCall(item);
           if (artifactVersionId) {
-            return <InlineArtifactTile versionId={artifactVersionId}>{slot}</InlineArtifactTile>;
+            return (
+              <InlineArtifactTile rowId={item.id} versionId={artifactVersionId}>
+                {slot}
+              </InlineArtifactTile>
+            );
           }
 
           return slot;
@@ -1286,7 +1359,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         const legacyArtifactVersionId = publishedArtifactOfToolCall(item);
         if (legacyArtifactVersionId) {
           return (
-            <InlineArtifactTile versionId={legacyArtifactVersionId}>
+            <InlineArtifactTile rowId={item.id} versionId={legacyArtifactVersionId}>
               {legacySlot}
             </InlineArtifactTile>
           );
@@ -1425,15 +1498,19 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const renderStreamItem = useCallback(
       (layoutItem: StreamLayoutItem) => {
         const content = renderStreamItemContent(layoutItem);
-        return renderStreamItemWithTurnFooter({
-          content,
-          layoutItem,
-          turnIndent: getTurnIndent(layoutItem),
-          strategy: streamRenderStrategy,
-          supportsTimelineCursor: supportsAgentForkContextCursor,
-          showReplyModel,
-          onForkAssistantTurn: readOnly ? undefined : handleForkAssistantTurn,
-        });
+        return (
+          <RewindRow id={layoutItem.item.id}>
+            {renderStreamItemWithTurnFooter({
+              content,
+              layoutItem,
+              turnIndent: getTurnIndent(layoutItem),
+              strategy: streamRenderStrategy,
+              supportsTimelineCursor: supportsAgentForkContextCursor,
+              showReplyModel,
+              onForkAssistantTurn: readOnly ? undefined : handleForkAssistantTurn,
+            })}
+          </RewindRow>
+        );
       },
       [
         getTurnIndent,
@@ -1490,16 +1567,37 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         supportsAgentForkContextCursor,
       ],
     );
+    // COMPAT(rewindProgress): added 2026-12-19, remove after 2027-06-19 once all supported daemons advertise it.
+    const supportsProgress = useSessionStore(
+      (state) => state.sessions[resolvedServerId]?.serverInfo?.features?.rewindProgress === true,
+    );
+    const rewind = useSessionStore(
+      (state) => selectRewindAgent(state.sessions[resolvedServerId], agentId)?.rewind,
+    );
+    const notice = useSessionStore(
+      (state) => selectRewindAgent(state.sessions[resolvedServerId], agentId)?.rewindNotice,
+    );
+    const rewindFooter = useMemo(() => {
+      if (rewind) return <RewindProgress key={rewind.id} progress={rewind} />;
+      if (notice)
+        return (
+          <View>
+            {turnFooterNode}
+            <RewindNotice key={notice.id} notice={notice} agentId={agentId} client={client} />
+          </View>
+        );
+      return turnFooterNode;
+    }, [rewind, notice, turnFooterNode, agentId, client]);
     const renderModel = useMemo<AgentStreamRenderModel>(() => {
       return {
         ...baseRenderModel,
         boundary: baseRenderModel.boundary,
         auxiliary: {
           pendingPermissions: pendingPermissionsNode,
-          turnFooter: turnFooterNode,
+          turnFooter: rewindFooter,
         },
       };
-    }, [baseRenderModel, pendingPermissionsNode, turnFooterNode]);
+    }, [baseRenderModel, pendingPermissionsNode, rewindFooter]);
 
     const emptyStateStyle = useMemo(() => [stylesheet.emptyState, stylesheet.contentWrapper], []);
     const scrollToBottomContainerStyle = useMemo(
@@ -1581,7 +1679,16 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     // The composer asks for the Queue card when it queues a message (#720).
     useQueueReviewRequests(serverId, agentId, reviewMessages);
     const inlineCardsHost = useInlineCardsHost(agentId);
-    const cardsPortalHost = resolveCardsHost(inlineCardsHost, workspaceCardHost);
+    const phone = usePhoneThreadCardRoute(
+      { serverId: resolvedServerId, agentId },
+      Boolean(composer),
+    );
+    const cardsPortalHost = selectThreadCardsHost(
+      phone.inPhoneSheet,
+      phone.hostName,
+      inlineCardsHost,
+      workspaceCardHost,
+    );
     const inlineCards = useMemo(
       () =>
         inlineCardsHost ? (
@@ -1592,19 +1699,22 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         ) : null,
       [inlineCardsHost],
     );
-    const taskCards = useMemo(() => {
-      if (trailingCards) return trailingCards;
-      if (!shouldRenderTaskCards(showTaskCards, serverId)) return null;
-      return (
-        <AgentTaskCards
-          serverId={serverId!}
-          agentId={agentId}
-          workspaceId={context.workspaceId}
-          cwd={context.cwd}
-          hasWorkspaceCards={Boolean(workspaceCardHost)}
-          onReviewMessages={reviewMessages}
-        />
-      );
+    const { taskCards, inlineTaskCards } = useMemo(() => {
+      // Keep one complete group for the sheet, including the existing workspace detail tiles.
+      let cards = trailingCards;
+      if (!cards && shouldRenderTaskCards(showTaskCards, serverId)) {
+        cards = (
+          <AgentTaskCards
+            serverId={serverId!}
+            agentId={agentId}
+            workspaceId={context.workspaceId}
+            cwd={context.cwd}
+            hasWorkspaceCards={Boolean(workspaceCardHost && !phone.inPhoneSheet)}
+            onReviewMessages={reviewMessages}
+          />
+        );
+      }
+      return { taskCards: cards, inlineTaskCards: phone.inPhoneSheet ? null : cards };
     }, [
       trailingCards,
       showTaskCards,
@@ -1613,6 +1723,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       context.workspaceId,
       context.cwd,
       workspaceCardHost,
+      phone.inPhoneSheet,
       reviewMessages,
     ]);
     const renderLiveAuxiliary = useCallback<StreamSegmentRenderers["renderLiveAuxiliary"]>(() => {
@@ -1631,7 +1742,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         // An approval stops the thread, so it stays with the conversation in every layout.
         pendingPermissions: auxiliary.pendingPermissions,
         turnFooter: auxiliary.turnFooter,
-        taskCards: splitColumns ? inlineCards : taskCards,
+        taskCards: splitColumns ? inlineCards : inlineTaskCards,
         queueCards:
           shouldRenderTaskCards(showTaskCards, serverId) && !trailingCards ? (
             <CardDisclosureLayoutContext value="inline">
@@ -1653,7 +1764,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       splitColumns,
       inlineCardsHost,
       inlineCards,
-      taskCards,
+      inlineTaskCards,
       showTaskCards,
       serverId,
       trailingCards,
@@ -1709,6 +1820,12 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       () => [...effectiveStreamItems, ...(effectiveStreamHead ?? [])],
       [effectiveStreamItems, effectiveStreamHead],
     );
+    const rewindTimeline = useRewindTimeline(
+      findItems,
+      isTimelineDetached,
+      supportsProgress,
+      rewind,
+    );
     const outline = useMemo(
       () => (
         <ChatOutlineRail
@@ -1729,14 +1846,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         revealLoadedMessage={revealLoadedMessage}
         visibleMessageIds={mountedMessageIds}
       >
-        <ToolCallSheetProvider>
+        <StreamToolProviders history={streamLayout.history} live={streamLayout.liveHead}>
           <WorkspaceCardsPortal key={cardsPortalHost} hostName={cardsPortalHost} agentId={agentId}>
             {taskCards}
           </WorkspaceCardsPortal>
           <StreamColumns layout={columns} outline={outline} composer={composer}>
             <AssistantSelectionCopySurface style={stylesheet.container}>
               <QueueDragScrollContext.Provider value={queueDragScroll.onDragActive}>
-                <MessageOuterSpacingProvider disableOuterSpacing>
+                <StreamMessageProviders timeline={rewindTimeline}>
                   <ToolCallExpansionContext.Provider value={toolCallExpansion}>
                     {streamRenderStrategy.render({
                       readingRowReplacements: presentation.readingRowReplacements,
@@ -1765,28 +1882,49 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                       forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
                     })}
                   </ToolCallExpansionContext.Provider>
-                </MessageOuterSpacingProvider>
+                </StreamMessageProviders>
               </QueueDragScrollContext.Provider>
               {(!isNearBottom || isTimelineDetached) && (
                 <View style={scrollToBottomContainerStyle} pointerEvents="box-none">
-                  <Animated.View entering={scrollIndicatorFadeIn} exiting={scrollIndicatorFadeOut}>
+                  <Animated.View
+                    entering={scrollIndicatorFadeIn}
+                    exiting={scrollIndicatorFadeOut}
+                    style={stylesheet.scrollToBottomAnimated}
+                  >
                     <StreamJumpButton
                       serverId={serverId}
                       agentId={agentId}
                       onPress={scrollToBottom}
                       label={t("agentStream.scrollToBottom")}
+                      hasPendingSafetyStop={hasPendingSafetyStop}
                     />
                   </Animated.View>
                 </View>
               )}
             </AssistantSelectionCopySurface>
-            {taskCards}
+            {inlineTaskCards}
           </StreamColumns>
-        </ToolCallSheetProvider>
+        </StreamToolProviders>
       </ChatFind>
     );
   },
 );
+
+function StreamToolProviders({
+  children,
+  history,
+  live,
+}: {
+  children: ReactNode;
+  history: StreamLayoutItem[];
+  live: StreamLayoutItem[];
+}) {
+  return (
+    <ImageRunsProvider history={history} live={live}>
+      <ToolCallSheetProvider>{children}</ToolCallSheetProvider>
+    </ImageRunsProvider>
+  );
+}
 
 function agentCapabilityFlagsEqual(
   left: AgentCapabilityFlags | undefined,
@@ -2040,6 +2178,41 @@ function PermissionActionButton({
   );
 }
 
+function PermissionSafetyDetails({
+  request,
+  description,
+  isSafetyStop,
+}: {
+  request: PendingPermission["request"];
+  description: string;
+  isSafetyStop: boolean;
+}) {
+  const { safetyReason, deleteFinding } = extractSafetyDetails(request);
+  const resolvedSafetyDescription = description.trim() || safetyReason;
+
+  let descriptionNode: ReactNode = null;
+  if (isSafetyStop && resolvedSafetyDescription) {
+    descriptionNode = (
+      <View style={permissionStyles.safetyCallout} testID="permission-request-safety-callout">
+        <Text style={permissionStyles.safetyCalloutText}>{resolvedSafetyDescription}</Text>
+      </View>
+    );
+  } else if (description) {
+    descriptionNode = <Text style={permissionStyles.description}>{description}</Text>;
+  }
+
+  return (
+    <>
+      {descriptionNode}
+      {deleteFinding ? (
+        <View style={permissionStyles.deletesCallout} testID="permission-request-deletes">
+          <Text style={permissionStyles.deletesCalloutText}>{`Deletes: ${deleteFinding}`}</Text>
+        </View>
+      ) : null}
+    </>
+  );
+}
+
 function PermissionRequestCard({
   permission,
   client,
@@ -2250,14 +2423,24 @@ function PermissionRequestCard({
     );
   }
 
+  const isSafetyStop = isBypassSafetyStop(request);
+
   return (
-    <TaskCard testID="permission-request-card" fixedFooter={footer}>
+    <TaskCard
+      testID="permission-request-card"
+      fixedFooter={footer}
+      style={isSafetyStop ? permissionStyles.safetyCard : undefined}
+    >
       <TaskCardHeader>
         <TaskCardIcon kind="permission" />
         <TaskCardTitle>{title}</TaskCardTitle>
       </TaskCardHeader>
 
-      {description ? <Text style={permissionStyles.description}>{description}</Text> : null}
+      <PermissionSafetyDetails
+        request={request}
+        description={description}
+        isSafetyStop={isSafetyStop}
+      />
       {request.kind === "tool" && modeLabel ? (
         <Text style={permissionStyles.description} testID="permission-request-mode">
           {t("agentStream.permission.mode", { mode: modeLabel })}
@@ -2359,10 +2542,125 @@ const stylesheet = StyleSheet.create((theme) => ({
   scrollToBottomIcon: {
     color: theme.colors.foreground,
   },
+  scrollToBottomAnimated: {
+    maxWidth: "100%",
+  },
+  safetyStickyBarOuter: {
+    maxWidth: "100%",
+    paddingHorizontal: theme.spacing[3],
+  },
+  safetyStickyBarShell: {
+    minHeight: 44,
+    maxWidth: theme.contentMaxWidth,
+    width: "100%",
+    borderRadius: theme.borderRadius.lg,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.statusWarning,
+    backgroundColor: theme.colors.surface1,
+    overflow: "hidden",
+    ...(theme.appearance ? CARD_NO_SHADOW : theme.shadow.sm),
+  },
+  safetyStickyBarInner: {
+    minHeight: 44,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[2],
+    paddingLeft: theme.spacing[3],
+    paddingRight: theme.spacing[1.5],
+    paddingVertical: theme.spacing[1],
+    backgroundColor: theme.colors.statusWarningTint,
+    maxWidth: "100%",
+  },
+  safetyStickyBarLabelRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  safetyStickyBarDot: {
+    width: 8,
+    height: 8,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.statusDotWarning,
+    flexShrink: 0,
+  },
+  safetyStickyBarText: {
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.medium,
+    color: theme.colors.statusWarning,
+    flexShrink: 1,
+  },
+  safetyStickyJumpButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    paddingHorizontal: theme.spacing[3],
+    borderRadius: theme.borderRadius.md,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.statusWarning,
+    backgroundColor: theme.colors.surface1,
+    flexShrink: 0,
+    ...hoverStyle({
+      borderColor: theme.colors.statusWarning,
+      backgroundColor: theme.colors.statusWarningTint,
+    }),
+  },
+  safetyStickyJumpButtonTouch: {
+    minHeight: 44,
+  },
+  safetyStickyJumpButtonDesktop: {
+    minHeight: 32,
+  },
+  safetyStickyJumpButtonPressed: {
+    opacity: 0.85,
+  },
+  safetyStickyJumpText: {
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
+    color: theme.colors.statusWarning,
+  },
+  safetyStickyJumpIcon: {
+    color: theme.colors.statusWarning,
+  },
 }));
 
 const permissionStyles = StyleSheet.create((theme) => ({
   bottomCard: { marginVertical: 0 },
+  safetyCard: {
+    borderColor: theme.colors.statusWarning,
+  },
+  safetyCallout: {
+    backgroundColor: theme.colors.statusWarningTint,
+    borderColor: theme.colors.statusWarning,
+    borderWidth: theme.borderWidth[1],
+    borderRadius: theme.borderRadius.md,
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[2],
+    marginBottom: theme.spacing[2],
+  },
+  safetyCalloutText: {
+    fontSize: theme.fontSize.base,
+    lineHeight: 20,
+    color: theme.colors.statusWarning,
+    fontWeight: theme.fontWeight.medium,
+  },
+  deletesCallout: {
+    backgroundColor: theme.colors.statusDangerTint,
+    borderColor: theme.colors.statusDanger,
+    borderWidth: theme.borderWidth[1],
+    borderRadius: theme.borderRadius.md,
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[2],
+    marginBottom: theme.spacing[2],
+  },
+  deletesCalloutText: {
+    fontSize: theme.fontSize.base,
+    lineHeight: 20,
+    color: theme.colors.statusDanger,
+    fontWeight: theme.fontWeight.medium,
+  },
   container: {
     marginVertical: theme.spacing[3],
     padding: theme.spacing[3],
@@ -2409,7 +2707,9 @@ const permissionStyles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface1,
     borderColor: theme.colors.borderAccent,
   },
-  optionButtonHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  optionButtonHoverable: hoverStyle({
+    backgroundImage: `linear-gradient(${theme.colors.hoverFill}, ${theme.colors.hoverFill})`,
+  }),
   optionButtonPressed: {
     opacity: 0.9,
   },

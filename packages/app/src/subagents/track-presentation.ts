@@ -1,8 +1,9 @@
 import type { TFunction } from "i18next";
 import type { AgentUsage } from "@getpaseo/protocol/agent-types";
+import type { CardHeaderSummary, CardTriagePill } from "@/agent-stream/card-triage-strip";
 import { formatTokenCount } from "@/components/context-window-meter.utils";
 import type { ComposerTrackPillSegment } from "@/composer/tracks";
-import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
+import type { SidebarStateBucket, SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { agentStateWord, STATUS_BUCKET_ORDER } from "@/utils/sidebar-agent-state";
 import type { SubagentRow } from "./select";
 import { ENDED_FOLD_THRESHOLD, foldsEndedRows, orderCardRows } from "@/card-list/order";
@@ -16,7 +17,7 @@ export interface SubagentRowPresentationData {
   label: string;
   subtitle: string;
   titleState: "ready" | "loading";
-  statusBucket: SidebarStateBucket | null;
+  statusBucket: SidebarStatusKeyState | null;
 }
 
 export function buildSubagentRowPresentationData(row: SubagentRow): SubagentRowPresentationData {
@@ -63,7 +64,7 @@ export type GroupedSubagentRows = Record<SubagentRowGroup, SubagentRow[]>;
  */
 export function subagentEnteredStateAt(
   row: SubagentRow,
-  bucket: SidebarStateBucket | null,
+  bucket: SidebarStatusKeyState | null,
 ): Date | null {
   if (row.kind === "provider") {
     return bucket === "running" ? row.createdAt : (row.updatedAt ?? null);
@@ -89,7 +90,10 @@ export function subagentRowBand(row: SubagentRow): string {
  * An entry time that no later change can move without a state change: an open turn's start, and a
  * working provider row's creation. These are read straight from the row and never kept.
  */
-function stableSubagentEnteredAt(row: SubagentRow, bucket: SidebarStateBucket | null): Date | null {
+function stableSubagentEnteredAt(
+  row: SubagentRow,
+  bucket: SidebarStatusKeyState | null,
+): Date | null {
   if (bucket !== "running") return null;
   if (row.kind === "provider") return row.createdAt;
   return row.turn.phase === "open" ? (row.turn.startedAt ?? null) : null;
@@ -220,7 +224,7 @@ export function pageSubagentRows(
  * The state a worker is described as, in the words every thread uses. A provider's own sub-agent
  * runs once and ends, so it has no thread state and keeps the provider's status.
  */
-export function subagentRowState(row: SubagentRow): SidebarStateBucket | null {
+export function subagentRowState(row: SubagentRow): SidebarStatusKeyState | null {
   return row.kind === "paseo" ? subagentRowBucket(row) : null;
 }
 
@@ -231,7 +235,13 @@ export function subagentRowState(row: SubagentRow): SidebarStateBucket | null {
 export function buildSubagentRowDetails(t: TFunction, row: SubagentRow): string[] {
   const data = buildSubagentRowPresentationData(row);
   const state = row.kind === "paseo" ? data.statusBucket : null;
-  const status = state ? agentStateWord(state, t) : t(`subagents.providerStatus.${row.status}`);
+  const baseStatus = state ? agentStateWord(state, t) : t(`subagents.providerStatus.${row.status}`);
+  let status = baseStatus;
+  if (row.kind === "paseo" && state === "waiting" && row.waitReason) {
+    status = `${baseStatus} · ${row.waitReason}`;
+  } else if (state === "unfinished") {
+    status = `${baseStatus} · open tasks`;
+  }
   // Provider rows are named by their task; the worker type ("Explore") is the other title.
   const workerType = row.kind === "provider" ? resolveRowLabel(row.title) : null;
   const lines = [
@@ -241,6 +251,157 @@ export function buildSubagentRowDetails(t: TFunction, row: SubagentRow): string[
     ...(row.kind === "paseo" ? describeSubagentUsage(row.usage) : []),
   ];
   return lines.filter((line): line is string => Boolean(line));
+}
+
+export interface SubagentHeaderCounts {
+  needsInput: number;
+  failed: number;
+  running: number;
+  waiting: number;
+  quotaHeld: number;
+  unfinished: number;
+  done: number;
+  total: number;
+}
+
+export function countSubagentHeaderStates(rows: readonly SubagentRow[]): SubagentHeaderCounts {
+  const counts: SubagentHeaderCounts = {
+    needsInput: 0,
+    failed: 0,
+    running: 0,
+    waiting: 0,
+    quotaHeld: 0,
+    unfinished: 0,
+    done: 0,
+    total: rows.length,
+  };
+  for (const row of rows) {
+    const bucket = subagentRowBucket(row);
+    const group = subagentRowGroup(row);
+    if (bucket === "needs_input") counts.needsInput += 1;
+    else if (bucket === "failed") counts.failed += 1;
+    else if (bucket === "running") counts.running += 1;
+    else if (bucket === "waiting") counts.waiting += 1;
+    else if (bucket === "quota_held") counts.quotaHeld += 1;
+    else if (bucket === "unfinished") counts.unfinished += 1;
+    else if (group === "working") counts.running += 1;
+    else counts.done += 1;
+  }
+  return counts;
+}
+
+/**
+ * Shared summary powering BOTH the collapsed Subagents tile and its expanded card header.
+ * Strict priority order (`Needs you -> Failed -> Active -> Waiting`) ensures failures and
+ * needs-input requests are never hidden behind a spinning active count.
+ */
+export function buildSubagentHeaderSummary(
+  t: TFunction,
+  rows: readonly SubagentRow[],
+  kind: SubagentRow["kind"],
+): CardHeaderSummary {
+  const counts = countSubagentHeaderStates(rows);
+  const pills: CardTriagePill[] = [];
+  const parts: string[] = [];
+
+  if (counts.needsInput > 0) {
+    const label =
+      counts.needsInput === 1
+        ? t("subagents.pillLabelNeedsInputOne")
+        : t("subagents.pillLabelNeedsInputMany", { count: counts.needsInput });
+    pills.push({
+      tone: "needs_input",
+      mark: "needs_input",
+      label: String(counts.needsInput),
+      accessibilityLabel: label,
+      testID: `subagents-group-${kind}-needs-input`,
+    });
+    parts.push(label);
+  }
+  if (counts.failed > 0) {
+    const label = t("subagents.pillLabelFailed", { count: counts.failed });
+    pills.push({
+      tone: "failed",
+      mark: "failed",
+      label: String(counts.failed),
+      accessibilityLabel: label,
+      testID: `subagents-group-${kind}-failed`,
+    });
+    parts.push(label);
+  }
+  if (counts.running > 0) {
+    const label = t("subagents.pillLabelWorking", { count: counts.running });
+    pills.push({
+      tone: "running",
+      mark: "running",
+      label: String(counts.running),
+      accessibilityLabel: label,
+      testID: `subagents-group-${kind}-running`,
+    });
+    parts.push(label);
+  }
+  if (counts.waiting > 0) {
+    const label = `${counts.waiting} ${agentStateWord("waiting", t).toLowerCase()}`;
+    pills.push({
+      tone: "waiting",
+      mark: "waiting",
+      label: String(counts.waiting),
+      accessibilityLabel: label,
+      testID: `subagents-group-${kind}-waiting`,
+    });
+    parts.push(label);
+  }
+
+  if (counts.quotaHeld > 0) {
+    const label = `${counts.quotaHeld} ${agentStateWord("quota_held", t).toLowerCase()}`;
+    pills.push({
+      tone: "quota_held",
+      mark: "quota_held",
+      label: String(counts.quotaHeld),
+      accessibilityLabel: label,
+      testID: `subagents-group-${kind}-quota-held`,
+    });
+    parts.push(label);
+  }
+
+  if (counts.unfinished > 0) {
+    const label = `${counts.unfinished} ${agentStateWord("unfinished", t).toLowerCase()}`;
+    pills.push({
+      tone: "quiet",
+      mark: "unfinished",
+      label: String(counts.unfinished),
+      accessibilityLabel: label,
+      testID: `subagents-group-${kind}-unfinished`,
+    });
+    parts.push(label);
+  }
+
+  if (pills.length === 0) {
+    const doneLabel = t("subagents.finishedCount", { count: counts.done });
+    if (counts.done > 0) {
+      pills.push({
+        tone: "quiet",
+        mark: null,
+        label: `${counts.done} done`,
+        narrowLabel: String(counts.done),
+        accessibilityLabel: doneLabel,
+        testID: `subagents-group-${kind}-count`,
+      });
+    }
+    return {
+      pills,
+      suffix: null,
+      accessibilityLabel: doneLabel,
+    };
+  }
+
+  const suffix = counts.done > 0 ? `· ${counts.done} done` : null;
+  if (counts.done > 0) parts.push(t("subagents.finishedCount", { count: counts.done }));
+  return {
+    pills,
+    suffix,
+    accessibilityLabel: parts.join(", "),
+  };
 }
 
 /** Token, context and cost lines for the latest reported usage. */

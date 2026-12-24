@@ -3,7 +3,9 @@ import { useCallback, useEffect, useState } from "react";
 import { SettingsCard, SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { useInstallationOwnerClient } from "@/execution-installation/panel";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { toErrorMessage } from "@/utils/error-messages";
+import { retiredDevEnvironmentId } from "../dev-migration-model";
 import { DevMigrationWizard } from "../dev-migration-wizard";
 
 function useDevEnvironment() {
@@ -18,6 +20,12 @@ function useDevEnvironment() {
     async function load() {
       try {
         const next = await client!.devEnvironment();
+        const retiredId = retiredDevEnvironmentId(next);
+        if (retiredId) {
+          void getHostRuntimeStore()
+            .retireExecutionEnvironment(retiredId)
+            .catch(() => undefined);
+        }
         if (current) {
           setStatus(next);
           setError(null);
@@ -62,7 +70,7 @@ export function DevEnvironmentRow() {
         hint={
           removing
             ? "Removal is pending. Retry cleanup when Docker is available."
-            : "Move conversations to Home and retire the container or convert it to a Node."
+            : "Move conversations to Home and delete the legacy container with a recovery image."
         }
         error={error}
         testID="settings-dev-environment"

@@ -1,9 +1,11 @@
-import { AgentSnapshotPayloadSchema } from "@getpaseo/protocol/messages";
+import { AgentSnapshotPayloadSchema } from "@getpaseo/protocol/validation/client";
 import type { AgentSnapshotPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import {
   deriveAgentStateBucket,
   getWorkspaceStateBucketPriority,
 } from "@getpaseo/protocol/agent-state-bucket";
+import { hasActiveUsageLimitHold } from "@getpaseo/protocol/usage-limit-hold";
+import type { WorkspaceQuotaHold } from "@getpaseo/protocol/usage-limit";
 
 type AgentEntry = Extract<
   SessionOutboundMessage,
@@ -103,45 +105,141 @@ export class LegacyWorkspaces {
   private workspaces(): Map<string, Workspace> {
     const workspaces = new Map<string, Workspace>();
     for (const entry of this.agents.values()) {
-      const { agent, project } = entry;
-      const { checkout } = project;
       const id = workspaceId(entry);
-      const status = deriveAgentStateBucket({
-        status: agent.status,
-        pendingPermissionCount: agent.pendingPermissions.length,
-        requiresAttention: agent.requiresAttention,
-        attentionReason: agent.attentionReason,
-      });
+      const candidate = deriveLegacyWorkspaceStatus(entry.agent);
       const existing = workspaces.get(id);
-      if (
-        existing &&
-        getWorkspaceStateBucketPriority(existing.status) <= getWorkspaceStateBucketPriority(status)
-      )
+      const existingRank = existing
+        ? workspaceStatusRank(existing.status, existing.quotaHold)
+        : Number.POSITIVE_INFINITY;
+      if (existing && existingRank < candidate.rank) continue;
+      if (existing && existingRank === candidate.rank) {
+        const merged = mergeEqualRankLegacyWorkspace(existing, candidate, entry.agent.updatedAt);
+        if (merged) workspaces.set(id, merged);
         continue;
-      workspaces.set(id, {
-        id,
-        projectId: project.projectKey,
-        projectDisplayName: project.projectName,
-        projectCustomName: null,
-        projectRootPath: checkout.mainRepoRoot ?? checkout.worktreeRoot ?? checkout.cwd,
-        workspaceDirectory: checkout.cwd,
-        projectKind: checkout.isGit ? "git" : "non_git",
-        workspaceKind: workspaceKind(checkout),
-        name: workspaceName(entry, id),
-        title: null,
-        status,
-        statusEnteredAt: agent.attentionTimestamp ?? agent.updatedAt,
-        activityAt: agent.updatedAt,
-        archivingAt: null,
-        diffStat: null,
-        scripts: [],
-        gitRuntime: gitRuntime(checkout),
-        githubRuntime: null,
-        project,
-      });
+      }
+      workspaces.set(id, buildLegacyWorkspace(entry, id, candidate));
     }
     return workspaces;
   }
+}
+
+interface LegacyWorkspaceStatusContribution {
+  status: Workspace["status"];
+  quotaHold?: WorkspaceQuotaHold;
+  rank: number;
+  statusEnteredAt: string;
+}
+
+function deriveLegacyWorkspaceStatus(
+  agent: AgentSnapshotPayload,
+): LegacyWorkspaceStatusContribution {
+  const usageLimitHeld = hasActiveUsageLimitHold({
+    usageLimitHold: agent.usageLimitHold,
+    quotaPausedAt: agent.quotaPausedAt,
+  });
+  const status = deriveAgentStateBucket({
+    status: agent.status,
+    pendingPermissionCount: agent.pendingPermissions.length,
+    requiresAttention: agent.requiresAttention,
+    attentionReason: agent.attentionReason,
+    usageLimitHeld,
+  });
+  const quotaHold: WorkspaceQuotaHold | undefined =
+    usageLimitHeld && status === "done"
+      ? {
+          ...(agent.usageLimitHold?.resetsAt ? { resetsAt: agent.usageLimitHold.resetsAt } : {}),
+          ...(agent.provider ? { provider: agent.provider } : {}),
+        }
+      : undefined;
+  return {
+    status,
+    quotaHold,
+    rank: workspaceStatusRank(status, quotaHold),
+    statusEnteredAt: quotaHold
+      ? (agent.usageLimitHold?.stoppedAt ??
+        agent.quotaPausedAt ??
+        agent.attentionTimestamp ??
+        agent.updatedAt)
+      : (agent.attentionTimestamp ?? agent.updatedAt),
+  };
+}
+
+function mergeEqualRankLegacyWorkspace(
+  existing: Workspace,
+  candidate: LegacyWorkspaceStatusContribution,
+  updatedAt: string,
+): Workspace | null {
+  if (
+    existing.status !== "done" ||
+    !existing.quotaHold ||
+    candidate.status !== "done" ||
+    !candidate.quotaHold
+  ) {
+    return null;
+  }
+  return {
+    ...existing,
+    quotaHold: pickEarlierQuotaHold(existing.quotaHold, candidate.quotaHold),
+    statusEnteredAt: maxIsoTimestamp(existing.statusEnteredAt, candidate.statusEnteredAt),
+    activityAt: maxIsoTimestamp(existing.activityAt, updatedAt),
+  };
+}
+
+function buildLegacyWorkspace(
+  entry: AgentEntry,
+  id: string,
+  contribution: LegacyWorkspaceStatusContribution,
+): Workspace {
+  const { agent, project } = entry;
+  const { checkout } = project;
+  return {
+    id,
+    projectId: project.projectKey,
+    projectDisplayName: project.projectName,
+    projectCustomName: null,
+    projectRootPath: checkout.mainRepoRoot ?? checkout.worktreeRoot ?? checkout.cwd,
+    workspaceDirectory: checkout.cwd,
+    projectKind: checkout.isGit ? "git" : "non_git",
+    workspaceKind: workspaceKind(checkout),
+    name: workspaceName(entry, id),
+    title: null,
+    status: contribution.status,
+    ...(contribution.quotaHold ? { quotaHold: contribution.quotaHold } : {}),
+    statusEnteredAt: contribution.statusEnteredAt,
+    activityAt: agent.updatedAt,
+    archivingAt: null,
+    diffStat: null,
+    scripts: [],
+    gitRuntime: gitRuntime(checkout),
+    githubRuntime: null,
+    project,
+  };
+}
+
+function workspaceStatusRank(
+  status: Workspace["status"],
+  quotaHold: WorkspaceQuotaHold | null | undefined,
+): number {
+  if (status === "done" && quotaHold) return 3.5;
+  return getWorkspaceStateBucketPriority(status);
+}
+
+function pickEarlierQuotaHold(
+  current: WorkspaceQuotaHold,
+  candidate: WorkspaceQuotaHold,
+): WorkspaceQuotaHold {
+  if (!candidate.resetsAt) return current;
+  if (!current.resetsAt) return candidate;
+  const currentMs = Date.parse(current.resetsAt);
+  const candidateMs = Date.parse(candidate.resetsAt);
+  if (!Number.isFinite(candidateMs)) return current;
+  if (!Number.isFinite(currentMs) || candidateMs < currentMs) return candidate;
+  return current;
+}
+
+function maxIsoTimestamp(left: string | null | undefined, right: string): string {
+  if (!left) return right;
+  return right > left ? right : left;
 }
 
 function workspaceId(entry: AgentEntry): string {

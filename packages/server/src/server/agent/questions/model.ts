@@ -1,19 +1,37 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   questionAllowsOther,
+  questionFingerprint,
   questionOptions,
   type AgentQuestion,
+  type QuestionAnswerMedia,
+  type QuestionAnswerUpload,
   type QuestionAnswerSource,
+  type QuestionAudience,
+  type QuestionEscalationHop,
   type QuestionInput,
   type QuestionMutation,
 } from "@getpaseo/protocol/agent-questions";
 
 const MAX_QUESTIONS = 200;
+const MAX_ESCALATION_TRAIL = 20;
+const MAX_QUESTION_LENGTH = 500;
+const MAX_WHY_LENGTH = 2000;
+const MAX_RECOMMENDED_LENGTH = 2000;
+const MAX_NOTE_LENGTH = 500;
+const MAX_TITLE_LENGTH = 200;
 /** Closed questions beyond this many are pruned once answers are delivered. */
 const RETAINED_CLOSED_QUESTIONS = 20;
 const MIN_DEFAULT_WINDOW_MS = 15 * 60_000;
 /** Questions whose askedBy starts with this were built by the daemon, not an agent. */
 export const DAEMON_ASKED_BY_PREFIX = "daemon:";
+/** Questions extracted automatically from assistant prose; always target the owner directly. */
+export const AUTO_EXTRACT_ASKED_BY = "auto-extract";
+
+export function questionHasOptionMedia(input: QuestionInput | undefined): boolean {
+  if (!input || (input.kind !== "choice" && input.kind !== "multi")) return false;
+  return input.options.some((option) => (option.media?.length ?? 0) > 0);
+}
 
 export class QuestionError extends Error {
   constructor(
@@ -25,8 +43,49 @@ export class QuestionError extends Error {
   }
 }
 
+export type PendingQuestionBlockReason = "open_question" | "undelivered_answer";
+
+export class OpenQuestionArchiveBlockedError extends Error {
+  constructor(
+    readonly agentId: string,
+    readonly blockingAgentId: string,
+    readonly reason: PendingQuestionBlockReason,
+  ) {
+    const scope =
+      blockingAgentId === agentId
+        ? `thread ${agentId}`
+        : `subagent ${blockingAgentId} (which would be archived with ${agentId})`;
+    const detail =
+      reason === "open_question"
+        ? "has an open question waiting for the owner"
+        : "has an answered question waiting to be delivered";
+    super(
+      `Archive blocked: ${scope} ${detail}. Leave it open until the owner's answer is delivered or the question is withdrawn.`,
+    );
+    this.name = "OpenQuestionArchiveBlockedError";
+  }
+}
+
+export function pendingQuestionBlockReason(
+  questions: readonly Pick<AgentQuestion, "status" | "answerDeliveredAt">[] | null | undefined,
+): PendingQuestionBlockReason | null {
+  if (!questions?.length) return null;
+  let hasUndeliveredAnswer = false;
+  for (const question of questions) {
+    if (question.status === "open") return "open_question";
+    if (question.status === "answered" && !question.answerDeliveredAt) hasUndeliveredAnswer = true;
+  }
+  return hasUndeliveredAnswer ? "undelivered_answer" : null;
+}
+
 export const QUESTION_GUIDANCE =
-  "Resolve questions from the request, code, or sensible defaults whenever possible. Use update_questions for every question you ask the user or owner, including confirmations, clarifications, preferences and choices. Ask in conversation only when question tools are unavailable. Keep the question to one plain line, explain why it matters in why with Markdown (paragraphs, nested bullets, numbered steps, bold and inline code), list any checklist task IDs it blocks, and always give recommendedDefault. Use confirm for yes or no, choice for one named alternative, multi for multiple selections and text for open-ended answers. Include recommendedOptionIds for each non-text input. Mark a choice needsNote when it requires the owner's words, such as Change. Keep option descriptions and recommendedDefault short and plain. When the owner compares images, audio tracks or video cuts, attach the matching files directly to each choice or multi option with media: [{ path, caption? }]. Use absolute paths on the question’s host. Images open in the gallery and audio or video clips play in the card. In conversation, use ordinary Markdown file links for inline clip playback. Continue independent work while waiting. The owner's answer arrives as a message in this thread. If defaultAppliesAfter passes without an answer, you may proceed with the recommended default; record that in the journal and leave the question open so the owner can still override it. Withdraw a question as soon as it no longer needs the owner. Never answer your own question.";
+  "Resolve questions from the request, code, or sensible defaults whenever possible. Use update_questions for every question you ask the user or owner, including confirmations, clarifications, preferences and choices. Ask in conversation only when question tools are unavailable. Ask from the thread that owns the work; never proxy, copy, or re-ask a child or domain thread's owner question from a parent or coordinator thread, and leave any thread with an open question unarchived until answered or withdrawn. Pass audience \"owner\" on ask for product, UX, visual, priority, or authorization decisions that must go straight to the owner. Keep the question to one plain line, explain why it matters in why with Markdown (paragraphs, nested bullets, numbered steps, bold and inline code), list any checklist task IDs it blocks, and always give recommendedDefault. Use confirm for yes or no, choice for one named alternative, multi for multiple selections and text for open-ended answers. Include recommendedOptionIds for each non-text input. Mark a choice needsNote when it requires the owner's words, such as Change. Keep option descriptions and recommendedDefault short and plain. When the owner compares images, audio tracks or video cuts, attach the matching files directly to each choice or multi option with media: [{ path, caption? }]. Use absolute paths on the question’s host. Images open in the gallery and audio or video clips play in the card. In conversation, use ordinary Markdown file links for inline clip playback. Continue independent work while waiting. The owner's answer arrives as a message in this thread. Set defaultAppliesAfter only when, after weighing what waiting costs and how easily the default could be undone, you judge the owner would be fine coming back to find it applied; otherwise let the question wait. If defaultAppliesAfter passes without an answer, you may proceed with the recommended default; record that in the journal and leave the question open so the owner can still override it. Withdraw a question as soon as it no longer needs the owner. Never answer your own question.";
+
+export interface InitialQuestionRouting {
+  audience: QuestionAudience;
+  reviewerAgentId?: string;
+  askedByTitle?: string;
+}
 
 interface AskContext {
   askedBy: string;
@@ -36,6 +95,42 @@ interface AskContext {
   askedSeq?: number;
   /** The timeline epoch that position belongs to. */
   askedEpoch?: string;
+  /** Optional initial supervisor climb routing when the thread has an active parent supervisor. */
+  routing?: InitialQuestionRouting;
+}
+
+export interface SupervisorAnswerInput {
+  questionId: string;
+  supervisorAgentId: string;
+  supervisorTitle?: string;
+  answer: string;
+  optionIds?: string[];
+  note?: string;
+}
+
+interface SupervisorAnswer extends SupervisorAnswerInput {
+  now: string;
+}
+
+export interface EscalateQuestionInput {
+  questionId: string;
+  reviewerAgentId: string;
+  reviewerTitle?: string;
+  nextReviewerAgentId: string | null;
+  question?: string;
+  why?: string;
+  recommendedDefault?: string;
+  note?: string;
+  stall?: boolean;
+}
+
+interface EscalateQuestionContext extends EscalateQuestionInput {
+  now: string;
+}
+
+export interface EscalatedQuestions {
+  questions: AgentQuestion[];
+  escalated: AgentQuestion;
 }
 
 /** What the owner's client sends. Option fields come only from clients that render typed inputs. */
@@ -46,6 +141,9 @@ export interface OwnerAnswerInput {
   optionIds?: string[];
   note?: string;
   source?: QuestionAnswerSource;
+  answerMedia?: QuestionAnswerMedia[];
+  /** The version the owner answered; a different current version refuses the answer. */
+  shownFingerprint?: string;
 }
 
 interface OwnerAnswer extends OwnerAnswerInput {
@@ -217,11 +315,63 @@ function retainQuestions(questions: AgentQuestion[]): AgentQuestion[] {
   return questions.filter((question) => pending(question) || kept.has(question));
 }
 
-/** Withdrawn questions need no owner, so snapshots omit them. */
+// Owner clients see the saved answer immediately. Agent tools may expose the
+// closed status, but the content must wait for actual queue delivery.
+export function questionsForAgent(questions: AgentQuestion[]): AgentQuestion[] {
+  return questions.map((question) => {
+    if (question.status !== "answered" || question.answerDeliveredAt) return question;
+    const {
+      answer: _answer,
+      answerOptionIds: _options,
+      answerNote: _note,
+      answerSource: _source,
+      answerMedia: _media,
+      ...pending
+    } = question;
+    return pending;
+  });
+}
+
+function trimBounded(value: string | undefined, maxLength: number): string | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed) return undefined;
+  return trimmed.length > maxLength ? trimmed.slice(0, maxLength) : trimmed;
+}
+
+function appendEscalationHop(
+  trail: readonly QuestionEscalationHop[] | undefined,
+  hop: QuestionEscalationHop,
+): QuestionEscalationHop[] {
+  const existing = trail ? [...trail] : [];
+  const next = [...existing, hop];
+  if (next.length <= MAX_ESCALATION_TRAIL) return next;
+  // Preserve the initial "asked" hop plus the most recent hops within the wire bound.
+  return [next[0]!, ...next.slice(-(MAX_ESCALATION_TRAIL - 1))];
+}
+
+/**
+ * Owner-visible questions projected onto `AgentSnapshot.questions`: omits withdrawn questions
+ * and open questions still under quiet supervisor review (which project into `triageQuestions`
+ * so older apps never surface them prematurely in Global Open Questions).
+ */
 export function snapshotQuestions(
   questions: AgentQuestion[] | undefined,
 ): AgentQuestion[] | undefined {
-  return questions?.filter((question) => question.status !== "withdrawn");
+  return questions?.filter(
+    (question) =>
+      question.status !== "withdrawn" &&
+      !(question.status === "open" && question.audience === "supervisor"),
+  );
+}
+
+/** Open questions currently under quiet supervisor review, for newer clients' in-chat status. */
+export function snapshotTriageQuestions(
+  questions: AgentQuestion[] | undefined,
+): AgentQuestion[] | undefined {
+  const triage = questions?.filter(
+    (question) => question.status === "open" && question.audience === "supervisor",
+  );
+  return triage?.length ? triage : undefined;
 }
 
 function requireQuestion(questions: AgentQuestion[], id: string): AgentQuestion {
@@ -234,6 +384,44 @@ function replaceQuestion(questions: AgentQuestion[], next: AgentQuestion): Agent
   return questions.map((item) => (item.id === next.id ? next : item));
 }
 
+function buildInitialRoutingFields(context: AskContext): Partial<AgentQuestion> {
+  if (context.routing?.audience === "owner") return { audience: "owner" };
+  if (context.routing?.audience !== "supervisor" || !context.routing.reviewerAgentId) return {};
+  const askedByTitle = trimBounded(context.routing.askedByTitle, MAX_TITLE_LENGTH);
+  return {
+    audience: "supervisor",
+    reviewerAgentId: context.routing.reviewerAgentId,
+    reviewerAssignedAt: context.now,
+    escalationTrail: [
+      {
+        agentId: context.askedBy,
+        ...(askedByTitle ? { agentTitle: askedByTitle } : {}),
+        action: "asked",
+        at: context.now,
+      },
+    ],
+  };
+}
+
+/** A repeated ask is idempotent; asking again for the owner takes it out of parent review. */
+function retryAsk(
+  questions: AgentQuestion[],
+  previous: AgentQuestion,
+  retry: AskedFields,
+  audience: "auto" | "owner" | undefined,
+  now: string,
+): AgentQuestion[] {
+  if (askedFields(previous) !== askedFields(retry))
+    throw new QuestionError(
+      "conflict",
+      "This question ID was already used for a different question. Ask with a fresh UUID.",
+    );
+  if (audience !== "owner" || previous.status !== "open" || previous.audience !== "supervisor")
+    return questions;
+  const { reviewerAgentId: _reviewer, reviewerAssignedAt: _assignedAt, ...rest } = previous;
+  return replaceQuestion(questions, { ...rest, audience: "owner", escalatedToOwnerAt: now });
+}
+
 /** Agents ask, revise, and withdraw. Only the owner's RPC can answer. */
 export function mutateQuestions(
   questions: AgentQuestion[],
@@ -243,20 +431,15 @@ export function mutateQuestions(
   if (mutation.operation === "ask") {
     requireTasks(mutation.blocks, context.taskIds);
     requireInput(mutation.input, mutation.recommendedOptionIds);
-    const previous = questions.find((item) => item.id === mutation.id);
-    if (previous) {
-      if (askedFields(previous) !== askedFields(mutation))
-        throw new QuestionError(
-          "conflict",
-          "This question ID was already used for a different question. Ask with a fresh UUID.",
-        );
-      return questions;
-    }
+    const id = mutation.id ?? randomUUID();
+    const askWithId: AskedFields = { ...mutation, id };
+    const previous = mutation.id ? questions.find((item) => item.id === mutation.id) : undefined;
+    if (previous) return retryAsk(questions, previous, askWithId, mutation.audience, context.now);
     requireDefaultWindow(mutation.defaultAppliesAfter, context.now);
     if (questions.length >= MAX_QUESTIONS)
       throw new QuestionError("invalid", "This thread already has too many questions.");
     const asked: AgentQuestion = {
-      id: mutation.id,
+      id,
       question: mutation.question,
       why: mutation.why,
       recommendedDefault: mutation.recommendedDefault,
@@ -274,6 +457,7 @@ export function mutateQuestions(
         : {}),
       askedBy: context.askedBy,
       status: "open",
+      ...buildInitialRoutingFields(context),
     };
     return [...questions, asked];
   }
@@ -288,8 +472,14 @@ export function mutateQuestions(
   if (mutation.operation === "withdraw") {
     if (question.status === "withdrawn") return questions;
     if (question.status === "answered")
-      throw new QuestionError("conflict", "The owner already answered this question.");
-    return retainQuestions(replaceQuestion(questions, { ...question, status: "withdrawn" }));
+      throw new QuestionError(
+        "conflict",
+        question.answeredByRole === "supervisor"
+          ? "A supervisor already answered this question."
+          : "The owner already answered this question.",
+      );
+    const { reviewerAgentId: _reviewer, reviewerAssignedAt: _assignedAt, ...rest } = question;
+    return retainQuestions(replaceQuestion(questions, { ...rest, status: "withdrawn" }));
   }
   return updateQuestion(questions, question, mutation, context);
 }
@@ -312,10 +502,13 @@ function updateQuestion(
   const recommendedOptionIds =
     mutation.recommendedOptionIds ?? (mutation.input ? undefined : question.recommendedOptionIds);
   requireInput(input, recommendedOptionIds);
+  const promoteForMedia = question.audience === "supervisor" && questionHasOptionMedia(input);
   const {
     defaultAppliesAfter: _previous,
     input: _input,
     recommendedOptionIds: _recommended,
+    reviewerAgentId: _reviewer,
+    reviewerAssignedAt: _assignedAt,
     ...revisable
   } = question;
   const defaultAppliesAfter =
@@ -324,6 +517,14 @@ function updateQuestion(
       : mutation.defaultAppliesAfter;
   const updated: AgentQuestion = {
     ...revisable,
+    ...(promoteForMedia
+      ? { audience: "owner" as const, escalatedToOwnerAt: context.now }
+      : {
+          ...(question.reviewerAgentId ? { reviewerAgentId: question.reviewerAgentId } : {}),
+          ...(question.reviewerAssignedAt
+            ? { reviewerAssignedAt: question.reviewerAssignedAt }
+            : {}),
+        }),
     question: mutation.question ?? question.question,
     why: mutation.why ?? question.why,
     recommendedDefault: mutation.recommendedDefault ?? question.recommendedDefault,
@@ -335,6 +536,35 @@ function updateQuestion(
   return replaceQuestion(questions, updated);
 }
 
+export type AnswerAttachmentIdentity = Pick<
+  QuestionAnswerUpload,
+  "id" | "fileName" | "mimeType" | "size"
+>;
+
+/**
+ * Whether a retried answer carries the same photos. A retry after a lost reply uploads the
+ * same file again under a new upload id, so the file's name, type and size also count as a match.
+ */
+export function sameAnswerAttachments(
+  existing: readonly QuestionAnswerMedia[] | undefined,
+  incoming: readonly AnswerAttachmentIdentity[] | undefined,
+): boolean {
+  const left = existing ?? [];
+  const right = incoming ?? [];
+  return (
+    left.length === right.length &&
+    left.every((item, index) => {
+      const other = right[index]!;
+      if ((item.attachmentId ?? item.id) === other.id) return true;
+      return (
+        item.fileName === other.fileName &&
+        item.mimeType === other.mimeType &&
+        item.size === other.size
+      );
+    })
+  );
+}
+
 /** Repeating the same answer is idempotent so a lost response can be retried. */
 export function answerQuestion(questions: AgentQuestion[], input: OwnerAnswer): AnsweredQuestions {
   const question = requireQuestion(questions, input.questionId);
@@ -344,26 +574,190 @@ export function answerQuestion(questions: AgentQuestion[], input: OwnerAnswer): 
       "The agent withdrew this question; it no longer needs an answer.",
     );
   if (question.status === "answered") {
-    if (question.answer !== input.answer)
+    const incoming = input.answerMedia?.map((item) => ({
+      ...item,
+      id: item.attachmentId ?? item.id,
+    }));
+    if (question.answer !== input.answer || !sameAnswerAttachments(question.answerMedia, incoming))
       throw new QuestionError("conflict", "This question was already answered.");
     return { questions, answered: question };
   }
+  if (input.shownFingerprint && input.shownFingerprint !== questionFingerprint(question))
+    throw new QuestionError(
+      "conflict",
+      "This question changed after you opened it. Read the new version and answer again.",
+    );
   requireAnswerFits(question, input);
   const note = input.note?.trim();
+  const { reviewerAgentId: _reviewer, reviewerAssignedAt: _assignedAt, ...base } = question;
   const answered: AgentQuestion = {
-    ...question,
+    ...base,
+    ...(base.audience === "supervisor" ? { audience: "owner" as const } : {}),
     status: "answered",
     answer: input.answer,
     answeredAt: input.now,
     answeredBy: input.answeredBy,
+    ...(base.audience ? { answeredByRole: "owner" as const } : {}),
     ...(input.optionIds?.length ? { answerOptionIds: input.optionIds } : {}),
     ...(note ? { answerNote: note } : {}),
     ...(input.source ? { answerSource: input.source } : {}),
+    ...(input.answerMedia?.length ? { answerMedia: input.answerMedia } : {}),
   };
   return { questions: replaceQuestion(questions, answered), answered };
 }
 
-/** Recorded only after the answer message is durably queued. */
+/** A supervisor answers a subagent's open question directly, keeping the owner's inbox quiet. */
+export function resolveQuestionBySupervisor(
+  questions: AgentQuestion[],
+  input: SupervisorAnswer,
+): AnsweredQuestions {
+  const question = requireQuestion(questions, input.questionId);
+  if (question.status === "withdrawn")
+    throw new QuestionError(
+      "conflict",
+      "The thread withdrew this question; it no longer needs an answer.",
+    );
+  if (question.status === "answered") {
+    if (
+      question.answeredBy === input.supervisorAgentId &&
+      question.answer === input.answer.trim()
+    ) {
+      return { questions, answered: question };
+    }
+    throw new QuestionError("conflict", "This question was already answered.");
+  }
+  if (question.audience !== "supervisor" || question.reviewerAgentId !== input.supervisorAgentId) {
+    throw new QuestionError(
+      "conflict",
+      "This question is not currently assigned to you for supervisor review.",
+    );
+  }
+  if (questionHasOptionMedia(question.input)) {
+    throw new QuestionError(
+      "conflict",
+      "Questions with option media require owner review; call escalate instead of resolve.",
+    );
+  }
+  const answer = input.answer.trim();
+  if (!answer) throw new QuestionError("invalid", "Provide a non-empty answer.");
+  const optionIds = input.optionIds?.length ? input.optionIds : undefined;
+  requireAnswerFits(question, {
+    questionId: input.questionId,
+    answer,
+    answeredBy: input.supervisorAgentId,
+    optionIds,
+    note: input.note,
+    source: optionIds ? "option" : undefined,
+    now: input.now,
+  });
+  const note = trimBounded(input.note, MAX_WHY_LENGTH);
+  const supervisorTitle = trimBounded(input.supervisorTitle, MAX_TITLE_LENGTH);
+  const { reviewerAgentId: _reviewer, reviewerAssignedAt: _assignedAt, ...base } = question;
+  const answered: AgentQuestion = {
+    ...base,
+    status: "answered",
+    answer,
+    answeredAt: input.now,
+    answeredBy: input.supervisorAgentId,
+    answeredByRole: "supervisor",
+    ...(supervisorTitle ? { answeredByTitle: supervisorTitle } : {}),
+    ...(optionIds ? { answerOptionIds: optionIds } : {}),
+    ...(note ? { answerNote: note } : {}),
+    escalationTrail: appendEscalationHop(question.escalationTrail, {
+      agentId: input.supervisorAgentId,
+      ...(supervisorTitle ? { agentTitle: supervisorTitle } : {}),
+      action: "answered",
+      at: input.now,
+    }),
+  };
+  return { questions: replaceQuestion(questions, answered), answered };
+}
+
+function requireReframedField(
+  value: string | undefined,
+  label: string,
+  maxLength: number,
+): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) throw new QuestionError("invalid", `${label} cannot be empty.`);
+  if (trimmed.length > maxLength)
+    throw new QuestionError("invalid", `${label} exceeds ${maxLength} characters.`);
+  return trimmed;
+}
+
+/**
+ * Advances a supervisor-stage question up the review ladder — applying any progressive reframing
+ * while keeping it pinned to the originating thread. Passing `nextReviewerAgentId: null` flips
+ * the question into the owner's Global Open Questions inbox.
+ */
+export function escalateQuestion(
+  questions: AgentQuestion[],
+  input: EscalateQuestionContext,
+): EscalatedQuestions {
+  const question = requireQuestion(questions, input.questionId);
+  if (question.status !== "open") {
+    throw new QuestionError(
+      "conflict",
+      `Only open questions can be escalated; this one is ${question.status}.`,
+    );
+  }
+  if (question.audience !== "supervisor") {
+    throw new QuestionError("conflict", "This question is already visible to the owner.");
+  }
+  if (question.reviewerAgentId !== input.reviewerAgentId) {
+    throw new QuestionError(
+      "conflict",
+      "This question is not currently assigned to that supervisor.",
+    );
+  }
+  if (input.nextReviewerAgentId === question.askedBy) {
+    throw new QuestionError("invalid", "Cannot escalate a question back to its originator.");
+  }
+  const nextQuestionText = requireReframedField(input.question, "question", MAX_QUESTION_LENGTH);
+  const nextWhy = requireReframedField(input.why, "why", MAX_WHY_LENGTH);
+  const nextDefault = requireReframedField(
+    input.recommendedDefault,
+    "recommendedDefault",
+    MAX_RECOMMENDED_LENGTH,
+  );
+  // The owner's buttons mark the recommended option by id; new text alone would contradict them.
+  if (nextDefault && questionOptions(question.input).length > 0)
+    throw new QuestionError(
+      "invalid",
+      "A question with options keeps its recommended option; explain a different view in why or note.",
+    );
+  const note = trimBounded(input.note, MAX_NOTE_LENGTH);
+  const reviewerTitle = trimBounded(input.reviewerTitle, MAX_TITLE_LENGTH);
+  const trail = appendEscalationHop(question.escalationTrail, {
+    agentId: input.reviewerAgentId,
+    ...(reviewerTitle ? { agentTitle: reviewerTitle } : {}),
+    action: input.stall ? "stall_escalated" : "escalated",
+    at: input.now,
+    ...(note ? { note } : {}),
+  });
+  const { reviewerAgentId: _reviewer, reviewerAssignedAt: _assignedAt, ...base } = question;
+  const escalated: AgentQuestion = {
+    ...base,
+    ...(nextQuestionText ? { question: nextQuestionText } : {}),
+    ...(nextWhy ? { why: nextWhy } : {}),
+    ...(nextDefault ? { recommendedDefault: nextDefault } : {}),
+    escalationTrail: trail,
+    ...(input.nextReviewerAgentId
+      ? {
+          audience: "supervisor" as const,
+          reviewerAgentId: input.nextReviewerAgentId,
+          reviewerAssignedAt: input.now,
+        }
+      : {
+          audience: "owner" as const,
+          escalatedToOwnerAt: input.now,
+        }),
+  };
+  return { questions: replaceQuestion(questions, escalated), escalated };
+}
+
+/** Recorded after the queued answer is accepted by the thread. */
 export function markAnswerDelivered(
   questions: AgentQuestion[],
   questionId: string,
@@ -410,19 +804,40 @@ const SOURCE_TEXT: Record<QuestionAnswerSource, string> = {
  * supported app renders needsNote and so never sends such an answer bare.
  */
 function answerMissingNote(question: AgentQuestion): string | null {
-  if (question.answerNote || question.answerSource === "other") return null;
+  if (question.answerNote || question.answerMedia?.length || question.answerSource === "other")
+    return null;
   const [id, ...rest] = question.answerOptionIds ?? [];
   if (id === undefined || rest.length) return null;
   const option = questionOptions(question.input).find((item) => item.id === id);
   return option?.needsNote ? option.label : null;
 }
 
-export function answerMessage(question: AgentQuestion): string {
+export function answerMessage(
+  question: AgentQuestion,
+  mediaPaths?: ReadonlyMap<string, string>,
+): string {
   const lines = [`Question: ${question.question}`, `Answer: ${question.answer}`];
   if (question.answerOptionIds?.length)
     lines.push(`Selected option IDs: ${question.answerOptionIds.join(", ")}`);
   if (question.answerNote && !question.answer?.includes(question.answerNote))
     lines.push(`Note: ${question.answerNote}`);
+  if (question.answerMedia?.length) {
+    lines.push("Attached images:");
+    for (const item of question.answerMedia) {
+      const resolved = mediaPaths?.get(item.id);
+      lines.push(
+        resolved
+          ? `- ${item.fileName} (${item.mimeType}) — ${resolved}`
+          : `- ${item.fileName} (${item.mimeType})`,
+      );
+    }
+  }
+  if (question.answeredByRole === "supervisor") {
+    const label = question.answeredByTitle ?? question.answeredBy ?? "your supervisor";
+    return `Your supervisor (${label}) answered your open question.\n\n${lines.join(
+      "\n",
+    )}\n\nContinue the work this question blocked, following this answer.`;
+  }
   const missing = answerMissingNote(question);
   if (missing)
     lines.push(`No words came with ${missing}; ask the owner what they meant before acting on it.`);
@@ -433,5 +848,9 @@ export function answerMessage(question: AgentQuestion): string {
 }
 
 export function answerJournalText(question: AgentQuestion): string {
+  if (question.answeredByRole === "supervisor") {
+    const label = question.answeredByTitle ?? question.answeredBy ?? "Supervisor";
+    return `Supervisor (${label}) answered "${question.question}": ${question.answer}`;
+  }
   return `Owner answered "${question.question}": ${question.answer}`;
 }

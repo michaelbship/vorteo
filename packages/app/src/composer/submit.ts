@@ -1,4 +1,5 @@
-import { NativeSessionRefusalSchema, type NativeSessionRefusal } from "@getpaseo/protocol/messages";
+import type { NativeSessionRefusal } from "@getpaseo/protocol/messages";
+import { NativeSessionRefusalSchema } from "@getpaseo/protocol/validation/client";
 import { i18n } from "@/i18n/i18next";
 import { isConnectionError, toErrorMessage } from "@/utils/error-messages";
 

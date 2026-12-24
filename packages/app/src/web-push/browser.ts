@@ -2,7 +2,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { getIsElectron, isWeb } from "@/constants/platform";
 
 /** Served from `public/`; the name is a hash of the file, checked by browser.test.ts. */
-export const WEB_PUSH_WORKER_URL = "/push-worker-4b25a9ec08607d07.js";
+export const WEB_PUSH_WORKER_URL = "/push-worker-e3cc1acd83f85f93.js";
 const QUESTION_TAG_PREFIX = "question:";
 
 /**

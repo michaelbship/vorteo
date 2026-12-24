@@ -210,14 +210,26 @@ export const devDockerCommand: DevDockerCommand = async (engine, args) => {
   // Never follow DOCKER_HOST, contexts from the shell, or a remote daemon.
   if (!path.isAbsolute(engine.docker) || !path.isAbsolute(engine.socket))
     throw new DevEnvironmentConflict("Docker requires an identified local engine.");
+  // Large writable layers can take hours to compress and unpack. Keep short deadlines for
+  // ordinary engine calls and require Docker's immutable image ID before removal.
+  const savingImage = args[0] === "container" && args[1] === "commit";
   try {
     const result = await promisify(execFile)(
       engine.docker,
       ["--host", "unix://" + engine.socket, ...args],
-      { timeout: 120_000, maxBuffer: 131072, env: { PATH: "/usr/bin:/bin", HOME: os.homedir() } },
+      {
+        timeout: savingImage ? 6 * 60 * 60_000 : 120_000,
+        maxBuffer: 131072,
+        env: { PATH: "/usr/bin:/bin", HOME: os.homedir() },
+      },
     );
     return result.stdout.trim();
   } catch {
+    if (savingImage) {
+      throw new DevEnvironmentConflict(
+        "Docker did not confirm the recovery image. The container was kept. Check Docker and available disk space before retrying.",
+      );
+    }
     throw new DevEnvironmentConflict(
       "The local Docker operation did not complete. Check Docker availability and retry.",
     );

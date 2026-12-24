@@ -233,11 +233,18 @@ it("stops only inside the acquired idle hold and recovers a lost removal reply",
     withIdleContainer: hold,
     dockerCommand: f.run,
   });
-  const pending = await service.transition({
-    action: "remove",
-    confirmRemoval: true,
-    revision: service.status().revision,
-  });
+  const steps: string[] = [];
+  const pending = await service.transition(
+    {
+      action: "remove",
+      confirmRemoval: true,
+      revision: service.status().revision,
+    },
+    (progress) => {
+      if (progress.removalStep) steps.push(progress.removalStep);
+    },
+  );
+  expect(steps).toEqual(["image", "remove"]);
   expect(pending).toMatchObject({ state: "removing", recoveryImageId: image });
   expect(f.state.present).toBe("");
   expect(

@@ -198,6 +198,13 @@ export function pairTarget(version: PreviewVersion): string {
   return `/api/previews/view/${encodeURIComponent(version.id)}`;
 }
 
+/** Resolve only the exact version returned for this thread's workspace. */
+export function requireArtifactVersion(gallery: PreviewGallery, versionId: string): PreviewVersion {
+  const version = gallery.versions.find((candidate) => candidate.id === versionId);
+  if (!version) throw new Error("This artifact is not in this workspace, or it has been removed.");
+  return version;
+}
+
 /** Pairs the owner's browser with a one-time ticket in the fragment, then continues on. */
 export function buildPairUrl(base: string, ticket: string, version: PreviewVersion): string {
   const fragment = `ticket=${encodeURIComponent(ticket)}&next=${encodeURIComponent(pairTarget(version))}`;

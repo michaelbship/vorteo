@@ -85,11 +85,12 @@ function ViewportToolbarButton({
 }) {
   const Icon = action.icon;
   const isCompact = useVortonTouch();
-  const iconSize = iconButtonChromeGlyphSize("small", isCompact);
+  const size = visible ? "large" : "small";
+  const iconSize = iconButtonChromeGlyphSize(size, isCompact);
   const buttonStyle = React.useCallback(
     ({ pressed }: { pressed: boolean }) =>
       iconButtonChromeStyle({
-        size: "small",
+        size,
         compact: isCompact,
         state: { pressed },
         disabled,
@@ -99,7 +100,7 @@ function ViewportToolbarButton({
           isCompact ? styles.touchButton : null,
         ],
       }),
-    [disabled, isCompact, visible],
+    [disabled, isCompact, size, visible],
   );
   return (
     <Pressable
@@ -124,6 +125,9 @@ const styles = StyleSheet.create((theme) => ({
     right: theme.spacing[2],
     zIndex: 1,
     flexDirection: "row",
+    maxWidth: "94%",
+    flexWrap: "wrap",
+    justifyContent: "flex-end",
     gap: theme.spacing[1],
   },
   touchButton: { width: 44, height: 44 },

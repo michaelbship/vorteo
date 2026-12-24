@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useContext, useMemo, useState } from "react";
 import { MarkHint } from "@/components/ui/mark-hint";
 import { CHECK_FOR_UPDATES_EXPLANATION } from "@/components/sidebar/explanations";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -7,14 +7,17 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { router } from "expo-router";
 import { StyleSheet } from "react-native-unistyles";
 import { hoverStyle } from "@/styles/hover";
+import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { formatVersionWithPrefix } from "@/desktop/updates/desktop-updates";
 import { useFooterLeadingRule } from "@/components/sidebar/footer-rules";
-import { SidebarSectionRule } from "@/components/sidebar/sidebar-separator";
+import { SidebarInsetContext, SidebarSectionRule } from "@/components/sidebar/sidebar-separator";
 import { useInstallationName } from "@/execution-installation/installation-name";
 import { resolveAppVersion } from "@/utils/app-version";
 import { formatLiveVersionSuffix } from "@/utils/live-revision";
+import { useQueryClient } from "@tanstack/react-query";
 import { buildSettingsSectionRoute } from "@/utils/host-routes";
-import { useVortonUpdate } from "@/vorton-updates/use-update";
+import { triggerVortonUpdateCheck } from "@/vorton-updates/use-update";
+import { useThemeDimension } from "@/appearance/shape";
 import { SidebarFooterQuota } from "@/provider-usage/footer-quota";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useVortonTouch } from "@/vorton-touch";
@@ -43,19 +46,39 @@ export function SidebarIdentityFooter({
   const compact = useIsCompactFormFactor();
   const touch = useVortonTouch();
   const cornerInset = compact && touch;
+  // The card's padding already holds the highlights off its bottom and side edges by the sidebar
+  // inset. Adding the same inset above and trimming both buttons by it keeps the row the same
+  // total height while giving the hover pills symmetric top, bottom and side margins.
+  const sidebarInset = useContext(SidebarInsetContext);
+  const sidebarControlHeight = useThemeDimension("sidebarControlHeight");
+  const controlMinHeight = sidebarControlHeight - sidebarInset;
   // A margin rather than padding, so the measured row width (and the quota chart) shrinks too.
   const footerStyle = useMemo(
     () => [
       styles.footer,
+      inlineUnistylesStyle({ paddingTop: sidebarInset }),
       cornerInset && {
         marginLeft: insets.left + SCREEN_CORNER_ALLOWANCE,
         marginRight: insets.right + SCREEN_CORNER_ALLOWANCE,
       },
     ],
-    [cornerInset, insets.left, insets.right],
+    [cornerInset, insets.left, insets.right, sidebarInset],
+  );
+  const identityHeightStyle = useMemo(
+    () => inlineUnistylesStyle({ minHeight: controlMinHeight }),
+    [controlMinHeight],
+  );
+  const identityStyle = useCallback(
+    ({ pressed }: PressableStateCallbackType) => [
+      styles.identity,
+      identityHeightStyle,
+      styles.identityHoverable,
+      pressed && styles.identityHovered,
+    ],
+    [identityHeightStyle],
   );
   const rule = useFooterLeadingRule("identity");
-  const { checkNow } = useVortonUpdate();
+  const queryClient = useQueryClient();
   const appVersion = resolveAppVersion();
   // In Live dev, committed work since the running version's release shows as `+N`.
   const versionText = `${formatVersionWithPrefix(
@@ -75,9 +98,9 @@ export function SidebarIdentityFooter({
       onOpenUpdates();
       return;
     }
-    checkNow();
+    triggerVortonUpdateCheck(queryClient);
     router.push(buildSettingsSectionRoute("maintenance"));
-  }, [onOpenUpdates, checkNow]);
+  }, [onOpenUpdates, queryClient]);
   return (
     <>
       {rule ? <SidebarSectionRule /> : null}
@@ -99,15 +122,14 @@ export function SidebarIdentityFooter({
             </Text>
           </PressHighlight>
         </MarkHint>
-        <SidebarFooterQuota rowWidth={rowWidth} identityWidth={identityWidth} />
+        <SidebarFooterQuota
+          rowWidth={rowWidth}
+          identityWidth={identityWidth}
+          controlHeight={controlMinHeight}
+        />
       </View>
     </>
   );
-}
-
-// Hover is browser-owned CSS so it clears when the sidebar reflows under a resting cursor.
-function identityStyle({ pressed }: PressableStateCallbackType) {
-  return [styles.identity, styles.identityHoverable, pressed && styles.identityHovered];
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -118,18 +140,18 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
     // Like the toolbar above, the buttons reach the card's inner edge so their highlights nest
     // just inside its border; the text keeps its distance through the buttons' own padding.
+    // The top padding is the sidebar inset, set inline.
     paddingHorizontal: 0,
-    paddingVertical: 0,
+    paddingBottom: 0,
   },
-  // Ghost-button chrome around a two-line block, the toolbar buttons' height and radius.
+  // Ghost-button chrome around a two-line block, with the toolbar buttons' radius.
   identity: {
     flexShrink: 0,
     maxWidth: "45%",
-    minHeight: theme.shape.sidebarControlHeight,
     justifyContent: "center",
     borderRadius: theme.shape.controlRadius,
     paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[1],
+    paddingVertical: 2,
   },
   identityHovered: { backgroundColor: theme.colors.surfaceSidebarHover },
   identityHoverable: hoverStyle({

@@ -4,6 +4,8 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { summarizeAccountUsage } from "../../server/agent/account-pool/account-usage.js";
+import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import type { ProviderUsage } from "../../server/messages.js";
 import { pickWorkerAccount } from "../../server/agent/account-pool/worker-account.js";
 import type { ProviderUsageFetcher } from "./provider.js";
@@ -257,6 +259,7 @@ describe("ProviderUsageService", () => {
           providerId: "glm",
           displayName: "GLM coding plan",
           status: "available",
+          fetchedAt: "2026-06-19T00:00:00.000Z",
           planLabel: "GLM coding plan",
           windows: [
             {
@@ -307,6 +310,75 @@ describe("ProviderUsageService", () => {
     expect(refreshed.providers[0]?.windows[0]?.usedPct).toBe(2);
   });
 
+  // The sign-out registry counts consecutive refused checks, so a cached reading served twice
+  // must reach it once, and what it marks must reach every reader.
+  it("reports each fetched reading once and hands out the marked reading", async () => {
+    const observed: ProviderUsage[][] = [];
+    const usage: ProviderUsage = {
+      providerId: "claude",
+      displayName: "Claude",
+      status: "available",
+      planLabel: null,
+      fetchedAt: "2026-06-19T00:00:00.000Z",
+      windows: [],
+    };
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      cacheTtlMs: 60_000,
+      fetchers: [usageFetcher(usage)],
+      onReadings: (readings) => observed.push([...readings]),
+      overlay: (reading) => ({ ...reading, authRecovery: { instructions: "Sign in again." } }),
+    });
+
+    await service.listUsage();
+    const cached = await service.listUsage();
+
+    expect(observed).toEqual([[usage]]);
+    expect(findProvider(cached, "claude").authRecovery).toEqual({
+      instructions: "Sign in again.",
+    });
+  });
+
+  // A read that began on the old sign-in can finish after the account reconnects. Its refusal
+  // must not reach the sign-out registry, or it would count against the new sign-in.
+  it("does not report or cache a reading invalidated while it was being read", async () => {
+    const observed: ProviderUsage[][] = [];
+    const answers: Array<(usage: ProviderUsage) => void> = [];
+    const usage: ProviderUsage = {
+      providerId: "claude",
+      displayName: "Claude",
+      status: "available",
+      planLabel: null,
+      fetchedAt: "2026-06-19T00:00:00.000Z",
+      windows: [],
+    };
+    const refused: ProviderUsage = { ...usage, authRecovery: { instructions: "Sign in again." } };
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      cacheTtlMs: 60_000,
+      fetchers: [
+        {
+          providerId: "claude",
+          displayName: "Claude",
+          fetchUsage: () => new Promise<ProviderUsage>((resolve) => answers.push(resolve)),
+        },
+      ],
+      onReadings: (readings) => observed.push([...readings]),
+    });
+
+    const stale = service.listUsage();
+    service.invalidate("claude");
+    answers[0]?.(refused);
+    await stale;
+    expect(observed).toEqual([]);
+
+    const fresh = service.listUsage();
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[1]?.(usage);
+    await fresh;
+    expect(observed).toEqual([[usage]]);
+  });
+
   // Usage history is persisted state: it must survive a restart and stay bounded.
   it("records each window's usage over time and keeps it across restarts", async () => {
     const dir = mkdtempSync(join(tmpdir(), "usage-history-"));
@@ -343,6 +415,16 @@ describe("ProviderUsageService", () => {
         12, 20,
       ]);
       await first.stopHistorySampling();
+
+      // A Host update starts a worker that is stopped seconds later, before its first reading.
+      // It once saved its empty history over the file on the way out.
+      const stoppedEarly = new ProviderUsageService({
+        logger: createLogger(),
+        now: () => now,
+        fetchers,
+        historyFile,
+      });
+      await stoppedEarly.stopHistorySampling();
 
       const restarted = new ProviderUsageService({
         logger: createLogger(),
@@ -528,6 +610,77 @@ describe("ProviderUsageService", () => {
     }
   });
 
+  it("respects back-off on automated forceRefresh calls and preserves reused reading timestamps", async () => {
+    let now = Date.parse("2026-06-19T00:00:00.000Z");
+    let calls = 0;
+    let rateLimited = false;
+    const firstAt = new Date(now).toISOString();
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      now: () => now,
+      fetchers: [
+        {
+          providerId: "claude-one",
+          displayName: "Claude 1",
+          fetchUsage: async () => {
+            calls += 1;
+            if (rateLimited) {
+              return {
+                providerId: "claude-one",
+                displayName: "Claude 1",
+                status: "available",
+                fetchedAt: firstAt,
+                windows: [{ id: "weekly", label: "Weekly", usedPct: 20 }],
+                details: [
+                  {
+                    id: "claude-rate-limited",
+                    label: "Updates",
+                    value: "Claude is limiting usage checks. Retrying in 5m.",
+                  },
+                ],
+              };
+            }
+            return {
+              providerId: "claude-one",
+              displayName: "Claude 1",
+              status: "available",
+              fetchedAt: new Date(now).toISOString(),
+              windows: [{ id: "weekly", label: "Weekly", usedPct: 20 + calls }],
+            };
+          },
+        },
+      ],
+    });
+
+    const initial = await service.listUsage();
+    expect(initial.fetchedAt).toBe(firstAt);
+    expect(initial.providers[0]?.fetchedAt).toBe(firstAt);
+
+    // Rate-limited response enters back-off while preserving the earlier reading's timestamp.
+    rateLimited = true;
+    now += 60_000;
+    const limited = await service.listUsage({ forceRefresh: true });
+    expect(calls).toBe(2);
+    expect(limited.fetchedAt).toBe(firstAt);
+    expect(limited.providers[0]?.fetchedAt).toBe(firstAt);
+
+    // Automated forceRefresh calls (without userRefresh) must reuse the reading instead of polling.
+    now += 30_000;
+    const automated = await service.listUsage({ forceRefresh: true });
+    expect(calls).toBe(2);
+    expect(automated.fetchedAt).toBe(firstAt);
+    expect(automated.providers[0]?.fetchedAt).toBe(firstAt);
+
+    // An explicit userRefresh still bypasses back-off and updates fetchedAt on success.
+    rateLimited = false;
+    now += 15_000;
+    const manual = await service.listUsage({ forceRefresh: true, userRefresh: true });
+    const manualAt = new Date(now).toISOString();
+    expect(calls).toBe(3);
+    expect(manual.fetchedAt).toBe(manualAt);
+    expect(manual.providers[0]?.fetchedAt).toBe(manualAt);
+  });
+
   it("serves cached usage for two minutes by default", async () => {
     let now = Date.parse("2026-06-19T00:00:00.000Z");
     let calls = 0;
@@ -680,6 +833,7 @@ describe("ProviderUsageService", () => {
           providerId: "codex",
           displayName: "Codex",
           status: "available",
+          fetchedAt: "2026-06-19T00:00:00.000Z",
           planLabel: "Pro 20x",
           windows: [{ id: "weekly", label: "Weekly", usedPct: 29 }],
         },
@@ -2858,6 +3012,69 @@ describe("AntigravityQuotaProvider", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("refreshes slow Google readings every five minutes without gaps in the quota report", async () => {
+    const settings = MutableDaemonConfigSchema.parse({ mcp: { injectIntoAgents: true } });
+    const start = Date.parse("2026-11-27T21:00:00Z");
+    let now = start;
+    const runCommand = vi.fn(async () => {
+      now += 8_000;
+      return { code: 0, stdout: sampleOutput, stderr: "" };
+    });
+    const logger = createLogger();
+    const fetcher = new AntigravityQuotaProvider({
+      logger,
+      cache: createAntigravityUsageCache(),
+      now: () => now,
+      resolveExecutable: async () => "/fake/agy",
+      runCommand,
+    });
+    const service = new ProviderUsageService({
+      logger,
+      fetchers: [fetcher],
+      now: () => now,
+      historyFile: null,
+    });
+    let unknown = 0;
+    for (let minute = 0; minute < 60; minute++) {
+      now = start + minute * 60_000;
+      await service.sampleUsage();
+      now = start + minute * 60_000 + 30_000;
+      const usage = summarizeAccountUsage({
+        accountIds: ["antigravity"],
+        settings,
+        nowMs: now,
+        snapshot: service.peekCachedUsage(),
+      });
+      if (usage.pools.find((pool) => pool.modelGroup === "gemini")?.status !== "ok") unknown++;
+    }
+    expect([runCommand.mock.calls.length, unknown]).toEqual([12, 0]);
+  });
+
+  it("keeps the Google poll floor when a command rejects without a cached result", async () => {
+    let now = Date.parse("2026-11-27T21:00:00Z");
+    const logger = createLogger();
+    const runCommand = vi.fn(async () => {
+      throw new Error("timeout");
+    });
+    const fetcher = new AntigravityQuotaProvider({
+      logger,
+      cache: createAntigravityUsageCache(),
+      now: () => now,
+      resolveExecutable: async () => "/fake/agy",
+      runCommand,
+    });
+    const service = new ProviderUsageService({
+      logger,
+      fetchers: [fetcher],
+      now: () => now,
+      historyFile: null,
+    });
+    await service.sampleUsage();
+    now += 30_000;
+    await service.listUsage({ forceRefresh: true });
+    expect(runCommand).toHaveBeenCalledTimes(1);
   });
 
   it("enforces the 5-minute floor across quota-reserve forceRefresh calls and unrelated invalidations", async () => {

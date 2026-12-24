@@ -158,6 +158,7 @@ export const SHORTCUT_HELP_ROW_ORDER: Record<ShortcutSectionId, readonly string[
     "toggle-command-center",
     "toggle-command-center-alternate",
     "search-files",
+    "toggle-command-center-slash",
     "show-shortcuts",
     "toggle-settings",
     "cycle-theme",
@@ -237,6 +238,7 @@ const SHORTCUT_HELP_LABEL_KEYS: Record<string, string> = {
   "search-files": "settings.shortcuts.help.searchFiles",
   "toggle-command-center": "settings.shortcuts.help.toggleCommandCenter",
   "toggle-command-center-alternate": "sidebar.sections.search",
+  "toggle-command-center-slash": "sidebar.sections.search",
   "show-shortcuts": "settings.shortcuts.help.showKeyboardShortcuts",
   "toggle-left-sidebar": "settings.shortcuts.help.toggleLeftSidebar",
   "toggle-right-sidebar": "settings.shortcuts.help.toggleRightSidebar",
@@ -417,7 +419,7 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
     help: {
       id: "workspace-tab-target-agent",
       section: "tabs-panes",
-      label: "New agent",
+      label: "New thread",
     },
   },
   {
@@ -428,7 +430,7 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
     help: {
       id: "workspace-tab-target-agent",
       section: "tabs-panes",
-      label: "New agent",
+      label: "New thread",
     },
   },
   {
@@ -894,6 +896,20 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
       id: "toggle-command-center",
       section: "general",
       label: "Toggle command center",
+    },
+  },
+  // A bare slash opens search from anywhere that is not taking typing, where it would be a character.
+  {
+    id: "command-center-open-slash",
+    action: "command-center.toggle",
+    combo: "/",
+    repeat: false,
+    when: { focusScope: "other", commandCenter: false },
+    help: {
+      id: "toggle-command-center-slash",
+      section: "general",
+      label: "Search",
+      note: "Available when focus is not in a text field or terminal.",
     },
   },
 

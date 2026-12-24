@@ -1,5 +1,6 @@
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import { useMobileComposerLayout, COMPOSER_CORNER_INSET } from "../mobile-layout";
+import { usePhoneComposerCapsule, usePhoneComposerRow } from "@/phone-layout/hooks";
 import { useKeyboardFocusSurface } from "@/keyboard";
 import type { SendShortcut } from "@/hooks/use-settings";
 import {
@@ -9,6 +10,7 @@ import {
 } from "@/composer/editing-session";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useVortonTouch } from "@/vorton-touch";
+import { useIsDockedChrome } from "@/appearance/shape";
 import {
   View,
   Text,
@@ -31,6 +33,7 @@ import {
 } from "react";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
+import { CARD_NO_SHADOW } from "@/styles/depth";
 import { hoverStyle } from "@/styles/hover";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { ArrowUp, Mic, MicOff, CornerDownLeft, ListPlus, Plus, Square } from "lucide-react-native";
@@ -47,6 +50,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useVoiceOptional } from "@/contexts/voice-context";
 import { useToast } from "@/contexts/toast-context";
 import { resolveVoiceUnavailableMessage } from "@/utils/server-info-capabilities";
+import { startRealtimeVoiceIfAvailable } from "../realtime-voice-start";
 import {
   collectImageFilesFromClipboardData,
   filesToImageAttachments,
@@ -184,7 +188,9 @@ export interface MessageInputProps {
   beforeVoiceContent?: React.ReactNode;
   /** Auxiliary content to render on the right side after the voice button. */
   rightContent?: React.ReactNode;
-  /** Primary action to render when the agent is active and the composer has no sendable content. */
+  /** Keep Stop available even while the owner types the next draft. */
+  rewinding?: boolean;
+  /** Primary action while busy, normally replaced by Send for a draft. */
   activeActionContent?: React.ReactNode;
   voiceServerId?: string;
   voiceAgentId?: string;
@@ -1003,6 +1009,15 @@ function hasSendableComposerContent(input: {
   return input.hasText || input.attachments.length > 0 || input.hasExternalContent;
 }
 
+function resolveComposerActionKind(
+  rewinding: boolean | undefined,
+  fullscreen: boolean,
+  kind: PrimaryActionKind,
+): PrimaryActionKind {
+  if (rewinding) return "active";
+  return fullscreen ? "send" : kind;
+}
+
 function PrimaryAction({
   kind,
   activeActionContent,
@@ -1029,6 +1044,7 @@ interface ToggleRealtimeVoiceContext {
   isConnected: boolean;
   disabled: boolean;
   isAgentRunning: boolean;
+  voiceUnavailableMessage?: string | null;
   handleStopRealtimeVoice: () => Promise<unknown> | void;
   toast: { error: (msg: string) => void };
   interruptBeforeVoiceMessage: string;
@@ -1044,17 +1060,23 @@ function toggleRealtimeVoiceImpl(ctx: ToggleRealtimeVoiceContext): void {
     void ctx.handleStopRealtimeVoice();
     return;
   }
+  if (ctx.voiceUnavailableMessage) {
+    ctx.toast.error(ctx.voiceUnavailableMessage);
+    return;
+  }
   if (ctx.isAgentRunning) {
     ctx.toast.error(ctx.interruptBeforeVoiceMessage);
     return;
   }
-  ctx.exitFullscreen();
-  void ctx.voice.startVoice(ctx.voiceServerId, ctx.voiceAgentId).catch((error) => {
-    console.error("[MessageInput] Failed to start realtime voice", error);
-    const message = extractErrorMessage(error);
-    if (message && message.trim().length > 0) {
-      ctx.toast.error(message);
-    }
+  startRealtimeVoiceIfAvailable({
+    voice: ctx.voice,
+    serverId: ctx.voiceServerId,
+    agentId: ctx.voiceAgentId,
+    unavailableMessage: ctx.voiceUnavailableMessage,
+    logPrefix: "[MessageInput] Failed to start realtime voice",
+    formatError: extractErrorMessage,
+    onErrorToast: (message) => ctx.toast.error(message),
+    beforeStart: ctx.exitFullscreen,
   });
 }
 
@@ -1434,12 +1456,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const isCompact = useIsCompactFormFactor();
 
     const touch = useVortonTouch();
-    const mobileComposer = useMobileComposerLayout();
     const editingSession = useComposerEditingSession(inputMode, props.editingSession);
     const isFullscreen = useComposerFullscreen(editingSession);
+    const capsule = usePhoneComposerCapsule(inputMode, isFullscreen);
+    const mobileComposer = useMobileComposerLayout(capsule);
     const showMobileQueue = useMemo(
-      () => (touch || isFullscreen) && Boolean(onQueue) && !readOnly,
-      [touch, isFullscreen, onQueue, readOnly],
+      () => (touch || isFullscreen || capsule) && Boolean(onQueue) && !readOnly,
+      [touch, isFullscreen, capsule, onQueue, readOnly],
     );
     const showSubmitModifiers = supportsSubmitModifiers({
       isWeb,
@@ -1692,6 +1715,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       serverInfo,
       mode: "dictation",
     });
+    const voiceUnavailableMessage = resolveVoiceUnavailableMessage({
+      serverInfo,
+      mode: "voice",
+    });
 
     const canStartDictation = useCallback(
       () =>
@@ -1878,6 +1905,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         isConnected,
         disabled,
         isAgentRunning,
+        voiceUnavailableMessage,
         handleStopRealtimeVoice,
         toast,
         interruptBeforeVoiceMessage: t("composer.voice.interruptBeforeVoice"),
@@ -1894,6 +1922,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       voice,
       voiceAgentId,
       voiceServerId,
+      voiceUnavailableMessage,
     ]);
 
     const minimizeInputHeight = useCallback(() => {
@@ -2022,12 +2051,22 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const shouldHandleWebKeyPress = isWeb;
     const shouldSubmitOnEnter = isWeb && !isCompact;
 
+    const rewinding = props.rewinding;
+    const hasSendableContent = hasSendableComposerContent({
+      hasText: hasLiveText,
+      attachments,
+      hasExternalContent,
+    });
+    const phoneRow = usePhoneComposerRow({
+      enabled: capsule,
+      fullscreen: isFullscreen,
+      hasSendableContent,
+      allowEmptySubmit,
+      canQueue: showMobileQueue,
+      isSubmitLoading,
+    });
     const primaryAction = resolvePrimaryAction({
-      hasSendableContent: hasSendableComposerContent({
-        hasText: hasLiveText,
-        attachments,
-        hasExternalContent,
-      }),
+      hasSendableContent,
       allowEmptySubmit,
       isAgentRunning,
       isSubmitLoading,
@@ -2233,6 +2272,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       void handleStopRealtimeVoice();
     }, [handleStopRealtimeVoice]);
 
+    const docked = useIsDockedChrome();
     const showFullscreenButton = shouldShowFullscreenControl(
       touch,
       readOnly,
@@ -2245,6 +2285,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         styles.inputWrapper,
         taskCardStyles.surface,
         isWeb && !touch && !isFullscreen && styles.desktopInputSurface,
+        docked && !isFullscreen && !mobileComposer.enabled && styles.dockedInputSurface,
         touch && !mobileComposer.enabled && styles.touchInputSurface,
         mobileComposer.enabled && { paddingBottom: mobileComposer.bottomPadding },
         // The mobile surface is transparent, so a shadow would only draw a stray edge line.
@@ -2252,15 +2293,18 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         readOnly && styles.inputWrapperReadOnly,
         inputWrapperStyle,
         mobileComposer.enabled && styles.mobileInputSurface,
+        phoneRow.floating && styles.phoneDockSurface,
         { opacity: surfacePresentation.input.opacity },
       ],
       [
         inputWrapperStyle,
+        docked,
         touch,
         readOnly,
         surfacePresentation.input.opacity,
         mobileComposer.enabled,
         mobileComposer.bottomPadding,
+        phoneRow.floating,
         isFullscreen,
         isCompact,
       ],
@@ -2279,6 +2323,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         styles.textInput,
         mode.isMonospace && styles.textInputMonospace,
         mobileComposer.enabled && !isFullscreen && styles.mobileTextInput,
+        phoneRow.floating && styles.phoneDockDraft,
         dictationDraftClearanceStyle,
         isFullscreen ? styles.fullscreenTextInput : composerHeightStyle,
         showFullscreenButton && !isFullscreen && styles.fullscreenTriggerInset,
@@ -2288,6 +2333,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         dictationDraftClearanceStyle,
         mode.isMonospace,
         mobileComposer.enabled,
+        phoneRow.floating,
         isFullscreen,
         showFullscreenButton,
       ],
@@ -2313,6 +2359,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         touch && styles.touchButton,
         submitLabel ? styles.sendButtonLabeled : undefined,
         (isNewlineAction || highlightQueue) && styles.sendButtonNewline,
+        !buttonDisabled &&
+          (isNewlineAction || highlightQueue
+            ? styles.sendButtonNewlineHoverable
+            : styles.sendButtonHoverable),
         buttonDisabled && styles.buttonDisabled,
       ],
       [buttonDisabled, isNewlineAction, highlightQueue, submitLabel, touch],
@@ -2375,7 +2425,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
 
     const mobileQueueButton = useMemo(
       () =>
-        showMobileQueue ? (
+        phoneRow.showQueue ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Queue message"
@@ -2396,18 +2446,25 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             />
           </Pressable>
         ) : null,
-      [showMobileQueue, isSendButtonDisabled, handleQueueMessage, buttonIconSize, highlightQueue],
+      [
+        phoneRow.showQueue,
+        isSendButtonDisabled,
+        handleQueueMessage,
+        buttonIconSize,
+        highlightQueue,
+      ],
     );
     const queueRecordingAction = useMemo(
       () => (onQueue && !readOnly ? handleAcceptAndQueueRecording : undefined),
       [onQueue, readOnly, handleAcceptAndQueueRecording],
     );
+
     const sendButton = useMemo(
       () => (
         <PrimaryAction
-          kind={isFullscreen ? "send" : buttonKind}
+          kind={resolveComposerActionKind(rewinding, isFullscreen, buttonKind)}
           activeActionContent={activeActionContent}
-          shouldShow
+          shouldShow={phoneRow.showSend}
           canPressLoadingButton={canPressLoadingButton}
           onSubmitLoadingPress={onSubmitLoadingPress}
           onDefaultSendAction={isFullscreen ? handleSendMessage : handleButtonAction}
@@ -2434,6 +2491,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         submitIcon,
         sendTooltipLabel,
         isFullscreen,
+        rewinding,
         buttonKind,
         buttonDisabled,
         buttonPresentation,
@@ -2442,6 +2500,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         handleButtonAction,
         props.submitDisabledReason,
         activeActionContent,
+        phoneRow.showSend,
         canPressLoadingButton,
         onSubmitLoadingPress,
         handleLongPressSend,
@@ -2711,9 +2770,9 @@ const styles = StyleSheet.create((theme: Theme) => ({
     flexShrink: 1,
     flexDirection: "column",
     gap: theme.spacing[1],
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.composerBackground,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.composerBorder,
     borderRadius: theme.borderRadius["2xl"],
     paddingTop: {
       xs: theme.spacing[2],
@@ -2749,14 +2808,24 @@ const styles = StyleSheet.create((theme: Theme) => ({
     },
     gap: theme.spacing[2] - DESKTOP_TEXT_OFFSET,
   },
-  // Lifts the composer off the chat it sits under on phones.
+  // A docked frame's composer: the card shade, tighter corners and padding.
+  dockedInputSurface: {
+    backgroundColor: theme.colors.depthCard,
+    borderColor: theme.colors.depthCardBorder,
+    borderRadius: theme.borderRadius.xl,
+    paddingTop: { xs: theme.spacing[2], md: 10 },
+    paddingBottom: { xs: theme.spacing[2], md: 8 },
+    paddingHorizontal: { xs: theme.spacing[3], md: 12 },
+  },
+  // Lifts the composer off the chat it sits under on phones (flat in classic themes).
   inputWrapperCompact: {
-    ...theme.shadow.sm,
+    ...(theme.appearance ? CARD_NO_SHADOW : theme.shadow.sm),
   },
   // Dotted says "this surface is the same box, but there is nothing to type
   // into it" without swapping the border colour, which reads as an error state.
   inputWrapperReadOnly: {
     borderStyle: "dotted",
+    borderColor: theme.colors.border,
   },
   touchInputSurface: {
     paddingTop: COMPOSER_CORNER_INSET,
@@ -2770,6 +2839,17 @@ const styles = StyleSheet.create((theme: Theme) => ({
     borderRadius: 0,
     paddingTop: 10,
     gap: theme.spacing[1],
+  },
+  phoneDockSurface: {
+    backgroundColor: theme.colors.composerBackground,
+    borderColor: theme.colors.composerBorder,
+    borderRadius: 26,
+    paddingHorizontal: theme.spacing[2],
+    ...(theme.appearance ? CARD_NO_SHADOW : theme.shadow.md),
+  },
+  // The draft owns its tap area between the cards and the action row.
+  phoneDockDraft: {
+    paddingVertical: theme.spacing[3],
   },
   // Aligns the placeholder's left edge with the visual left edge of the 44px touch attach "+" icon.
   mobileTextInput: {
@@ -2790,8 +2870,8 @@ const styles = StyleSheet.create((theme: Theme) => ({
     minWidth: 44,
     minHeight: 44,
     borderRadius: 22,
-    borderWidth: 1,
-    borderColor: theme.colors.borderAccent,
+    borderWidth: theme.appearance ? 0 : 1,
+    borderColor: theme.colors.controlBorderAccent,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -2863,8 +2943,8 @@ const styles = StyleSheet.create((theme: Theme) => ({
     minWidth: 44,
     minHeight: 44,
     borderRadius: 22,
-    borderWidth: 1,
-    borderColor: theme.colors.borderAccent,
+    borderWidth: theme.appearance ? 0 : 1,
+    borderColor: theme.colors.controlBorderAccent,
   },
   buttonRow: {
     flexShrink: 0,
@@ -2919,9 +2999,15 @@ const styles = StyleSheet.create((theme: Theme) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  sendButtonHoverable: hoverStyle({
+    backgroundColor: theme.colors.accentHover,
+  }),
   sendButtonNewline: {
     backgroundColor: theme.colors.surface3,
   },
+  sendButtonNewlineHoverable: hoverStyle({
+    backgroundColor: theme.colors.surface4,
+  }),
   sendButtonLabeled: {
     width: "auto",
     minWidth: 28,
@@ -2935,7 +3021,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
   // `color` tints the icon, which inherits it on web through `iconInheritedColorMapping`.
   iconButtonHoverable: hoverStyle(
-    { backgroundColor: theme.colors.surface2, color: theme.colors.foreground },
+    { backgroundColor: theme.colors.hoverFill, color: theme.colors.foreground },
     { color: theme.colors.foregroundMuted },
   ),
   iconButtonRest: { _web: { color: theme.colors.foregroundMuted } },

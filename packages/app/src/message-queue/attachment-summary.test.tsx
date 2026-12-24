@@ -25,6 +25,7 @@ function SharedQueueView(props: React.ComponentProps<typeof QueueView>) {
 
 const state = vi.hoisted(() => ({
   visible: true,
+  reconnecting: false,
   empty: false,
   paused: false,
   pending: false,
@@ -36,21 +37,24 @@ const state = vi.hoisted(() => ({
   mutate: vi.fn(),
   expand: vi.fn(),
 }));
+vi.mock("@/hooks/use-providers-snapshot", () => ({
+  useProvidersSnapshot: () => ({ entries: [] }),
+}));
 vi.mock("@/hooks/use-action-error", () => ({ useReportActionError: () => vi.fn() }));
 vi.mock("./use-message-queue", () => ({
   useMessageQueue: () => ({
     visible: state.visible,
-    supported: true,
-    connected: true,
+    supported: !state.reconnecting,
+    connected: !state.reconnecting,
     canSendNow: true,
-    canMutate: true,
+    canMutate: !state.reconnecting,
     mutate: state.mutate,
     sendEditAsNewMessage: (record: unknown) => state.sendEditAsNewMessage(record),
     snapshot: {
       revision: 0,
       paused: state.paused,
       deliveryError: state.goalError
-        ? "A goal change could not be confirmed. Review and set the task goal before continuing."
+        ? "A goal change could not be confirmed. Review and set the thread goal before continuing."
         : undefined,
       items: state.empty
         ? []
@@ -202,6 +206,7 @@ vi.mock("@/components/ui/dropdown-menu", () => ({
 vi.mock("lucide-react-native", () => ({
   Activity: () => null,
   Info: () => null,
+  Layers: () => null,
   Files: () => null,
   GitCompareArrows: () => null,
   GitPullRequest: () => null,
@@ -211,9 +216,15 @@ vi.mock("lucide-react-native", () => ({
   BrushCleaning: () => null,
   ChartGantt: () => null,
   ChartPie: () => null,
+  CircleAlert: () => null,
+  CircleX: () => null,
+  Clock: () => null,
   Globe: () => null,
+  Pin: () => null,
+  Hourglass: () => null,
   Images: () => null,
   FileText: () => null,
+  MessageCircleCheck: () => null,
   MessageCircleQuestion: () => null,
   MessagesSquare: () => null,
   ShieldCheck: () => null,
@@ -257,11 +268,17 @@ vi.mock("react-native-reanimated", () => ({
   useAnimatedStyle: () => ({}),
   withTiming: (value: unknown) => value,
 }));
-vi.mock("react-native-unistyles", () => ({
-  StyleSheet: { create: () => ({}) },
-  withUnistyles: (component: unknown) => component,
-}));
+vi.mock("react-native-unistyles", async (importOriginal) => {
+  const { StyleSheet, UnistylesRuntime } =
+    await importOriginal<typeof import("react-native-unistyles")>();
+  return {
+    StyleSheet: { create: () => ({}), addChangeListener: StyleSheet.addChangeListener },
+    UnistylesRuntime,
+    withUnistyles: (component: unknown) => component,
+  };
+});
 vi.mock("@/storage/app-storage", () => ({
+  readItemSync: () => null,
   default: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} },
 }));
 // The queue view's older-daemon warning uses a toast; this suite covers queue rendering.
@@ -309,6 +326,7 @@ beforeEach(() => {
   state.visible = true;
   state.empty = false;
   state.paused = false;
+  state.reconnecting = false;
   state.pending = false;
   state.dispatching = false;
   state.pendingEdit = false;
@@ -363,6 +381,16 @@ it("marks a locally saved image before host acknowledgement without counting its
   await render();
   expect(container.querySelectorAll('[aria-label="1 attachment"]')).toHaveLength(2);
   expect(container.textContent).toContain("Local image");
+  const card = container.querySelector('[data-testid="shared-message-queue"]');
+  expect(card?.querySelector('[data-testid="message-queue-card-count"]')?.textContent).toBe(
+    "3 queued",
+  );
+  // Capabilities may disappear during reconnect while the cached queue is still valid.
+  state.pending = false;
+  state.reconnecting = true;
+  await render();
+  expect(container.querySelector('[data-testid="shared-message-queue"]')).toBe(card);
+  expect(container.querySelectorAll('[data-testid^="queue-message-"]')).toHaveLength(2);
 });
 it("preserves the Vorton visibility gate", async () => {
   state.visible = false;
@@ -376,7 +404,9 @@ it("labels the queue and keeps goal recovery within the goal card", async () => 
   const queue = container.querySelector('[data-testid="shared-message-queue"]');
   const goal = container.querySelector('[data-testid="agent-goal-bar"]');
   expect(queue?.textContent).toContain("Queue");
-  expect(queue?.querySelector('[data-testid="message-queue-card-count"]')?.textContent).toBe("2");
+  expect(queue?.querySelector('[data-testid="message-queue-card-count"]')?.textContent).toBe(
+    "2 queued",
+  );
   expect(queue?.textContent).not.toContain("goal change");
   expect(container.textContent).not.toContain("Retry delivery");
   expect(goal?.textContent).toContain("Message delivery is blocked");

@@ -103,6 +103,16 @@ function getBackdropStyle(backdrop: SurfaceBackdrop | null | undefined) {
       return styles.backdropSurface2;
     case "surfaceSelectedTab":
       return styles.backdropSurfaceSelectedTab;
+    case "depthInstall":
+      return styles.backdropDepthInstall;
+    case "depthWorkspace":
+      return styles.backdropDepthWorkspace;
+    case "depthThread":
+      return styles.backdropDepthThread;
+    case "depthCard":
+      return styles.backdropDepthCard;
+    case "depthSubagent":
+      return styles.backdropDepthSubagent;
     default: {
       const unhandled: never = backdrop;
       return unhandled;
@@ -152,6 +162,11 @@ export const styles = StyleSheet.create((theme) => {
     backdropSurfaceSidebarSelected: followRowSurface(theme.colors.surfaceSidebarSelected),
     backdropSurface2: followRowSurface(theme.colors.surface2),
     backdropSurfaceSelectedTab: followRowSurface(theme.colors.surfaceSelectedTab),
+    backdropDepthInstall: followRowSurface(theme.colors.depthInstall),
+    backdropDepthWorkspace: followRowSurface(theme.colors.depthWorkspace),
+    backdropDepthThread: followRowSurface(theme.colors.depthThread),
+    backdropDepthCard: followRowSurface(theme.colors.depthCard),
+    backdropDepthSubagent: followRowSurface(theme.colors.depthSubagent),
 
     centerDot: {
       width: STATUS_INDICATOR_FILLED_DOT_SIZE,

@@ -1,5 +1,5 @@
 import type { PreviewAnnotation, PreviewVersion } from "@getpaseo/protocol/previews";
-import { Columns2, ExternalLink, Maximize2, Trash2 } from "lucide-react-native";
+import { MoreHorizontal, Columns2, ExternalLink, Maximize2, Trash2 } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -10,10 +10,12 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { useReportActionError } from "@/hooks/use-action-error";
 import { formatTimeAgo } from "@/utils/time";
 import { canFullscreen, enterFullscreen } from "./fullscreen";
-import { annotationLocation, snapshotUrl, type PreviewLineage } from "./model";
+import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
+import { annotationLocation, thumbnailUrl, snapshotUrl, type PreviewLineage } from "./model";
 import { LivePreviewStatus, useLivePreview } from "./live-preview";
 import { kindLabel, PreviewThumb, StarRating } from "./parts";
 import { SNAPSHOT_FRAME_AVAILABLE, SnapshotFrame } from "./snapshot-frame";
+import { PreviewWindow } from "./preview-window";
 import type { PreviewsActions } from "./use-previews";
 
 /** One artifact, large, with its versions, comments and the owner's controls. */
@@ -49,13 +51,13 @@ export function PreviewZoom({
   useEffect(() => {
     onViewVersion?.(selected);
   }, [onViewVersion, selected]);
-  const compare = comparing
-    ? lineage.versions.find((v) => v.id === compareId && v.id !== selected.id)
-    : undefined;
   const others = useMemo(
     () => lineage.versions.filter((v) => v.id !== selected.id),
     [lineage.versions, selected.id],
   );
+  const compare = comparing
+    ? (others.find((version) => version.id === compareId) ?? others[0])
+    : undefined;
   const fullscreenSupported = SNAPSHOT_FRAME_AVAILABLE && canFullscreen();
   const goFullscreen = useCallback(() => {
     if (!fullscreenSupported) {
@@ -68,7 +70,10 @@ export function PreviewZoom({
     setComparing((value) => !value);
     setCompareId((current) => current ?? others[0]?.id ?? null);
   }, [others]);
-  const openInBrowser = useCallback(() => actions.openInBrowser(selected), [actions, selected]);
+  const openInBrowser = useCallback(
+    () => actions.openInBrowser(selected.id),
+    [actions, selected.id],
+  );
   const live = useLivePreview(serverId, selected);
 
   const header = useMemo(
@@ -78,6 +83,110 @@ export function PreviewZoom({
     }),
     [selected.kind, selected.number, selected.title],
   );
+
+  const immersive = canShowPage(selected, httpBase);
+  const review = useMemo(
+    () => (
+      <VersionReview
+        selected={selected}
+        actions={actions}
+        lineage={lineage}
+        onSelect={setSelectedId}
+      >
+        <View style={styles.row}>
+          {!immersive || fullscreenSupported ? (
+            <Button
+              variant="outline"
+              size="md"
+              style={styles.target}
+              leftIcon={Maximize2}
+              onPress={goFullscreen}
+              testID="preview-fullscreen"
+            >
+              {fullscreenLabel(fullscreenSupported, expanded)}
+            </Button>
+          ) : null}
+          {!immersive ? (
+            <Button
+              variant="outline"
+              size="md"
+              style={styles.target}
+              leftIcon={ExternalLink}
+              disabled={!actions.canAct || !httpBase}
+              onPress={openInBrowser}
+              accessibilityHint="Opens the review page in your browser, where you can comment"
+              testID="preview-open-browser"
+            >
+              Open in browser
+            </Button>
+          ) : null}
+          {others.length > 0 ? (
+            <Button
+              variant={comparing ? "secondary" : "outline"}
+              size="md"
+              style={styles.target}
+              leftIcon={Columns2}
+              onPress={toggleCompare}
+              aria-pressed={comparing}
+              testID="preview-compare"
+            >
+              {comparing ? "Stop comparing" : "Compare"}
+            </Button>
+          ) : null}
+        </View>
+
+        {comparing && others.length > 0 ? (
+          <CompareChoices others={others} compareId={compare?.id} onChoose={setCompareId} />
+        ) : null}
+      </VersionReview>
+    ),
+    [
+      selected,
+      actions,
+      lineage,
+      immersive,
+      fullscreenSupported,
+      goFullscreen,
+      expanded,
+      httpBase,
+      openInBrowser,
+      others,
+      comparing,
+      toggleCompare,
+      compare?.id,
+    ],
+  );
+
+  const [reviewingImage, setReviewingImage] = useState(false);
+  const reviewAction = useMemo(
+    () => ({
+      icon: MoreHorizontal,
+      label: "Versions and feedback",
+      onPress: () => setReviewingImage(true),
+    }),
+    [],
+  );
+  const source = useMemo(() => imageSource(selected, httpBase), [selected, httpBase]);
+  if (!reviewingImage && source) {
+    return <AttachmentLightbox source={source} onClose={onClose} reviewAction={reviewAction} />;
+  }
+  if (immersive) {
+    return (
+      <PreviewWindow
+        title={selected.title}
+        canOpen={actions.canAct}
+        onOpen={openInBrowser}
+        onClose={onClose}
+        review={review}
+        stageRef={stageRef}
+      >
+        <View style={[styles.pages, compact && styles.stageColumn]}>
+          <PreviewStage version={selected} httpBase={httpBase} edgeToEdge />
+          {compare ? <PreviewStage version={compare} httpBase={httpBase} edgeToEdge /> : null}
+        </View>
+      </PreviewWindow>
+    );
+  }
 
   return (
     <AdaptiveModalSheet
@@ -99,72 +208,57 @@ export function PreviewZoom({
           {compare ? <PreviewStage version={compare} httpBase={httpBase} /> : null}
         </View>
 
-        <View style={styles.row}>
-          <Button
-            variant="outline"
-            size="md"
-            style={styles.target}
-            leftIcon={Maximize2}
-            onPress={goFullscreen}
-            testID="preview-fullscreen"
-          >
-            {fullscreenLabel(fullscreenSupported, expanded)}
-          </Button>
-          <Button
-            variant="outline"
-            size="md"
-            style={styles.target}
-            leftIcon={ExternalLink}
-            disabled={!actions.canAct || !httpBase}
-            onPress={openInBrowser}
-            accessibilityHint="Opens the review page in your browser, where you can comment"
-            testID="preview-open-browser"
-          >
-            Open in browser
-          </Button>
-          {others.length > 0 ? (
-            <Button
-              variant={comparing ? "secondary" : "outline"}
-              size="md"
-              style={styles.target}
-              leftIcon={Columns2}
-              onPress={toggleCompare}
-              aria-pressed={comparing}
-              testID="preview-compare"
-            >
-              {comparing ? "Stop comparing" : "Compare"}
-            </Button>
-          ) : null}
-        </View>
-
-        {comparing && others.length > 0 ? (
-          <CompareChoices others={others} compareId={compare?.id} onChoose={setCompareId} />
-        ) : null}
-
-        <OwnerControls key={selected.id} version={selected} actions={actions} />
-
-        <Text style={styles.sectionTitle}>Versions</Text>
-        <View>
-          {lineage.versions.map((version) => (
-            <VersionRow
-              key={version.id}
-              version={version}
-              selected={version.id === selected.id}
-              onSelect={setSelectedId}
-            />
-          ))}
-        </View>
-
-        <Text style={styles.sectionTitle}>
-          {selected.annotations.length > 0
-            ? `Comments on version ${selected.number}`
-            : "No comments on this version yet. Open it in your browser to add some."}
-        </Text>
-        {selected.annotations.map((annotation) => (
-          <AnnotationRow key={annotation.id} annotation={annotation} />
-        ))}
+        {review}
       </View>
     </AdaptiveModalSheet>
+  );
+}
+
+function canShowPage(version: PreviewVersion, httpBase: string | null) {
+  return (
+    SNAPSHOT_FRAME_AVAILABLE && !!httpBase && (version.kind === "web" || version.kind === "deck")
+  );
+}
+
+function VersionReview({
+  selected,
+  actions,
+  lineage,
+  onSelect,
+  children,
+}: {
+  selected: PreviewVersion;
+  actions: PreviewsActions;
+  lineage: PreviewLineage;
+  onSelect: (id: string) => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <>
+      {children}
+      <OwnerControls key={selected.id} version={selected} actions={actions} />
+
+      <Text style={styles.sectionTitle}>Versions</Text>
+      <View>
+        {lineage.versions.map((version) => (
+          <VersionRow
+            key={version.id}
+            version={version}
+            selected={version.id === selected.id}
+            onSelect={onSelect}
+          />
+        ))}
+      </View>
+
+      <Text style={styles.sectionTitle}>
+        {selected.annotations.length > 0
+          ? `Comments on version ${selected.number}`
+          : "No comments on this version yet. Open it in your browser to add some."}
+      </Text>
+      {selected.annotations.map((annotation) => (
+        <AnnotationRow key={annotation.id} annotation={annotation} />
+      ))}
+    </>
   );
 }
 
@@ -279,10 +373,18 @@ function OwnerControls({
   );
 }
 
-function PreviewStage({ version, httpBase }: { version: PreviewVersion; httpBase: string | null }) {
+function PreviewStage({
+  version,
+  httpBase,
+  edgeToEdge,
+}: {
+  version: PreviewVersion;
+  httpBase: string | null;
+  edgeToEdge?: boolean;
+}) {
   if (version.kind !== "url" && SNAPSHOT_FRAME_AVAILABLE && httpBase) {
     return (
-      <View style={styles.stage}>
+      <View style={edgeToEdge ? styles.page : styles.stage}>
         <SnapshotFrame
           src={snapshotUrl(httpBase, version.id, true)}
           kind={version.kind}
@@ -355,6 +457,8 @@ function AnnotationRow({ annotation }: { annotation: PreviewAnnotation }) {
 
 const styles = StyleSheet.create((theme) => ({
   body: { padding: theme.spacing[4], gap: theme.spacing[3] },
+  pages: { flex: 1, flexDirection: "row", minHeight: 0 },
+  page: { flex: 1, minHeight: 0, minWidth: 0 },
   stageRow: { flexDirection: "row", gap: theme.spacing[2], height: 520 },
   stageColumn: { flexDirection: "column", height: undefined },
   stageExpanded: { height: 800 },
@@ -410,3 +514,12 @@ const styles = StyleSheet.create((theme) => ({
     borderTopColor: theme.colors.divider,
   },
 }));
+
+function imageSource(
+  selected: PreviewVersion,
+  httpBase: string | null,
+): ImageLightboxSource | null {
+  if (selected.kind !== "image" || !httpBase || !selected.hasThumbnail) return null;
+  const uri = thumbnailUrl(httpBase, selected.id);
+  return { type: "uri", uri, gallery: [{ uri, fileName: selected.entry || selected.title }] };
+}

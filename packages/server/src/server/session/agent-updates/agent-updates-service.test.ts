@@ -93,7 +93,11 @@ function makeProject(overrides?: Partial<ProjectPlacementPayload>): ProjectPlace
   };
 }
 
-function buildHarness() {
+function buildHarness(options?: {
+  buildProjectPlacementForWorkspaceId?: (
+    workspaceId: string,
+  ) => Promise<ProjectPlacementPayload | null>;
+}) {
   const emitted: SessionOutboundMessage[] = [];
   const workspaceUpdates: string[] = [];
   const loggedErrors: unknown[][] = [];
@@ -103,6 +107,10 @@ function buildHarness() {
   let providerVisible: (provider: string) => boolean = () => true;
   let buildAgentPayloadError: Error | null = null;
   let enrichProjectedPayload = false;
+  // A held lookup applies to the next call only.
+  let placementGate: Promise<void> | null = null;
+  let visibilityGate: Promise<void> | null = null;
+  const counts = { placements: 0, visibility: 0, sequenced: 0 };
   const directorySync = new DirectorySyncService("test-generation");
 
   const service = createAgentUpdatesService({
@@ -132,18 +140,36 @@ function buildHarness() {
       return payload;
     },
     isProviderVisibleToClient: (provider) => providerVisible(provider),
-    buildProjectPlacementForWorkspaceId: async (workspaceId) =>
-      projectByWorkspaceId.get(workspaceId) ?? null,
+    includesWorkspace: async () => {
+      counts.visibility += 1;
+      const gate = visibilityGate;
+      visibilityGate = null;
+      await gate;
+      return true;
+    },
+    buildProjectPlacementForWorkspaceId: async (workspaceId) => {
+      counts.placements += 1;
+      if (options?.buildProjectPlacementForWorkspaceId)
+        return options.buildProjectPlacementForWorkspaceId(workspaceId);
+      // Read when the lookup starts: a held lookup answers from the state it began with.
+      const project = projectByWorkspaceId.get(workspaceId) ?? null;
+      const gate = placementGate;
+      placementGate = null;
+      await gate;
+      return project;
+    },
     emitWorkspaceUpdateForWorkspaceId: async (workspaceId) => {
       workspaceUpdates.push(workspaceId);
     },
-    sequenceAgentUpdate: (payload, agent, project, agentId, includeSequence) =>
-      directorySync.sequenceAgentUpdate(
+    sequenceAgentUpdate: (payload, agent, project, agentId, includeSequence) => {
+      counts.sequenced += 1;
+      return directorySync.sequenceAgentUpdate(
         payload,
         agent && project ? { agent, project } : null,
         agentId,
         includeSequence,
-      ),
+      );
+    },
     logger: { error: (...args: unknown[]) => loggedErrors.push(args) } as unknown as pino.Logger,
   });
 
@@ -176,6 +202,13 @@ function buildHarness() {
     queuePayloadBuilds(...payloads: Promise<AgentSnapshotPayload>[]) {
       queuedPayloadBuilds.push(...payloads);
     },
+    holdPlacement(gate: Promise<void>) {
+      placementGate = gate;
+    },
+    holdVisibility(gate: Promise<void>) {
+      visibilityGate = gate;
+    },
+    counts,
     agentUpdates(): AgentUpdatePayload[] {
       return emitted
         .filter((message) => message.type === "agent_update")
@@ -693,6 +726,232 @@ describe("subscription lifecycle", () => {
   });
 });
 
+describe("emitStoredAvailability", () => {
+  const activeWorkspace = { workspaceId: "ws-1" };
+
+  function availability(
+    h: ReturnType<typeof buildHarness>,
+    thread: {
+      current: () => StoredAgentRecord | null;
+      workspace?: () => object | null;
+      signal?: AbortSignal;
+    },
+  ) {
+    return h.service.emitStoredAvailability({
+      agentId: "a",
+      validProviders: new Set(["codex"]),
+      current: thread.current,
+      currentWorkspace: thread.workspace ?? (() => activeWorkspace),
+      signal: thread.signal ?? new AbortController().signal,
+    });
+  }
+
+  function storedThread(): StoredAgentRecord {
+    return { id: "a", provider: "codex", workspaceId: "ws-1" } as unknown as StoredAgentRecord;
+  }
+
+  function subscribed() {
+    const h = buildHarness();
+    h.service.beginSubscription({ subscriptionId: "sub", filter: {}, syncEnabled: true });
+    h.service.flushBootstrapped("sub");
+    h.register(makeAgentPayload({ id: "a", workspaceId: "ws-1", status: "closed" }));
+    return h;
+  }
+
+  function nextTurn() {
+    return new Promise<void>((resolve) => setImmediate(resolve));
+  }
+
+  test("a removal queued behind a slow refresh is sent after it", async () => {
+    const h = subscribed();
+    const placement = deferred<void>();
+    h.holdPlacement(placement.promise);
+
+    const refresh = availability(h, { current: storedThread });
+    const removal = h.service.removeAgent("a");
+    await nextTurn();
+    placement.resolve();
+    await Promise.all([refresh, removal]);
+
+    expect(h.agentUpdates().map((update) => update.kind)).toEqual(["upsert", "remove"]);
+  });
+
+  test("a thread archived during a slow refresh is not sent again", async () => {
+    const h = subscribed();
+    const placement = deferred<void>();
+    h.holdPlacement(placement.promise);
+    let stored: StoredAgentRecord | null = storedThread();
+
+    const refresh = availability(h, { current: () => stored });
+    await nextTurn();
+    // The thread is archived meanwhile. Its stored record is published through the same
+    // per-thread queue, so it goes out after the refresh, which rereads the thread and skips it.
+    stored = null;
+    h.register(
+      makeAgentPayload({ id: "a", workspaceId: "ws-1", archivedAt: "2026-12-15T00:00:00.000Z" }),
+    );
+    const archived = h.service.emitStoredRecord(storedThread());
+    placement.resolve();
+
+    await expect(refresh).resolves.toBe(true);
+    await archived;
+    expect(h.agentUpdates().map((update) => update.kind)).toEqual(["remove"]);
+  });
+
+  test("a thread in an archived workspace is skipped", async () => {
+    const h = subscribed();
+
+    await expect(availability(h, { current: storedThread, workspace: () => null })).resolves.toBe(
+      true,
+    );
+
+    expect(h.agentUpdates()).toEqual([]);
+  });
+
+  test("a workspace archived while placement is looked up is not sent as active", async () => {
+    const h = subscribed();
+    const placement = deferred<void>();
+    h.holdPlacement(placement.promise);
+    let workspace: object | null = activeWorkspace;
+
+    const refresh = availability(h, { current: storedThread, workspace: () => workspace });
+    await nextTurn();
+    workspace = null;
+    placement.resolve();
+
+    await expect(refresh).resolves.toBe(true);
+    expect(h.agentUpdates()).toEqual([]);
+    expect(h.counts.sequenced).toBe(0);
+  });
+
+  test("a workspace changed while placement is looked up is looked up again", async () => {
+    const h = subscribed();
+    const placement = deferred<void>();
+    h.holdPlacement(placement.promise);
+    let workspace: object = activeWorkspace;
+
+    const refresh = availability(h, { current: storedThread, workspace: () => workspace });
+    await nextTurn();
+    workspace = { ...activeWorkspace, projectId: "moved" };
+    placement.resolve();
+
+    await expect(refresh).resolves.toBe(true);
+    expect(h.counts.placements).toBe(2);
+    expect(h.agentUpdates().map((update) => update.kind)).toEqual(["upsert"]);
+  });
+
+  test("a lookup with no placement is retried when the workspace changed meanwhile", async () => {
+    const h = buildHarness();
+    h.service.beginSubscription({ subscriptionId: "sub", filter: {}, syncEnabled: true });
+    h.service.flushBootstrapped("sub");
+    const thread = makeAgentPayload({ id: "a", workspaceId: "ws-1", status: "closed" });
+    h.register(thread, null);
+    const placement = deferred<void>();
+    h.holdPlacement(placement.promise);
+    let workspace: object = activeWorkspace;
+
+    const refresh = availability(h, { current: storedThread, workspace: () => workspace });
+    await nextTurn();
+    // The workspace joins a project while the first lookup still answers from before.
+    workspace = { ...activeWorkspace, projectId: "proj-1" };
+    h.register(thread, makeProject());
+    placement.resolve();
+
+    await expect(refresh).resolves.toBe(true);
+    expect(h.counts.placements).toBe(2);
+    expect(h.agentUpdates()).toEqual([
+      expect.objectContaining({
+        kind: "upsert",
+        agent: expect.objectContaining({ id: "a" }),
+        project: makeProject(),
+      }),
+    ]);
+  });
+
+  test("a failed refresh resolves false and leaves the thread's queue usable", async () => {
+    const h = subscribed();
+
+    await expect(
+      availability(h, {
+        current: storedThread,
+        workspace: () => {
+          throw new Error("registry unavailable");
+        },
+      }),
+    ).resolves.toBe(false);
+    await expect(availability(h, { current: storedThread })).resolves.toBe(true);
+
+    expect(h.loggedErrors).toHaveLength(1);
+    expect(h.agentUpdates().map((update) => update.kind)).toEqual(["upsert"]);
+  });
+
+  test("shutdown before a queued thread's turn reads nothing for it", async () => {
+    const h = subscribed();
+    const placement = deferred<void>();
+    h.holdPlacement(placement.promise);
+    const shutdown = new AbortController();
+    let reads = 0;
+
+    const first = availability(h, { current: storedThread });
+    const queued = availability(h, {
+      current: () => {
+        reads += 1;
+        return storedThread();
+      },
+      signal: shutdown.signal,
+    });
+    await nextTurn();
+    shutdown.abort();
+    placement.resolve();
+    await Promise.all([first, queued]);
+
+    expect(reads).toBe(0);
+    expect(h.agentUpdates().map((update) => update.kind)).toEqual(["upsert"]);
+  });
+
+  test("shutdown during the placement lookup stops before visibility and sending", async () => {
+    const h = subscribed();
+    const placement = deferred<void>();
+    h.holdPlacement(placement.promise);
+    const shutdown = new AbortController();
+
+    const refresh = availability(h, { current: storedThread, signal: shutdown.signal });
+    await nextTurn();
+    shutdown.abort();
+    placement.resolve();
+    await refresh;
+
+    expect(h.counts.visibility).toBe(0);
+    expect(h.counts.sequenced).toBe(0);
+    expect(h.agentUpdates()).toEqual([]);
+  });
+
+  test("an observer that leaves during the visibility check is not sequenced", async () => {
+    const h = subscribed();
+    const visibility = deferred<void>();
+    h.holdVisibility(visibility.promise);
+
+    const refresh = availability(h, { current: storedThread });
+    await nextTurn();
+    h.service.clearSubscription("sub");
+    visibility.resolve();
+    await refresh;
+
+    expect(h.counts.sequenced).toBe(0);
+    expect(h.agentUpdates()).toEqual([]);
+  });
+
+  test("an observer that cannot see the provider is not sequenced", async () => {
+    const h = subscribed();
+    h.setProviderVisible(() => false);
+
+    await availability(h, { current: storedThread });
+
+    expect(h.counts.sequenced).toBe(0);
+    expect(h.agentUpdates()).toEqual([]);
+  });
+});
+
 test("an idle session skips agent hydration while preserving workspace updates", async () => {
   const h = buildHarness();
   const agent = { ...h.managed("unobserved"), workspaceId: "workspace" };
@@ -790,4 +1049,42 @@ test("summary subscriptions emit summary-projected agent upserts while full subs
   expect(fullUpdate.agent.journal).toHaveLength(1);
   expect(fullUpdate.agent.questions).toHaveLength(2);
   expect(fullUpdate.agent.tasks?.[0]?.description).toBe("Heavy task description");
+});
+
+test("emitStoredRecord surfaces placement rejections without unhandledRejection and lets later updates publish", async () => {
+  let failNextPlacement = true;
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const h = buildHarness({
+      buildProjectPlacementForWorkspaceId: async () => {
+        if (failNextPlacement) {
+          failNextPlacement = false;
+          throw new Error("placement failed");
+        }
+        return makeProject();
+      },
+    });
+    h.service.beginSubscription({ subscriptionId: "sub-stored", filter: {} });
+    h.service.flushBootstrapped("sub-stored");
+    h.register(makeAgentPayload({ id: "stored-err", workspaceId: "ws-1" }));
+
+    const record = h.stored("stored-err");
+    await expect(h.service.emitStoredRecord(record)).rejects.toThrow("placement failed");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(unhandled).toEqual([]);
+
+    const published = await h.service.emitStoredRecord(record);
+    expect(published.id).toBe("stored-err");
+    expect(h.agentUpdates()).toHaveLength(1);
+    expect(h.agentUpdates()[0]).toMatchObject({
+      kind: "upsert",
+      agent: { id: "stored-err" },
+    });
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
 });

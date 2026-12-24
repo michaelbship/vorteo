@@ -1,6 +1,11 @@
 import { createContext } from "react";
 import { StyleSheet } from "react-native-unistyles";
-import { FLOATING_PANEL_CONTROL_HEIGHT } from "@/styles/floating-panel";
+import type { SurfaceDepthLevel } from "@/styles/depth";
+import {
+  DOCKED_CARD_ACTION_SIZE,
+  DOCKED_CARD_HEADER_HEIGHT,
+  FLOATING_PANEL_CONTROL_HEIGHT,
+} from "@/styles/floating-panel";
 import { hoverStyle } from "@/styles/hover";
 import {
   LIST_ROW_HEIGHT,
@@ -24,12 +29,37 @@ export const TASK_CARD_TOUCH_ROW_HEIGHT = LIST_ROW_TOUCH_HEIGHT;
 export const taskCardStyles = StyleSheet.create((theme) => {
   const surface = {
     backgroundColor: theme.colors.surfacePanel,
-    borderColor: theme.colors.border,
-    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.cardBorder,
+    borderWidth: theme.appearance !== null ? 0 : theme.borderWidth[1],
     borderRadius: theme.shape.panelRadius,
   };
   return {
     surface,
+    // A card's level, applied only when the theme declares depth (see `taskCardDepthSurfaceStyle`).
+    surfaceInstall: {
+      backgroundColor: theme.colors.depthInstall,
+      borderColor: theme.colors.depthInstallBorder,
+    },
+    surfaceWorkspace: {
+      backgroundColor: theme.colors.depthWorkspace,
+      borderColor: theme.colors.depthWorkspaceBorder,
+    },
+    surfaceThread: {
+      backgroundColor: theme.colors.depthThread,
+      borderColor: theme.colors.border,
+    },
+    surfaceCard: {
+      backgroundColor: theme.colors.depthCard,
+      borderColor: theme.colors.depthCardBorder,
+      ...theme.depth.cardShadow,
+      _web: { boxShadow: theme.depth.cardWebBoxShadow },
+    },
+    surfaceSubagent: {
+      backgroundColor: theme.colors.depthSubagent,
+      borderColor: theme.colors.depthSubagentBorder,
+      ...theme.depth.subagentShadow,
+      _web: { boxShadow: theme.depth.subagentWebBoxShadow },
+    },
     // TaskCard adds the shared width-adaptive inset around headers and body content.
     scrollContent: { minHeight: 0, flexShrink: 1 },
     bodyContent: {
@@ -64,6 +94,8 @@ export const taskCardStyles = StyleSheet.create((theme) => {
     separator: { borderTopWidth: theme.borderWidth[1], borderTopColor: theme.colors.divider },
     rowText: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
     actions: { flexDirection: "row", alignItems: "center", gap: 0, flexShrink: 0 },
+    // Hairline themes space their framed heading actions apart.
+    hairlineActions: { gap: 4 },
     headingAction: {
       borderRadius: theme.shape.panelRadius,
       height: FLOATING_PANEL_CONTROL_HEIGHT,
@@ -90,7 +122,7 @@ export const taskCardStyles = StyleSheet.create((theme) => {
     touchAction: { width: 44, height: 44, minWidth: 44, minHeight: 44 },
     // A sunken well, so an active mode toggle reads as a button held down.
     selectedAction: {
-      borderColor: theme.colors.border,
+      borderColor: theme.colors.controlBorder,
       boxShadow: "inset 0 1px 3px rgba(0, 0, 0, 0.45)",
     },
     header: {
@@ -100,13 +132,38 @@ export const taskCardStyles = StyleSheet.create((theme) => {
       gap: 0,
       flexShrink: 0,
     },
+    // A docked card insets its header, so the highlight keeps its own corners there.
     headerInteractive: {
-      borderRadius: theme.borderRadius.lg,
+      borderRadius: theme.docked ? theme.borderRadius.lg : theme.shape.panelRadius,
     },
-    headerHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
+    headerHoverable: hoverStyle({ backgroundColor: theme.colors.cardHeaderHover }),
     staticHeader: { paddingHorizontal: TASK_CARD_ICON_CENTER - 10, gap: theme.spacing[2] },
     touchStaticHeader: { paddingHorizontal: 12 },
     touchHeader: { height: 44 },
+    // Docked frame: compact card headers and heading actions with the theme's control corners.
+    dockedHeader: { height: DOCKED_CARD_HEADER_HEIGHT, borderRadius: theme.shape.controlRadius },
+    dockedAccordionTrigger: { height: DOCKED_CARD_HEADER_HEIGHT },
+    dockedHeadingAction: {
+      borderRadius: theme.shape.controlRadius,
+      height: DOCKED_CARD_ACTION_SIZE,
+      minHeight: DOCKED_CARD_ACTION_SIZE,
+    },
+    // A framed icon action for hairline themes, at rest as well as on hover.
+    hairlineIconAction: {
+      width: DOCKED_CARD_ACTION_SIZE,
+      height: DOCKED_CARD_ACTION_SIZE,
+      minHeight: DOCKED_CARD_ACTION_SIZE,
+      borderRadius: theme.shape.controlRadius,
+      backgroundColor: theme.colors.iconButtonRestingBackground,
+      borderWidth: theme.borderWidth[1],
+      borderColor: theme.colors.iconButtonRestingBorder,
+    },
+    dockedIconAction: {
+      width: DOCKED_CARD_ACTION_SIZE,
+      height: DOCKED_CARD_ACTION_SIZE,
+      minHeight: DOCKED_CARD_ACTION_SIZE,
+      borderRadius: theme.shape.controlRadius,
+    },
     touchAccordionTrigger: { height: 44 },
     accordionTrigger: {
       // The enclosing disclosure owns horizontal flex; this button has a fixed height.
@@ -126,3 +183,24 @@ export const taskCardStyles = StyleSheet.create((theme) => {
     },
   };
 });
+
+/**
+ * The surface of a card at a depth level (`card` when unset), over `taskCardStyles.surface`. Null unless the theme
+ * declares depth, so a theme without it paints every card the same, whatever its level.
+ */
+export function taskCardDepthSurfaceStyle(depth: SurfaceDepthLevel | undefined, declared: boolean) {
+  if (!declared) return null;
+  switch (depth) {
+    case "install":
+      return taskCardStyles.surfaceInstall;
+    case "workspace":
+      return taskCardStyles.surfaceWorkspace;
+    case "thread":
+      return taskCardStyles.surfaceThread;
+    case "card":
+    case undefined:
+      return taskCardStyles.surfaceCard;
+    case "subagent":
+      return taskCardStyles.surfaceSubagent;
+  }
+}

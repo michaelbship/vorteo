@@ -235,16 +235,40 @@ function NodeAccessOptions({
   );
 }
 
-function useStage1NodeSelection({
+function resolveNodeSelectionScope(input: {
+  inComposer?: boolean;
+  serverId: string | null;
+  activeServerId: string | null;
+  activeAgentId?: string;
+  hasAgent: boolean;
+  supportsLiveNodeAttach: boolean;
+  canMutateLiveNodes: boolean;
+}) {
+  const isActiveThread = Boolean(input.activeAgentId && input.serverId === input.activeServerId);
+  const isLiveThread = isActiveThread && input.hasAgent && input.supportsLiveNodeAttach;
+  const readOnlyComposerThread = Boolean(input.inComposer && isActiveThread && !isLiveThread);
+  return {
+    isLiveThread,
+    readOnlyComposerThread,
+    draftServerId: readOnlyComposerThread ? null : input.serverId,
+    liveToggleDisabled: readOnlyComposerThread || (isLiveThread && !input.canMutateLiveNodes),
+  };
+}
+
+export function useStage1NodeSelection({
   serverId,
   activeAgentId,
   activeServerId,
   selectEnvironment,
+  syncDraftKnownNodes,
+  inComposer,
 }: {
   serverId: string | null;
   activeAgentId?: string;
   activeServerId: string | null;
   selectEnvironment: (id: string) => void;
+  syncDraftKnownNodes?: boolean;
+  inComposer?: boolean;
 }) {
   const hostClient = useHostRuntimeClient(serverId ?? "");
   const reportError = useReportActionError();
@@ -252,8 +276,7 @@ function useStage1NodeSelection({
     nodes: remoteNodes,
     hostTelemetry,
     loading: nodesLoading,
-  } = useExecutionNodesSnapshot(serverId);
-  const draftNodeSelection = useAttachedNodesSelection(serverId);
+  } = useExecutionNodesSnapshot(serverId, { syncDraftKnownNodes });
   const activeAgent = useSessionStore((state) => {
     if (!serverId || !activeAgentId) return undefined;
     const session = state.sessions[serverId];
@@ -267,13 +290,20 @@ function useStage1NodeSelection({
   const supportsSharing = Boolean(hostClient?.supportsWorkerNodeSharing());
   const canMutateLiveNodes = Boolean(hostClient?.canMutateExecutionNodesLive());
   const liveAttachDisabledReason = hostClient?.executionNodesLiveAttachReason() ?? null;
-  const isLiveThread = Boolean(
-    activeAgentId && activeAgent && serverId === activeServerId && supportsLiveNodeAttach,
-  );
-  const liveToggleDisabled = isLiveThread && !canMutateLiveNodes;
+  const { isLiveThread, readOnlyComposerThread, draftServerId, liveToggleDisabled } =
+    resolveNodeSelectionScope({
+      inComposer,
+      serverId,
+      activeServerId,
+      activeAgentId,
+      hasAgent: Boolean(activeAgent),
+      supportsLiveNodeAttach,
+      canMutateLiveNodes,
+    });
+  const draftNodeSelection = useAttachedNodesSelection(draftServerId);
   const mismatchedNodeIds = useMemo(
-    () => (isLiveThread ? (activeAgent?.mismatchedNodeIds ?? []) : []),
-    [isLiveThread, activeAgent?.mismatchedNodeIds],
+    () => (isLiveThread || readOnlyComposerThread ? (activeAgent?.mismatchedNodeIds ?? []) : []),
+    [isLiveThread, readOnlyComposerThread, activeAgent?.mismatchedNodeIds],
   );
   // On a running thread a click only records the owner's choice. Nothing is sent until Apply,
   // so the panel can be changed freely and one press makes the whole change.
@@ -281,7 +311,7 @@ function useStage1NodeSelection({
   const [nodeUpdateBusy, setNodeUpdateBusy] = useState(false);
 
   const appliedNodeState = useMemo<LiveNodeChoice | null>(() => {
-    if (!isLiveThread || !activeAgent) return null;
+    if ((!isLiveThread && !readOnlyComposerThread) || !activeAgent) return null;
     const attachedNodeIds = activeAgent.attachedNodeIds ?? [];
     const includeHost = activeAgent.hostExcluded !== true;
     return {
@@ -297,9 +327,9 @@ function useStage1NodeSelection({
         activeAgent.primaryNodeId,
       ),
     };
-  }, [isLiveThread, activeAgent, supportsSharing]);
+  }, [isLiveThread, readOnlyComposerThread, activeAgent, supportsSharing]);
   const liveNodeState =
-    appliedNodeState && pendingLiveNodes?.agentId === appliedNodeState.agentId
+    isLiveThread && appliedNodeState && pendingLiveNodes?.agentId === appliedNodeState.agentId
       ? pendingLiveNodes
       : appliedNodeState;
   const nodeChanges = useMemo(
@@ -358,6 +388,7 @@ function useStage1NodeSelection({
 
   const handleEnvironmentPress = useCallback(
     (id: string) => {
+      if (readOnlyComposerThread) return;
       if (id !== serverId) {
         setHostExecution(id, true);
         selectEnvironment(id);
@@ -376,11 +407,19 @@ function useStage1NodeSelection({
       }
       toggleHostExecution(id);
     },
-    [serverId, isLiveThread, liveNodeState, commitLiveNodeUpdate, selectEnvironment],
+    [
+      readOnlyComposerThread,
+      serverId,
+      isLiveThread,
+      liveNodeState,
+      commitLiveNodeUpdate,
+      selectEnvironment,
+    ],
   );
 
   const handleHostMakePrimary = useCallback(
     (id: string) => {
+      if (readOnlyComposerThread) return;
       if (id !== serverId) {
         setHostAsPrimary(id);
         selectEnvironment(id);
@@ -396,12 +435,19 @@ function useStage1NodeSelection({
       }
       setHostAsPrimary(id);
     },
-    [serverId, isLiveThread, liveNodeState, commitLiveNodeUpdate, selectEnvironment],
+    [
+      readOnlyComposerThread,
+      serverId,
+      isLiveThread,
+      liveNodeState,
+      commitLiveNodeUpdate,
+      selectEnvironment,
+    ],
   );
 
   const handleRemoteNodeToggle = useCallback(
     (nodeId: string) => {
-      if (!serverId) return;
+      if (!serverId || readOnlyComposerThread) return;
       if (isLiveThread && liveNodeState) {
         const exists = liveNodeState.attachedNodeIds.includes(nodeId);
         const nextAttached = exists
@@ -418,12 +464,12 @@ function useStage1NodeSelection({
       }
       toggleAttachedNode(serverId, nodeId);
     },
-    [serverId, isLiveThread, liveNodeState, commitLiveNodeUpdate],
+    [serverId, readOnlyComposerThread, isLiveThread, liveNodeState, commitLiveNodeUpdate],
   );
 
   const handleRemoteNodeMakePrimary = useCallback(
     (nodeId: string) => {
-      if (!serverId) return;
+      if (!serverId || readOnlyComposerThread) return;
       if (isLiveThread && liveNodeState) {
         const nextAttached = liveNodeState.attachedNodeIds.includes(nodeId)
           ? liveNodeState.attachedNodeIds
@@ -437,14 +483,30 @@ function useStage1NodeSelection({
       }
       setPrimaryNode(serverId, nodeId);
     },
-    [serverId, isLiveThread, liveNodeState, commitLiveNodeUpdate],
+    [serverId, readOnlyComposerThread, isLiveThread, liveNodeState, commitLiveNodeUpdate],
   );
 
   const handleRemoteNodeRepin = useCallback(
     (nodeId: string) => {
       // Accepting a changed certificate is its own deliberate act: it is sent at once, for the
       // Nodes the thread has now, and does not wait for or include other pending choices.
-      if (!isLiveThread || !appliedNodeState || !canMutateLiveNodes) return;
+      if (
+        !isLiveThread ||
+        !appliedNodeState ||
+        !canMutateLiveNodes ||
+        !hostClient ||
+        !activeAgentId
+      ) {
+        return;
+      }
+      if (inComposer) {
+        setNodeUpdateBusy(true);
+        void hostClient
+          .updateAgent(activeAgentId, { repinNodeIds: [nodeId] })
+          .catch(reportError)
+          .finally(() => setNodeUpdateBusy(false));
+        return;
+      }
       void sendLiveNodeUpdate({
         includeHost: appliedNodeState.includeHost,
         attachedNodeIds: appliedNodeState.attachedNodeIds,
@@ -452,7 +514,16 @@ function useStage1NodeSelection({
         repinNodeIds: [nodeId],
       }).catch(reportError);
     },
-    [isLiveThread, appliedNodeState, canMutateLiveNodes, sendLiveNodeUpdate, reportError],
+    [
+      isLiveThread,
+      appliedNodeState,
+      canMutateLiveNodes,
+      hostClient,
+      activeAgentId,
+      inComposer,
+      sendLiveNodeUpdate,
+      reportError,
+    ],
   );
 
   const hostTelemetrySummary = useMemo(
@@ -673,6 +744,96 @@ function usePanelApply(input: {
   return { canApply: count > 0 && !busy, changeSummary, busy, applyAll };
 }
 
+const liveNodeEditingMessage = {
+  password_not_configured:
+    "Set a daemon password on this Host to change Nodes on a running thread.",
+  session_not_eligible:
+    "Sign in directly with your daemon password to change Nodes on a running thread.",
+};
+
+export function ExecutionNodeRows({
+  selection,
+  environments,
+  serverId,
+}: {
+  selection: ReturnType<typeof useStage1NodeSelection>;
+  environments: readonly PresetEnvironment[];
+  serverId: string | null;
+}) {
+  const {
+    includeHost,
+    attachedNodeIds,
+    primaryNodeId,
+    nodeOptions,
+    remoteNodes,
+    nodesLoading,
+    hostTelemetrySummary,
+    nodeUpdateBusy,
+    liveToggleDisabled,
+    liveAttachDisabledReason,
+    mismatchedNodeIds,
+    handleEnvironmentPress,
+    handleHostMakePrimary,
+    handleRemoteNodeToggle,
+    handleRemoteNodeMakePrimary,
+    handleRemoteNodeRepin,
+  } = selection;
+  return (
+    <View style={styles.accountList}>
+      {environments.map((item) => {
+        const isActiveEnv = item.serverId === serverId;
+        const isSelected = isActiveEnv && includeHost;
+        const isHostPrimary = isSelected && primaryNodeId === null;
+        return (
+          <EnvironmentButton
+            key={item.serverId}
+            environment={item}
+            telemetrySummary={isActiveEnv ? hostTelemetrySummary : null}
+            selected={isSelected}
+            isPrimary={isHostPrimary}
+            busy={nodeUpdateBusy}
+            toggleDisabled={isActiveEnv && liveToggleDisabled}
+            onSelect={handleEnvironmentPress}
+            onMakePrimary={handleHostMakePrimary}
+          />
+        );
+      })}
+      {remoteNodes.map((node) => {
+        const attached = attachedNodeIds.includes(node.nodeId);
+        const isPrimary = attached && primaryNodeId === node.nodeId;
+        const mismatched = attached && mismatchedNodeIds.includes(node.nodeId);
+        return (
+          <RemoteNodeTile
+            key={node.nodeId}
+            node={node}
+            selected={attached}
+            isPrimary={isPrimary}
+            busy={nodeUpdateBusy}
+            disabled={liveToggleDisabled}
+            mismatched={mismatched}
+            onToggle={handleRemoteNodeToggle}
+            onMakePrimary={handleRemoteNodeMakePrimary}
+            onRepin={mismatched ? handleRemoteNodeRepin : undefined}
+          />
+        );
+      })}
+      {nodesLoading && remoteNodes.length === 0 ? (
+        <Text style={styles.empty} testID="preset-nodes-loading">
+          Loading linked Nodes...
+        </Text>
+      ) : null}
+      {nodeOptions}
+      {liveToggleDisabled ? (
+        <Text style={styles.empty} testID="preset-nodes-live-toggle-disabled">
+          {liveAttachDisabledReason
+            ? liveNodeEditingMessage[liveAttachDisabledReason]
+            : "Live Node editing is unavailable for this thread."}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
 export function AccountPresetMenu(props: AccountPresetMenuProps) {
   const { accounts, inspectedId, compact, onEnvironment } = props;
   const touch = useVortonTouch();
@@ -768,31 +929,20 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
       ),
     [account, inspected, rows, props, profileHeading],
   );
-  const {
-    nodeOptions,
-    remoteNodes,
-    nodesLoading,
-    hostTelemetrySummary,
-    nodeUpdateBusy,
-    liveToggleDisabled,
-    liveAttachDisabledReason,
-    mismatchedNodeIds,
-    includeHost: effectiveIncludeHost,
-    attachedNodeIds: effectiveAttachedNodeIds,
-    primaryNodeId: effectivePrimaryNodeId,
-    handleEnvironmentPress,
-    handleHostMakePrimary,
-    handleRemoteNodeToggle,
-    handleRemoteNodeMakePrimary,
-    handleRemoteNodeRepin,
-    nodeChanges,
-    applyLiveNodes,
-  } = useStage1NodeSelection({
+  const nodeSelection = useStage1NodeSelection({
     serverId: props.serverId,
     activeAgentId: props.activeAgentId,
     activeServerId: props.activeServerId,
     selectEnvironment,
   });
+  const {
+    includeHost: effectiveIncludeHost,
+    attachedNodeIds: effectiveAttachedNodeIds,
+    primaryNodeId: effectivePrimaryNodeId,
+    remoteNodes,
+    nodeChanges,
+    applyLiveNodes,
+  } = nodeSelection;
   const browser = useBrowserAccessChoice(props);
 
   const { canApply, changeSummary, busy, applyAll } = usePanelApply({
@@ -805,79 +955,13 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
   });
   const environments = useMemo(
     () => (
-      <View style={styles.accountList}>
-        {props.environments.map((item) => {
-          const isActiveEnv = item.serverId === props.serverId;
-          const isSelected = isActiveEnv && effectiveIncludeHost;
-          const isHostPrimary = isSelected && effectivePrimaryNodeId === null;
-          return (
-            <EnvironmentButton
-              key={item.serverId}
-              environment={item}
-              telemetrySummary={isActiveEnv ? hostTelemetrySummary : null}
-              selected={isSelected}
-              isPrimary={isHostPrimary}
-              busy={nodeUpdateBusy}
-              toggleDisabled={isActiveEnv && liveToggleDisabled}
-              onSelect={handleEnvironmentPress}
-              onMakePrimary={handleHostMakePrimary}
-            />
-          );
-        })}
-        {remoteNodes.map((node) => {
-          const attached = effectiveAttachedNodeIds.includes(node.nodeId);
-          const isPrimary = attached && effectivePrimaryNodeId === node.nodeId;
-          const mismatched = attached && mismatchedNodeIds.includes(node.nodeId);
-          return (
-            <RemoteNodeTile
-              key={node.nodeId}
-              node={node}
-              selected={attached}
-              isPrimary={isPrimary}
-              busy={nodeUpdateBusy}
-              disabled={liveToggleDisabled}
-              mismatched={mismatched}
-              onToggle={handleRemoteNodeToggle}
-              onMakePrimary={handleRemoteNodeMakePrimary}
-              onRepin={mismatched ? handleRemoteNodeRepin : undefined}
-            />
-          );
-        })}
-        {nodesLoading && remoteNodes.length === 0 ? (
-          <Text style={styles.empty} testID="preset-nodes-loading">
-            Loading linked Nodes...
-          </Text>
-        ) : null}
-        {nodeOptions}
-        {liveToggleDisabled ? (
-          <Text style={styles.empty} testID="preset-nodes-live-toggle-disabled">
-            {liveAttachDisabledReason === "password_not_configured"
-              ? "Set a daemon password on this Host to change Nodes on a running thread."
-              : "Sign in directly with your daemon password to change Nodes on a running thread."}
-          </Text>
-        ) : null}
-      </View>
+      <ExecutionNodeRows
+        selection={nodeSelection}
+        environments={props.environments}
+        serverId={props.serverId}
+      />
     ),
-    [
-      nodeOptions,
-      props.environments,
-      props.serverId,
-      effectiveIncludeHost,
-      effectivePrimaryNodeId,
-      effectiveAttachedNodeIds,
-      hostTelemetrySummary,
-      nodeUpdateBusy,
-      liveToggleDisabled,
-      liveAttachDisabledReason,
-      mismatchedNodeIds,
-      nodesLoading,
-      remoteNodes,
-      handleEnvironmentPress,
-      handleHostMakePrimary,
-      handleRemoteNodeToggle,
-      handleRemoteNodeMakePrimary,
-      handleRemoteNodeRepin,
-    ],
+    [nodeSelection, props.environments, props.serverId],
   );
   const environmentSummaryLabel = useMemo(() => {
     const baseLabel = environment?.label ?? "Nodes";

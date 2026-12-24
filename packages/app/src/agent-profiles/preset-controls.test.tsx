@@ -137,7 +137,7 @@ afterEach(() => {
 });
 
 describe("PresetControls trigger", () => {
-  it("renders the quota donut with the provider icon inside instead of percent text and omits the Host/Dev icon", () => {
+  it("renders the ring with its percent and one provider icon beside it, omitting Host/Dev icon", () => {
     act(() => {
       root.render(
         <PresetControls
@@ -154,12 +154,17 @@ describe("PresetControls trigger", () => {
     const trigger = container.querySelector('[data-testid="agent-preset-selector"]');
     expect(trigger).not.toBeNull();
     expect(trigger?.textContent).toContain("Antigravity N");
-    expect(trigger?.textContent).not.toContain("52%");
 
-    const ring = trigger?.querySelector('[data-testid="preset-remaining-ring"]');
+    const capsule = trigger?.querySelector('[data-testid="composer-usage-capsule"]');
+    expect(capsule).not.toBeNull();
+    const ring = capsule?.querySelector('[data-testid="preset-remaining-ring"]');
     expect(ring).not.toBeNull();
-    const icon = ring?.querySelector('[data-testid="preset-provider-icon"]');
-    expect(icon?.getAttribute("data-provider")).toBe("antigravity");
+    expect(ring?.textContent).toBe("52%");
+    // A profile without an icon of its own shows its provider's, once, beside the ring.
+    expect(ring?.querySelector('[data-testid="preset-provider-icon"]')).toBeNull();
+    const icons = trigger?.querySelectorAll('[data-testid="preset-provider-icon"]');
+    expect(icons).toHaveLength(1);
+    expect(icons?.[0]?.getAttribute("data-provider")).toBe("antigravity");
     expect(trigger?.querySelector('[data-testid="execution-environment-icon"]')).toBeNull();
   });
 });

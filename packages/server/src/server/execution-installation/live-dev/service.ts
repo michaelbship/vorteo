@@ -1,11 +1,11 @@
 import { execFile } from "node:child_process";
-import { mkdir, stat } from "node:fs/promises";
+import { mkdir, readFile, stat } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import { promisify } from "node:util";
 import type { LiveDevMode, LiveDevStatus } from "@getpaseo/protocol/live-dev";
-import type { RequestHandler } from "express";
+import type { Request, RequestHandler, Response } from "express";
 import type { Logger } from "pino";
 import type { ServedInstallation } from "../../web-ui.js";
 import type { InstallationConfig } from "../config.js";
@@ -55,6 +55,25 @@ interface LiveDevTarget {
   hostReleaseLink: string;
 }
 
+/**
+ * The commit `scripts/live-dev.mjs` last recorded for the app, from the same file the live
+ * bundle reads. Reading git instead would disagree with a tab until the record is rewritten.
+ */
+async function recordedLiveRevision(checkout: string): Promise<string | null> {
+  try {
+    const record: unknown = JSON.parse(
+      await readFile(
+        path.join(checkout, "packages", "app", "src", "utils", "live-revision.local.json"),
+        "utf8",
+      ),
+    );
+    const head = (record as { head?: unknown } | null)?.head;
+    return typeof head === "string" ? head : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Why this installation cannot run live dev mode, or its paths when it can. */
 export function resolveTarget(config: InstallationConfig): LiveDevTarget | string {
   const deployment = config.deployment;
@@ -99,6 +118,8 @@ export interface LiveDevServiceOptions {
   logger: Logger;
   /** Whether a Cookie header carries a valid owner session for the public origin. */
   ownerSession: (cookieHeader: string | undefined) => boolean;
+  /** Called on authenticated owner page navigations (for sliding session renewal). */
+  onOwnerPage?: (req: Request, res: Response) => void;
   secureCookies: boolean;
 }
 
@@ -329,12 +350,16 @@ export function createLiveDev(options: LiveDevServiceOptions) {
         : {}),
       port: servingPort,
       ownerSession: (req) => options.ownerSession(req.headers.cookie),
+      onOwnerPage: options.onOwnerPage,
       label: "Vorteo",
       installation,
       logger,
       secureCookies: options.secureCookies,
       liveMode: () => record?.mode === "live",
       serverStatus,
+      ...(typeof target !== "string"
+        ? { liveRevision: () => recordedLiveRevision(target.paths.checkout) }
+        : {}),
     });
   }
 
@@ -450,5 +475,9 @@ export function createLiveDev(options: LiveDevServiceOptions) {
     await supervisor?.reconcile(false);
   }
 
-  return { status, change, middleware, upgrade, stop, sync };
+  function isLiveMode(): boolean {
+    return record?.mode === "live";
+  }
+
+  return { status, change, middleware, upgrade, stop, sync, isLiveMode };
 }

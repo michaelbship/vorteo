@@ -1,4 +1,5 @@
 import { sidebarIndentStyle } from "./indent";
+import { useSidebarDragPickup } from "@/components/sidebar/use-sidebar-drag-pickup";
 import { SidebarDisclosureBody } from "./disclosure-body";
 import { useScrollReporter } from "../use-scroll-divider";
 import { AllFactoriesSection } from "./factory-all-section";
@@ -24,7 +25,10 @@ import {
 } from "react-native";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { NestableScrollContainer } from "react-native-draggable-flatlist";
-import { useSidebarListReachReporter } from "@/components/sidebar/list-reach";
+import {
+  useSidebarListReachReporter,
+  useSidebarScrollTopController,
+} from "@/components/sidebar/list-reach";
 import type { GestureType } from "react-native-gesture-handler";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
@@ -81,7 +85,8 @@ import { PinnedSectionRow } from "@/components/sidebar/pinned-section-row";
 import { SidebarGroupToggleRow } from "@/components/sidebar/sidebar-group-toggle-row";
 import { useLimitedSidebarGroup } from "@/components/sidebar/use-limited-sidebar-group";
 import type { ToggleSidebarWorkspacePin } from "@/hooks/use-sidebar-workspace-pin";
-import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
+import type { DraggableRenderItemInfo } from "@/components/draggable-list";
+import { SidebarDraggableList } from "./sidebar-draggable-list";
 import type { DraggableListDragHandleProps } from "@/components/draggable-list.types";
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
 
@@ -136,7 +141,8 @@ export function SidebarStatusWorkspaceList({
   parentGestureRef,
   dragGestureHostActive,
 }: StatusWorkspaceListProps) {
-  const onScroll = useScrollReporter(onScrolledChange);
+  const reportedOnScroll = useScrollReporter(onScrolledChange);
+  const scrollTop = useSidebarScrollTopController(reportedOnScroll);
   const activeWorkspaceSelection = useActiveWorkspaceSelection();
   const collapsedWorkspaceGroupKeys = useSidebarCollapsedSectionsStore(
     (state) => state.collapsedWorkspaceGroupKeys,
@@ -221,7 +227,7 @@ export function SidebarStatusWorkspaceList({
           />
           <SidebarDisclosureBody expanded={!pinnedCollapsed}>
             {leadingPinnedWorkspace ? renderPinnedWorkspaceRow(leadingPinnedWorkspace) : null}
-            <DraggableList
+            <SidebarDraggableList
               testID="sidebar-pinned-list"
               data={visiblePinnedWorkspaces}
               keyExtractor={statusWorkspaceKeyExtractor}
@@ -267,10 +273,11 @@ export function SidebarStatusWorkspaceList({
     <View style={styles.container}>
       {platformIsNative ? (
         <NestableScrollContainer
+          ref={scrollTop.setScrollRef}
           style={styles.list}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
-          onScroll={onScroll}
+          onScroll={scrollTop.onScroll}
           scrollEventThrottle={16}
           onLayout={listReach.onLayout}
           onContentSizeChange={listReach.onContentSizeChange}
@@ -281,10 +288,11 @@ export function SidebarStatusWorkspaceList({
         </NestableScrollContainer>
       ) : (
         <ScrollView
+          ref={scrollTop.setScrollRef}
           style={styles.list}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
-          onScroll={onScroll}
+          onScroll={scrollTop.onScroll}
           scrollEventThrottle={16}
           onLayout={listReach.onLayout}
           onContentSizeChange={listReach.onContentSizeChange}
@@ -783,6 +791,7 @@ function DraggableStatusWorkspaceRowInner(
   props: StatusWorkspaceRowInnerProps & { drag: () => void },
 ) {
   const dragInteraction = useLongPressDragInteraction({
+    pickup: useSidebarDragPickup(),
     drag: props.drag,
     menuController: null,
   });

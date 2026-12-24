@@ -195,6 +195,12 @@ export function createPluginWorker(options: {
     if (provider.accounts !== undefined) {
       validateProviderAccounts(id, provider.accounts);
     }
+    if (
+      provider.openDeviceLoginSession !== undefined &&
+      (typeof provider.openDeviceLoginSession !== "function" || provider.accounts)
+    ) {
+      throw new Error("Declare either a default device login or managed accounts");
+    }
     if (providers.has(id)) throw new Error(`Duplicate plugin provider ID: ${id}`);
     providers.set(id, { ...provider, id });
   }
@@ -286,6 +292,7 @@ export function createPluginWorker(options: {
       requiresConfiguration: provider.requiresConfiguration,
       hasCatalogCacheKey: provider.getCatalogCacheKey !== undefined,
       hasStatus: provider.status !== undefined,
+      ...(provider.openDeviceLoginSession ? { hasDeviceLogin: true } : {}),
       command: provider.command,
       ...(provider.accounts ? { accounts: providerAccountsMetadata(provider.accounts) } : {}),
     };
@@ -623,13 +630,15 @@ export function createPluginWorker(options: {
   ): Promise<unknown> {
     switch (message.type) {
       case "provider.accounts.login.open": {
-        const accounts = requireProviderAccounts(message.providerId);
-        if (!accounts.openLoginSession) {
+        const provider = providers.get(message.providerId);
+        const accounts = provider?.accounts;
+        const open = provider?.openDeviceLoginSession ?? accounts?.openLoginSession?.bind(accounts);
+        if (!open) {
           throw new Error(
             `Provider has no accounts.openLoginSession capability: ${message.providerId}`,
           );
         }
-        const session = await accounts.openLoginSession({
+        const session = await open({
           launch: message.launch,
           accountDir: message.accountDir,
         });

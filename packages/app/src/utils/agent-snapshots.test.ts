@@ -46,6 +46,21 @@ describe("normalizeAgentSnapshot", () => {
     const replacement = normalizeAgentSnapshot(createSnapshot(), "server-1");
     expect(replacement.providerUnavailable).toBeUndefined();
   });
+  it("never offers file Rewind for a thread brought in from a folder, held or lifted", () => {
+    const capabilities = { ...createSnapshot().capabilities, supportsRewindFiles: true };
+    const ordinary = normalizeAgentSnapshot(createSnapshot({ capabilities }), "server-1");
+    expect(ordinary.capabilities.supportsRewindFiles).toBe(true);
+    for (const importHold of [
+      { since: "2026-12-10T00:00:00.000Z" },
+      { since: "2026-12-10T00:00:00.000Z", liftedAt: "2026-12-11T00:00:00.000Z" },
+    ]) {
+      const imported = normalizeAgentSnapshot(
+        { ...createSnapshot({ capabilities }), importHold },
+        "server-1",
+      );
+      expect(imported.capabilities.supportsRewindFiles).toBe(false);
+    }
+  });
   it("keeps the hosted flag through the snapshot boundary and leaves it out for local agents", () => {
     const hosted = normalizeAgentSnapshot({ ...createSnapshot(), hosted: true }, "server-1");
     expect(hosted.hosted).toBe(true);

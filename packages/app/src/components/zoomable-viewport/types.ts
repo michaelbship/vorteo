@@ -17,6 +17,7 @@ export interface ZoomableViewportProps {
   fit?: ViewportFitOptions;
   maxScale?: number;
   minScale?: number;
+  onSwipe?: (step: number) => void;
   onPressOutsideContent?: () => void;
   style?: StyleProp<ViewStyle>;
   testID?: string;

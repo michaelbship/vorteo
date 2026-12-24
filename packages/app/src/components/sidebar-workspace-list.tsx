@@ -2,6 +2,7 @@ import {
   SidebarProjectDepthContext,
   useWorkspaceRowDepthLimit,
 } from "@/components/sidebar/workspace-row-budget";
+import { useSidebarDragPickup } from "@/components/sidebar/use-sidebar-drag-pickup";
 import { SidebarDisclosureBody } from "./sidebar/disclosure-body";
 import { ProjectMenuItem, type ProjectMenuSurface } from "./sidebar/project-menu-item";
 import { FactoryProjectActions } from "./sidebar/factory-project-actions";
@@ -39,9 +40,16 @@ import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-densi
 import { useSidebarActionSize } from "./sidebar/use-sidebar-action-size";
 import { DiffStat } from "@/components/diff-stat";
 import { aggregateProjectTasks, type ProjectTaskSummary } from "./sidebar/project-task-summary";
-import { WorkspaceThreadFoldToggle, WorkspaceThreadLines } from "./sidebar/workspace-thread-rows";
+import {
+  PinnedThreadLines,
+  WorkspaceThreadFoldToggle,
+  WorkspaceThreadLines,
+} from "./sidebar/workspace-thread-rows";
+import { usePinnedSidebarThreads } from "@/hooks/use-sidebar-thread-pins";
 import { useVortonTouch, VORTON_ACTION_SLOT } from "@/vorton-touch";
+import { FadingSingleLineText } from "@/components/ui/fading-single-line-text";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import {
   View,
   Text,
@@ -64,7 +72,6 @@ import {
   type ReactNode,
   type MutableRefObject,
   type Ref,
-  type ComponentProps,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { router, usePathname } from "expo-router";
@@ -100,7 +107,8 @@ import {
   FolderPlus,
 } from "lucide-react-native";
 import { NestableScrollContainer } from "react-native-draggable-flatlist";
-import { DraggableList, type DraggableRenderItemInfo } from "./draggable-list";
+import type { DraggableRenderItemInfo } from "./draggable-list";
+import { SidebarDraggableList } from "./sidebar/sidebar-draggable-list";
 import type { DraggableListDragHandleProps } from "./draggable-list.types";
 import {
   getHostRuntimeStore,
@@ -154,7 +162,7 @@ import { useToast } from "@/contexts/toast-context";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { hasVisibleOrderChanged, mergeWithRemainder } from "@/utils/sidebar-reorder";
 import { confirmDialog } from "@/utils/confirm-dialog";
-import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
+import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { SidebarStatusWorkspaceList } from "@/components/sidebar/sidebar-status-list";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
 import {
@@ -166,7 +174,6 @@ import { SidebarGroupToggleRow } from "@/components/sidebar/sidebar-group-toggle
 
 import {
   useLimitedSidebarGroup,
-  useLimitedSidebarTreeGroup,
   useLimitedSidebarTreeRows,
 } from "@/components/sidebar/use-limited-sidebar-group";
 import {
@@ -233,7 +240,6 @@ import {
   sidebarIndentStyle,
   sidebarNestingStyle,
 } from "@/components/sidebar/indent";
-import { SidebarSectionRow } from "@/components/sidebar/container-row";
 import { PinnedSectionRow } from "@/components/sidebar/pinned-section-row";
 import { SidebarFocusButton } from "@/sidebar-focus/focus-button";
 import { reorderKeys, useSidebarTreeDrop } from "@/sidebar-drop/tree-drop";
@@ -242,8 +248,6 @@ import {
   folderIdOfEntry,
   projectDropTop,
   projectFolderDropTop,
-  sectionDropTop,
-  sectionWorkspaceDescriber,
   treeRowExternalDrop,
   workRowDescriber,
 } from "@/sidebar-drop/rows";
@@ -254,10 +258,12 @@ import {
   useSidebarDragSession,
 } from "@/sidebar-drop/session";
 import { SidebarFocusBreadcrumb } from "@/sidebar-focus/breadcrumb";
-import { useSidebarListReachReporter } from "@/components/sidebar/list-reach";
+import {
+  useSidebarListReachReporter,
+  useSidebarScrollTopController,
+} from "@/components/sidebar/list-reach";
 import {
   SidebarFocusProvider,
-  useSidebarFocusAction,
   useSidebarFocusController,
   useSidebarRowFocus,
   type SidebarRowFocus,
@@ -287,8 +293,6 @@ import {
   ROOT_FOLDER_SCOPE,
   buildSidebarTreeRows,
   projectFolderScope,
-  savedSidebarAnchor,
-  sidebarEntryParent,
   type SidebarTreeRow,
 } from "@/sidebar-folders/tree";
 
@@ -305,8 +309,8 @@ function treeRowItems<T>(rows: readonly SidebarTreeRow<T>[]): T[] {
 }
 
 const WORKSPACE_STATUS_DOT_WIDTH = 14;
-// A project's direct children (workspaces, folders, Standing, Factory) sit one level in; the
-// workspaces inside Standing, Factory and project folders sit one level further per step.
+// A project's direct children (workspaces, folders, Factory) sit one level in; the
+// workspaces inside Factory and project folders sit one level further per step.
 const ThemedExternalLink = withUnistyles(ExternalLink);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const ThemedPlus = withUnistyles(Plus);
@@ -398,6 +402,8 @@ interface SidebarWorkspaceListProps {
   dragGestureHostActive?: boolean;
   /** False where the list shows a single project, such as the compact rail's flyout. */
   rootFolders?: boolean;
+  /** False when the top global sidebar block already renders the collapsible Pinned section. */
+  showPinnedSection?: boolean;
   /**
    * Where focus shows in another list, as from the compact rail's flyout: Focus buttons focus
    * their item in the sidebar's store, then call this so the sidebar can show it.
@@ -410,7 +416,7 @@ interface ProjectHeaderRowProps {
   project: SidebarProjectEntry;
   displayName: string;
   iconDataUri: string | null;
-  statusBucket: SidebarStateBucket | null;
+  statusBucket: SidebarStatusKeyState | null;
   selected?: boolean;
   chevron: "expand" | "collapse" | null;
   onPress: () => void;
@@ -711,7 +717,7 @@ function ProjectKebabMenu({
 }
 
 // Settings and Factory act on the same usable host, not blindly on the project's first host.
-function useProjectMenuTarget(project: SidebarProjectEntry): ProjectMenuTarget {
+export function useProjectMenuTarget(project: SidebarProjectEntry): ProjectMenuTarget {
   const serverIds = useMemo(() => project.hosts.map((host) => host.serverId), [project.hosts]);
   const statuses = useHostRuntimeConnectionStatuses(serverIds);
   const plugins = useInstalledPlugins();
@@ -1300,6 +1306,8 @@ function ProjectHeaderRow({
   const [isPressed, setIsPressed] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
   const touch = useVortonTouch();
+  // Thread rows as marks also fade a long project name at its edge instead of an ellipsis.
+  const fadeTitle = useLayoutSetting("sidebarRows") === "mark";
   const isMobileBreakpoint = useIsCompactFormFactor();
   const localDaemonServerId = useLocalDaemonServerId();
   const projectPath = resolveSidebarProjectLocalPath(project, localDaemonServerId);
@@ -1311,6 +1319,7 @@ function ProjectHeaderRow({
     onBeforeNavigate: onWorkspacePress,
   });
   const interaction = useLongPressDragInteraction({
+    pickup: useSidebarDragPickup(),
     drag,
     menuController,
   });
@@ -1389,9 +1398,19 @@ function ProjectHeaderRow({
       />
 
       <View style={styles.projectTitleGroup}>
-        <Text style={projectTitleStyle(calm)} numberOfLines={1}>
-          {displayName}
-        </Text>
+        {fadeTitle ? (
+          <FadingSingleLineText
+            containerStyle={styles.projectTitleClip}
+            style={projectTitleStyle(calm)}
+            testID={`sidebar-project-title-${project.viewKey}`}
+          >
+            {displayName}
+          </FadingSingleLineText>
+        ) : (
+          <Text style={projectTitleStyle(calm)} numberOfLines={1}>
+            {displayName}
+          </Text>
+        )}
       </View>
     </View>
   );
@@ -1546,6 +1565,7 @@ export function WorkspaceRowInner({
   const vortonTouch = useVortonTouch();
   const isTouchPlatform = platformIsNative || isCompact || vortonTouch;
   const interaction = useLongPressDragInteraction({
+    pickup: useSidebarDragPickup(),
     drag,
     menuController,
   });
@@ -1999,163 +2019,6 @@ function WorkspaceRow({
   );
 }
 
-/** Standing or Factory workspaces, which reorder only within their section. */
-function SectionWorkspaceList({
-  projectKey,
-  section,
-  items,
-  level,
-  externalDrop,
-  renderItem,
-  onReorder,
-  extraData,
-  nestable,
-  parentGestureRef,
-  dragGestureHostActive,
-}: {
-  projectKey: string;
-  section: SidebarFocusSection;
-  items: SidebarWorkspacePlacement[];
-  /** Hierarchy level of the section's workspaces. */
-  level: number;
-  externalDrop: ComponentProps<typeof DraggableList<SidebarWorkspacePlacement>>["externalDrop"];
-  renderItem: (info: DraggableRenderItemInfo<SidebarWorkspacePlacement>) => ReactElement;
-  onReorder: (workspaces: SidebarWorkspacePlacement[]) => void;
-  extraData: string;
-  nestable: boolean;
-  parentGestureRef?: MutableRefObject<GestureType | undefined>;
-  dragGestureHostActive?: boolean;
-}) {
-  const describe = useMemo(
-    () => sectionWorkspaceDescriber(projectKey, section),
-    [projectKey, section],
-  );
-  const top = useMemo(() => sectionDropTop(projectKey, section), [projectKey, section]);
-  const handleDrop = useCallback(
-    (dragged: SidebarDropRow, placement: SidebarDropPlacement) => {
-      const keys = reorderKeys(items.map(workspaceKeyExtractor), dragged.key, placement);
-      const byKey = new Map(items.map((item) => [item.workspaceKey, item]));
-      onReorder(keys.flatMap((key) => byKey.get(key) ?? []));
-    },
-    [items, onReorder],
-  );
-  const treeDrop = useSidebarTreeDrop({
-    items,
-    describe,
-    top,
-    baseLevel: level,
-    outside: "cancel",
-    onDrop: handleDrop,
-  });
-  return (
-    <DraggableList
-      externalDrop={externalDrop}
-      treeDrop={isWeb ? treeDrop : undefined}
-      testID={`sidebar-${section}-list-${projectKey}`}
-      data={items}
-      keyExtractor={workspaceKeyExtractor}
-      renderItem={renderItem}
-      onDragEnd={onReorder}
-      extraData={extraData}
-      scrollEnabled={false}
-      useDragHandle
-      nestable={nestable}
-      simultaneousGestureRef={parentGestureRef}
-      gestureHostPresented={dragGestureHostActive}
-      containerStyle={styles.workspaceListContainer}
-    />
-  );
-}
-
-/** A project's Standing or Factory section: its folder-like heading and its workspaces. */
-function ProjectSection({
-  projectKey,
-  section,
-  title,
-  items,
-  focus,
-  level,
-  itemLevel,
-  beforeList,
-  summary,
-  renderList,
-}: {
-  projectKey: string;
-  section: SidebarFocusSection;
-  title: string;
-  items: SidebarWorkspacePlacement[];
-  focus: SidebarProjectBlockFocus | null;
-  /** Level of the heading; null while this section is focused, which hides it. */
-  level: number | null;
-  /** Level of the section's workspaces. */
-  itemLevel: number;
-  beforeList?: ReactNode;
-  summary?: ReactNode;
-  renderList: (items: SidebarWorkspacePlacement[]) => ReactElement;
-}) {
-  const touch = useVortonTouch();
-  const compact = useIsCompactFormFactor();
-  const groupKey = `${section}:${projectKey}`;
-  const storedCollapsed = useSidebarCollapsedSectionsStore((state) =>
-    state.collapsedWorkspaceGroupKeys.has(groupKey),
-  );
-  const toggleGroupCollapsed = useSidebarCollapsedSectionsStore(
-    (state) => state.toggleWorkspaceGroupCollapsed,
-  );
-  const toggle = useCallback(
-    () => toggleGroupCollapsed(groupKey),
-    [toggleGroupCollapsed, groupKey],
-  );
-  const group = useLimitedSidebarTreeGroup(items);
-  const target = useMemo<SidebarFocusTarget>(
-    () => ({ kind: "section", projectKey, section }),
-    [projectKey, section],
-  );
-  const focusAction = useSidebarFocusAction(target);
-  // Sections have no menu, so touch layouts keep the focus button visible.
-  const hoverUnavailable = touch || compact || platformIsNative;
-  const testID = `sidebar-${section}-section-${projectKey}`;
-  const trailing = useCallback(
-    (isHovered: boolean) =>
-      focusAction && (isHovered || hoverUnavailable) ? (
-        <SidebarFocusButton name={title} onPress={focusAction} testID={`${testID}-focus`} />
-      ) : null,
-    [focusAction, hoverUnavailable, title, testID],
-  );
-  if ((items.length === 0 && !beforeList) || !isSidebarSectionShown(focus, section)) return null;
-  // A focused section is the top level: its heading gives way to the breadcrumb and its
-  // workspaces stay open.
-  const collapsed = level !== null && storedCollapsed;
-  return (
-    <>
-      {level === null ? null : (
-        <SidebarSectionRow
-          title={title}
-          count={items.length}
-          collapsed={collapsed}
-          onToggle={toggle}
-          level={level}
-          testID={testID}
-          trailing={trailing}
-        />
-      )}
-      {summary}
-      <SidebarDisclosureBody expanded={!collapsed}>
-        {beforeList}
-        {renderList(group.visibleItems)}
-        {group.canToggle ? (
-          <SidebarGroupToggleRow
-            expanded={group.expanded}
-            onPress={group.toggleExpanded}
-            level={itemLevel}
-            testID={`sidebar-${section}-show-more-${projectKey}`}
-          />
-        ) : null}
-      </SidebarDisclosureBody>
-    </>
-  );
-}
-
 /** Removing a project from every host it is on, with its confirmation and failure toasts. */
 function useProjectRemoval(project: SidebarProjectEntry, displayName: string) {
   const toast = useToast();
@@ -2335,7 +2198,7 @@ function SidebarFocusActions({
       />
     ) : null;
   }
-  if (focus.kind === "section" || focus.kind === "pinned") return null;
+  if (focus.kind === "section" || focus.kind === "pinned" || focus.kind === "thread") return null;
   const project = projects.find((entry) => entry.viewKey === focus.projectKey);
   return project ? (
     <ProjectFocusActions
@@ -2437,7 +2300,7 @@ function ProjectBlock({
       ),
     [project.workspaces, workspaceEntriesByKey, supportsFactory, factoryStates],
   );
-  // Folders organize ordinary workspaces only; Factory and Standing keep their own sections.
+  // Folders organize ordinary workspaces only; Factory keeps its own section.
   const workRows = useMemo(() => {
     if (focus?.kind === "section") return [];
     const rows = buildSidebarTreeRows({
@@ -2454,8 +2317,7 @@ function ProjectBlock({
       : rows;
   }, [focus, folderState, folderScope, groups.work, hideEmptyFolders, manualSort]);
   // Focused contents become the top level, so their rows lose the project's step in.
-  const { showHeader, childLevel, sectionLevel, sectionItemLevel } =
-    sidebarProjectBlockLevels(focus);
+  const { showHeader, childLevel } = sidebarProjectBlockLevels(focus);
   const installedPlugins = useInstalledPlugins();
   const pinnedFactoryKeys = useFactoryCardStore((state) => state.pinned);
   // Pinned Factory cards show under the root Pinned section instead, never twice. A focus hides
@@ -2572,63 +2434,6 @@ function ProjectBlock({
     ],
   );
 
-  const renderWorkspace = useCallback(
-    ({
-      item,
-      drag: workspaceDrag,
-      isActive,
-      dragHandleProps: workspaceDragHandleProps,
-    }: DraggableRenderItemInfo<SidebarWorkspacePlacement>) => {
-      return renderWorkspaceRow(item, {
-        drag: workspaceDrag,
-        isDragging: isActive,
-        dragHandleProps: workspaceDragHandleProps,
-        indentLevel: sectionItemLevel,
-      });
-    },
-    [renderWorkspaceRow, sectionItemLevel],
-  );
-
-  const handleWorkspaceDragEnd = useCallback(
-    (workspaces: SidebarWorkspacePlacement[]) => {
-      onWorkspaceReorder(project.viewKey, workspaces);
-    },
-    [onWorkspaceReorder, project.viewKey],
-  );
-  const selectionKey = activeWorkspaceSelectionKey(activeWorkspaceSelection);
-  const renderSectionList = useCallback(
-    (section: SidebarFocusSection, items: SidebarWorkspacePlacement[]) => (
-      <SectionWorkspaceList
-        projectKey={project.viewKey}
-        section={section}
-        items={items}
-        level={sectionItemLevel}
-        externalDrop={externalDrop}
-        renderItem={renderWorkspace}
-        onReorder={handleWorkspaceDragEnd}
-        extraData={selectionKey}
-        nestable={useNestable}
-        parentGestureRef={parentGestureRef}
-        dragGestureHostActive={dragGestureHostActive}
-      />
-    ),
-    [
-      sectionItemLevel,
-      externalDrop,
-      project.viewKey,
-      renderWorkspace,
-      handleWorkspaceDragEnd,
-      selectionKey,
-      useNestable,
-      parentGestureRef,
-      dragGestureHostActive,
-    ],
-  );
-  const renderStandingList = useCallback(
-    (items: SidebarWorkspacePlacement[]) => renderSectionList("standing", items),
-    [renderSectionList],
-  );
-
   const renderWorkRow = useCallback(
     ({
       item: row,
@@ -2697,21 +2502,7 @@ function ProjectBlock({
         const targetFolderId =
           container === null || container === project.viewKey ? null : folderIdOfEntry(container);
         const keys = groups.work.map(workspaceKeyExtractor);
-        let { beforeKey, afterKey } = placement;
-        if (!manualSort) {
-          // The sort orders workspaces, so only folder membership and folder slots can change.
-          const isFolder = folderIdOfEntry(dragged.key) !== null;
-          const sourceFolderId = sidebarEntryParent({
-            state: folderState,
-            scope: folderScope,
-            entry: dragged.key,
-          });
-          if (!isFolder && sourceFolderId === targetFolderId) return;
-          const anchor = (key: string | null) =>
-            savedSidebarAnchor({ state: folderState, scope: folderScope, keys, anchor: key });
-          beforeKey = anchor(beforeKey);
-          afterKey = anchor(afterKey);
-        }
+        const { beforeKey, afterKey } = placement;
         placeSidebarEntry({
           scope: folderScope,
           entry: dragged.key,
@@ -2719,6 +2510,7 @@ function ProjectBlock({
           before: beforeKey,
           after: afterKey,
           keys,
+          useDisplayOrder: !manualSort,
         });
         return;
       }
@@ -2751,11 +2543,17 @@ function ProjectBlock({
 
   const handleWorkRowsDragEnd = useCallback(
     (rows: SidebarTreeRow<SidebarWorkspacePlacement>[], movedKey: string) => {
-      if (!manualSort) return;
-      if (folderState) reorderSidebarRows({ scope: folderScope, rows, movedKey });
+      if (folderState)
+        reorderSidebarRows({
+          scope: folderScope,
+          rows,
+          movedKey,
+          keys: groups.work.map(workspaceKeyExtractor),
+          useDisplayOrder: !manualSort,
+        });
       else onWorkspaceReorder(project.viewKey, treeRowItems(rows));
     },
-    [folderScope, folderState, manualSort, onWorkspaceReorder, project.viewKey],
+    [folderScope, folderState, manualSort, groups.work, onWorkspaceReorder, project.viewKey],
   );
 
   const { t } = useTranslation();
@@ -2776,7 +2574,7 @@ function ProjectBlock({
           {leadingWorkspace
             ? renderWorkspaceRow(leadingWorkspace, { indentLevel: childLevel })
             : null}
-          <DraggableList
+          <SidebarDraggableList
             externalDrop={workExternalDrop}
             treeDrop={isWeb ? workTreeDrop : undefined}
             testID={`sidebar-workspace-list-${project.viewKey}`}
@@ -2869,16 +2667,6 @@ function ProjectBlock({
               />
             ))
           : null}
-        <ProjectSection
-          projectKey={project.viewKey}
-          section="standing"
-          title="Standing"
-          items={groups.standing}
-          focus={focus}
-          level={sectionLevel}
-          itemLevel={sectionItemLevel}
-          renderList={renderStandingList}
-        />
       </SidebarDisclosureBody>
     </View>
   );
@@ -2999,6 +2787,7 @@ export function SidebarWorkspaceList({
   parentGestureRef,
   dragGestureHostActive,
   rootFolders = true,
+  showPinnedSection = true,
   onFocusElsewhere,
 }: SidebarWorkspaceListProps) {
   const pathname = usePathname();
@@ -3030,6 +2819,7 @@ export function SidebarWorkspaceList({
         return;
       }
 
+      useSidebarViewStore.getState().setWorkspaceSort("manual");
       setPinnedWorkspaceOrder(
         mergeWithRemainder({
           currentOrder,
@@ -3055,6 +2845,11 @@ export function SidebarWorkspaceList({
   // reach the display menu to reveal their work again.
   const sidebarFilterEmpty = hasProjectsBeforeFilter && projects.length === 0;
 
+  const groupedPinnedGroups = useMemo<PinnedSidebarGroups>(
+    () => (showPinnedSection ? pinnedGroups : { pinnedChats: [], projects: pinnedGroups.projects }),
+    [pinnedGroups, showPinnedSection],
+  );
+
   // Project mode is the one that keeps its project headers; every other grouping mode is a flat
   // list of grouped rows, so a new mode lands in the grouped branch rather than silently in this
   // one's `else`.
@@ -3063,7 +2858,7 @@ export function SidebarWorkspaceList({
       <SidebarGroupedModeList
         onScrolledChange={onScrolledChange}
         workspaceGroups={workspaceGroups}
-        pinnedGroups={pinnedGroups}
+        pinnedGroups={groupedPinnedGroups}
         workspaceEntriesByKey={workspaceEntriesByKey}
         projectIconByProjectViewKey={projectIconByProjectViewKey}
         shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
@@ -3106,6 +2901,7 @@ export function SidebarWorkspaceList({
         onToggleWorkspacePin={onToggleWorkspacePin}
         onPinnedWorkspaceReorder={handlePinnedWorkspaceReorder}
         rootFolders={rootFolders}
+        showPinnedSection={showPinnedSection}
         onFocusElsewhere={onFocusElsewhere}
       />
     );
@@ -3278,7 +3074,6 @@ function useProjectModeView(input: {
         folderState: folderState ?? EMPTY_SIDEBAR_FOLDER_STATE,
         projects: projectGroups.map(({ project, groups, states }) => {
           const sections: SidebarFocusSection[] = [];
-          if (groups.standing.length > 0) sections.push("standing");
           if (
             groups.factory.length > 0 ||
             states.some((state) => state.state === "on" || state.state === "paused")
@@ -3322,7 +3117,6 @@ function useProjectModeView(input: {
             world: focusWorld,
             labels: {
               allProjects: t("sidebar.focus.allProjects"),
-              standing: "Standing",
               factory: t("projectFactory.folder"),
               pinned: t("sidebar.pinned.title"),
             },
@@ -3391,6 +3185,28 @@ function NestedSidebarProject({
   );
 }
 
+function InlinePinnedSection({
+  visible,
+  count,
+  collapsed,
+  onToggle,
+  children,
+}: {
+  visible: boolean;
+  count: number;
+  collapsed: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  if (!visible || count === 0) return null;
+  return (
+    <View style={styles.pinnedSection} testID="sidebar-pinned-section">
+      <PinnedSectionRow count={count} collapsed={collapsed} onToggle={onToggle} />
+      <SidebarDisclosureBody expanded={!collapsed}>{children}</SidebarDisclosureBody>
+    </View>
+  );
+}
+
 function ProjectModeListContent({
   onContentSizeChange,
   onScrolledChange,
@@ -3418,6 +3234,7 @@ function ProjectModeListContent({
   onToggleWorkspacePin,
   onPinnedWorkspaceReorder,
   rootFolders = true,
+  showPinnedSection,
   onFocusElsewhere,
 }: Omit<
   SidebarWorkspaceListProps,
@@ -3439,7 +3256,8 @@ function ProjectModeListContent({
   onPinnedWorkspaceReorder: (workspaces: SidebarWorkspacePlacement[]) => void;
 }) {
   const depthLimit = useWorkspaceRowDepthLimit();
-  const onScroll = useScrollReporter(onScrolledChange);
+  const reportedOnScroll = useScrollReporter(onScrolledChange);
+  const scrollTop = useSidebarScrollTopController(reportedOnScroll);
   const pinnedExternalDrop = useWorkspaceProjectDrop();
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
   const [creatingWorkspaceIds, setCreatingWorkspaceIds] = useState<Set<string>>(() => new Set());
@@ -3461,6 +3279,8 @@ function ProjectModeListContent({
   );
   // A filter narrows what is listed, so folders it leaves empty would be noise.
   const hideEmptyFolders = hasActiveHostFilter || hasActiveProjectFilter || hasActiveLabelFilter;
+  // Pinned threads join pinned workspaces in the Pinned section.
+  const pinnedThreads = usePinnedSidebarThreads(workspaceEntriesByKey);
 
   const {
     pinnedFactoryCards,
@@ -3480,7 +3300,7 @@ function ProjectModeListContent({
     rootFolders,
     collapsedProjectKeys,
     onFocusElsewhere,
-    hasPinned: pinnedGroups.pinnedChats.length > 0,
+    hasPinned: pinnedGroups.pinnedChats.length + pinnedThreads.length > 0,
   });
   const pinnedFocused = focus?.kind === "pinned";
 
@@ -3591,6 +3411,7 @@ function ProjectModeListContent({
         return;
       }
 
+      useSidebarViewStore.getState().setWorkspaceSort("manual");
       setProjectOrder(
         mergeWithRemainder({
           currentOrder: currentProjectOrder,
@@ -3604,12 +3425,17 @@ function ProjectModeListContent({
   const handleProjectDragEnd = useCallback(
     (rows: SidebarTreeRow<SidebarProjectEntry>[], movedKey: string) => {
       if (rootFolderState) {
-        reorderSidebarRows({ scope: ROOT_FOLDER_SCOPE, rows, movedKey });
+        reorderSidebarRows({
+          scope: ROOT_FOLDER_SCOPE,
+          rows,
+          movedKey,
+          keys: projects.map(projectViewKeyExtractor),
+        });
         return;
       }
       saveProjectOrder(treeRowItems(rows).map(projectViewKeyExtractor));
     },
-    [rootFolderState, saveProjectOrder],
+    [rootFolderState, projects, saveProjectOrder],
   );
 
   const handleRootDrop = useCallback(
@@ -3648,6 +3474,7 @@ function ProjectModeListContent({
   const handleWorkspaceReorder = useCallback(
     (projectViewKey: string, reorderedWorkspaces: SidebarWorkspacePlacement[]) => {
       const reorderedWorkspaceKeys = reorderedWorkspaces.map((workspace) => workspace.workspaceKey);
+      useSidebarViewStore.getState().setWorkspaceSort("manual");
       const currentWorkspaceOrder = getWorkspaceOrder(projectViewKey);
       if (
         !hasVisibleOrderChanged({
@@ -3905,7 +3732,7 @@ function ProjectModeListContent({
     projects.length === 0 ? (
       <SidebarProjectEmptyState onAddProject={onAddProject} onImportSession={onImportSession} />
     ) : (
-      <DraggableList
+      <SidebarDraggableList
         testID="sidebar-project-list"
         treeDrop={isWeb ? rootTreeDrop : undefined}
         data={rootRows}
@@ -3943,7 +3770,7 @@ function ProjectModeListContent({
         />
       ))}
       {leadingPinnedChat ? renderPinnedChatRow(leadingPinnedChat) : null}
-      <DraggableList
+      <SidebarDraggableList
         testID="sidebar-pinned-list"
         externalDrop={pinnedExternalDrop}
         data={visiblePinnedChats}
@@ -3965,6 +3792,11 @@ function ProjectModeListContent({
           testID="sidebar-pinned-show-more"
         />
       ) : null}
+      <PinnedThreadLines
+        threads={pinnedThreads}
+        pinnedFocused={pinnedFocused}
+        onBeforeNavigate={onWorkspacePress}
+      />
     </>
   );
   const listBody = sidebarFilterEmpty ? <SidebarFilterEmptyState /> : projectBody;
@@ -3977,16 +3809,14 @@ function ProjectModeListContent({
         focused={focus !== null}
         onBeforeNavigate={onWorkspacePress}
       />
-      {pinnedChats.length + pinnedFactoryCards.length > 0 && focus === null ? (
-        <View style={styles.pinnedSection} testID="sidebar-pinned-section">
-          <PinnedSectionRow
-            count={pinnedChats.length + pinnedFactoryCards.length}
-            collapsed={pinnedCollapsed}
-            onToggle={togglePinnedCollapsed}
-          />
-          <SidebarDisclosureBody expanded={!pinnedCollapsed}>{pinnedRows}</SidebarDisclosureBody>
-        </View>
-      ) : null}
+      <InlinePinnedSection
+        visible={showPinnedSection !== false && focus === null}
+        count={pinnedChats.length + pinnedThreads.length + pinnedFactoryCards.length}
+        collapsed={pinnedCollapsed}
+        onToggle={togglePinnedCollapsed}
+      >
+        {pinnedRows}
+      </InlinePinnedSection>
       {/* The header carries the display menu, which is the only way back out of a filter, so it
         stays for as long as a filter is what emptied the list. It is absent only when the
         sidebar is genuinely empty, where a section heading would sit over nothing.
@@ -4015,11 +3845,12 @@ function ProjectModeListContent({
       <View style={styles.container}>
         {platformIsNative ? (
           <NestableScrollContainer
+            ref={scrollTop.setScrollRef}
             {...nativeScrollGestureProps}
             style={styles.list}
             contentContainerStyle={styles.listContent}
             showsVerticalScrollIndicator={false}
-            onScroll={onScroll}
+            onScroll={scrollTop.onScroll}
             scrollEventThrottle={16}
             onLayout={listReach.onLayout}
             onContentSizeChange={listReach.onContentSizeChange}
@@ -4030,10 +3861,11 @@ function ProjectModeListContent({
           </NestableScrollContainer>
         ) : (
           <ScrollView
+            ref={scrollTop.setScrollRef}
             style={styles.list}
             contentContainerStyle={styles.listContent}
             showsVerticalScrollIndicator={false}
-            onScroll={onScroll}
+            onScroll={scrollTop.onScroll}
             scrollEventThrottle={16}
             onLayout={listReach.onLayout}
             onContentSizeChange={listReach.onContentSizeChange}
@@ -4181,6 +4013,10 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
   },
   calmTitle: { color: theme.colors.foregroundExtraMuted },
+  projectTitleClip: {
+    flex: 1,
+    minWidth: 0,
+  },
   calmTrailing: {
     opacity: SIDEBAR_CALM_OPACITY,
     _web: { "_has(:focus-visible)": { opacity: 1 } },
@@ -4360,7 +4196,7 @@ const styles = StyleSheet.create((theme) => ({
   workspaceArchivingOverlay: {
     ...StyleSheet.absoluteFill,
     borderRadius: theme.borderRadius.lg,
-    backgroundColor: `${theme.colors.surface0}cc`,
+    backgroundColor: theme.colors.surfaceOverlay,
     alignItems: "center",
     justifyContent: "center",
     flexDirection: "row",

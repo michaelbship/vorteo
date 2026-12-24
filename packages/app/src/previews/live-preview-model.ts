@@ -9,6 +9,7 @@ export type LivePreviewSortOption = "newest" | "recent" | "alphabetical" | "stat
 export type LivePreviewFilterOption = "all" | "running" | "stopped";
 
 export interface LivePreviewRowItem {
+  destinations?: LivePreviewRowItem[];
   key: string;
   serverId: string;
   workspaceId: string | null;
@@ -81,9 +82,22 @@ export function indexLatestLiveUrlsByLineage(
     if (version.kind !== "url" || !version.liveUrl) continue;
     const key = liveUrlLineageKey(version);
     const existing = latestByLineage.get(key);
-    if (!existing || version.number > existing.number || version.createdAt > existing.createdAt) {
+    if (!existing || isNewerVersion(version, existing)) {
       latestByLineage.set(key, version);
     }
+  }
+  // A republished bookmark may have a new lineage. Keep the newest exact
+  // destination without discarding path, query, fragment or workspace identity.
+  const byDestination = new Map<string, PreviewVersion>();
+  for (const [key, version] of latestByLineage) {
+    const destination = JSON.stringify([version.workspaceId ?? version.agentId, version.liveUrl]);
+    const previous = byDestination.get(destination);
+    if (previous && !isNewerVersion(version, previous)) {
+      latestByLineage.delete(key);
+      continue;
+    }
+    if (previous) latestByLineage.delete(liveUrlLineageKey(previous));
+    byDestination.set(destination, version);
   }
   return latestByLineage;
 }
@@ -324,7 +338,7 @@ export function filterLivePreviews(
 ): LivePreviewRowItem[] {
   if (filter === "all") return [...items];
   if (filter === "stopped") return items.filter((item) => isLivePreviewStopped(item));
-  return items.filter((item) => !isLivePreviewStopped(item));
+  return items.filter(isLivePreviewRunning);
 }
 
 function compareNullableDesc(
@@ -590,13 +604,8 @@ function buildOrphanedReservationRow({
   };
 }
 
-/**
- * Collects all managed preview services, standalone `kind: "url"` artifacts, and any orphaned
- * broker reservations (archived/missing workspaces) for one host.
- * Managed script metadata matching is strictly scoped to the script's own workspace and
- * consumes only the single matched lineage, keeping sibling links on the same origin and
- * other workspaces' metadata intact.
- */
+/** Only services and broker reservations have a lifecycle. A published URL can
+ * decorate its own workspace's service or supply a deep link, never create a service. */
 export function collectHostLivePreviews(
   entry: HostPreviewEntry,
   hostLabel: string,
@@ -625,23 +634,7 @@ export function collectHostLivePreviews(
     }
   }
 
-  for (const [lineageKey, version] of latestByLineage.entries()) {
-    if (consumedLineageKeys.has(lineageKey)) continue;
-    const workspace = version.workspaceId ? entry.workspaces.get(version.workspaceId) : undefined;
-    const workspaceActivityMs = version.workspaceId
-      ? (entry.workspaceLastActivity?.get(version.workspaceId) ?? null)
-      : null;
-    const row = buildStandaloneUrlRow({
-      key: `${entry.serverId}:url:${version.id}`,
-      serverId: entry.serverId,
-      workspaceId: version.workspaceId ?? null,
-      version,
-      workspace,
-      hostLabel,
-      workspaceActivityMs,
-    });
-    if (row) rows.push(row);
-  }
+  attachServiceLinks(entry, hostLabel, rows, latestByLineage, consumedLineageKeys);
 
   for (const orphan of orphanedReservations) {
     if (entry.workspaces.has(orphan.workspaceId)) continue;
@@ -649,6 +642,40 @@ export function collectHostLivePreviews(
   }
 
   return rows;
+}
+
+function attachServiceLinks(
+  entry: HostPreviewEntry,
+  hostLabel: string,
+  rows: LivePreviewRowItem[],
+  latestByLineage: ReadonlyMap<string, PreviewVersion>,
+  consumed: ReadonlySet<string>,
+): void {
+  const services = new Map<string, LivePreviewRowItem>();
+  const key = (workspaceId: string, origin: string) => JSON.stringify([workspaceId, origin]);
+  for (const row of rows) {
+    const origin = normalizeOrigin(row.url);
+    if (row.workspaceId && origin) services.set(key(row.workspaceId, origin), row);
+  }
+  for (const [lineageKey, version] of latestByLineage) {
+    if (consumed.has(lineageKey) || !version.workspaceId) continue;
+    const origin = normalizeOrigin(version.liveUrl);
+    if (!origin) continue;
+    const service = services.get(key(version.workspaceId, origin));
+    if (!service) continue;
+    const link = buildStandaloneUrlRow({
+      key: `${entry.serverId}:url:${version.id}`,
+      serverId: entry.serverId,
+      workspaceId: version.workspaceId,
+      version,
+      workspace: entry.workspaces.get(version.workspaceId),
+      workspaceActivityMs: entry.workspaceLastActivity?.get(version.workspaceId),
+      hostLabel,
+    });
+    if (!link) continue;
+    (service.destinations ??= []).push(link);
+    service.lastUsedAtMs = maxTimestampMs([service.lastUsedAtMs, link.lastUsedAtMs]);
+  }
 }
 
 export function collectGlobalLivePreviews(

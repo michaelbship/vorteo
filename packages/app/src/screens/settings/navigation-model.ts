@@ -6,15 +6,35 @@ import {
   resolveSettingsTarget,
   type SettingsSectionId,
 } from "@/settings-catalog/catalog";
+import type { SettingsView } from "@/navigation/settings-navigation";
 import type { SettingsPageSection } from "./settings-scroll-page";
+
+export function visibleSettingsSections(
+  sections: SettingsPageSection[],
+  sectionId: SettingsSectionId,
+  view: SettingsView,
+  searching: boolean,
+): SettingsPageSection[] {
+  if (view.kind !== "section" || searching) return sections;
+  const current = sections.filter((section) => section.id === sectionId);
+  return current.length > 0 ? current : sections;
+}
 
 /**
  * The section the address names. Host overview addresses
- * (`/settings/hosts/<id>/host`) open Environments, which lives in System.
+ * (`/settings/hosts/<id>/host`) open Nodes; nested project/plugin addresses
+ * resolve to their owning sections.
  */
 export function sectionForPath(pathname: string): SettingsSectionId {
-  const slug = pathname.split("/")[2] ?? "";
-  return slug === "hosts" ? "system" : resolveSettingsTarget(slug).section;
+  const parts = pathname.split("/");
+  const slug = parts[2] ?? "";
+  if (slug === "hosts") {
+    const sub = parts[4] ?? "";
+    if (sub === "projects") return "projects";
+    if (sub === "plugins") return "tools";
+    return "nodes";
+  }
+  return resolveSettingsTarget(slug).section;
 }
 
 /** `/settings/<section>`, with `?setting=` to land on one row. */

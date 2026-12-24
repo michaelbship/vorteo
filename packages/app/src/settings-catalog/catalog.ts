@@ -2,8 +2,7 @@
  * The settings catalog: every settings section, the panes each section stacks,
  * and a searchable entry for every setting a pane renders.
  *
- * Settings render as one continuous column of sections. Each pane reuses an
- * existing settings component; the catalog only decides order, grouping,
+ * Each pane reuses an existing settings component. The catalog decides order, grouping,
  * availability and search. Keep it free of React so search and coverage tests
  * run in plain Node.
  *
@@ -12,16 +11,28 @@
  * label has no entry.
  */
 
-// Notifications & privacy folded into Interface and Environments into System; their old
-// addresses resolve through the panes' legacy slugs.
+/**
+ * Maintainer's call: Metadata generation decides who names every thread, so it shows open, last
+ * in Tools & Skills, with its description as text as well as in its (i). True puts it back in the
+ * collapsed Advanced group. Changing it also changes the "Open Settings → Tools & Skills" sentence in
+ * public-docs/metadata-generation.md, which would need "Show advanced".
+ */
+export const METADATA_SETTING_UNDER_ADVANCED = false;
+
+// Retired sections (General, Interface, Providers, Agents, Environments, Workers, Notifications
+// & Privacy) keep working through legacySlugs and resolveSettingsTarget.
 export const SETTINGS_SECTION_IDS = [
-  "interface",
-  "general",
-  "providers",
-  "agents",
+  "profiles",
+  "accounts",
   "voice",
+  "nodes",
   "projects",
+  "tools",
+  "appearance",
+  "chat",
+  "connection",
   "system",
+  "about",
 ] as const;
 
 export type SettingsSectionId = (typeof SETTINGS_SECTION_IDS)[number];
@@ -47,18 +58,23 @@ export interface SettingsAvailability {
   withoutInstallation?: boolean;
 }
 
-export type SettingsGroupName = "This device" | "Vorteo";
+export const SETTINGS_GROUPS = ["AI", "Work", "This Device", "System"] as const;
+export type SettingsGroupName = (typeof SETTINGS_GROUPS)[number];
 
 /** i18n keys for the top-level groups; the English names stay the catalog's identifiers. */
 export const SETTINGS_GROUP_LABEL_KEYS: Record<SettingsGroupName, string> = {
-  "This device": "settings.groups.thisDevice",
-  Vorteo: "settings.groups.vorteo",
+  AI: "settings.groups.ai",
+  Work: "settings.groups.work",
+  "This Device": "settings.groups.thisDevice",
+  System: "settings.groups.system",
 };
 
 export interface SettingsSectionDefinition {
   id: SettingsSectionId;
   group: SettingsGroupName;
   label: string;
+  /** Short 1-line subtitle shown on the compact Settings menu list. */
+  subtitle: string;
   /** Extra words people use for this whole section. */
   keywords: readonly string[];
 }
@@ -89,244 +105,196 @@ export interface SettingsEntryDefinition extends SettingsAvailability {
 
 export const SETTINGS_SECTIONS: readonly SettingsSectionDefinition[] = [
   {
-    id: "interface",
-    group: "This device",
-    label: "Interface",
-    keywords: [
-      "appearance",
-      "language",
-      "chat",
-      "editor",
-      "vim",
-      "sending",
-      "files",
-      "terminal",
-      "shortcuts",
-    ],
+    id: "profiles",
+    group: "AI",
+    label: "Profiles",
+    subtitle: "Models · Effort · Instructions · Nodes",
+    keywords: ["profiles", "presets", "workflows", "models", "effort", "fallback", "node access"],
   },
   {
-    id: "general",
-    group: "Vorteo",
-    label: "General",
-    keywords: [
-      "home",
-      "status",
-      "attention",
-      "installation",
-      "name",
-      "workspace",
-      "defaults",
-      "archive",
-    ],
-  },
-  {
-    id: "providers",
-    group: "Vorteo",
-    label: "Providers",
+    id: "accounts",
+    group: "AI",
+    label: "Accounts",
+    subtitle: "Logins · Gateways · Rollover · Spending",
     keywords: [
       "accounts",
-      "profiles",
       "providers",
-      "presets",
+      "logins",
+      "gateways",
+      "litellm",
+      "rollover",
+      "spending",
       "usage",
       "quota",
-      "login",
-      "sign",
-      "in",
+      "sign in",
     ],
   },
   {
-    id: "agents",
-    group: "Vorteo",
-    label: "Agents",
-    keywords: ["tools", "skills", "system", "prompt", "metadata", "browser", "terminal", "hooks"],
-  },
-  {
-    // Its own section by the owner's choice: speech input and output, configured on the Host.
     id: "voice",
-    group: "Vorteo",
+    group: "AI",
     label: "Voice",
+    subtitle: "Dictation · Voice mode · Speech models",
     keywords: ["voice", "dictation", "speech", "transcription", "speaking", "listening", "tts"],
   },
   {
+    id: "nodes",
+    group: "Work",
+    label: "Nodes",
+    subtitle: "Main host · Linked nodes · Access",
+    keywords: [
+      "nodes",
+      "execution nodes",
+      "workers",
+      "environments",
+      "hosts",
+      "daemons",
+      "machines",
+      "servers",
+      "dev",
+      "migrate",
+    ],
+  },
+  {
     id: "projects",
-    group: "Vorteo",
-    label: "Projects & integrations",
+    group: "Work",
+    label: "Projects",
+    subtitle: "Repos · Import chats · Workspaces",
     keywords: [
       "projects",
       "repositories",
       "worktrees",
+      "workspaces",
+      "import",
+      "conversations",
+      "archive",
+    ],
+  },
+  {
+    id: "tools",
+    group: "Work",
+    label: "Tools & Skills",
+    subtitle: "Skills · Plugins · Prompts · Terminals",
+    keywords: [
+      "tools",
+      "skills",
       "plugins",
       "extensions",
+      "agents",
+      "system prompt",
+      "metadata",
+      "auto-name",
+      "browser",
+      "terminal profiles",
+      "hooks",
       "integrations",
       "cli",
     ],
   },
   {
-    id: "system",
-    group: "Vorteo",
-    label: "System",
+    id: "appearance",
+    group: "This Device",
+    label: "Appearance",
+    subtitle: "Theme · Fonts · Sidebar · Language",
+    keywords: ["appearance", "interface", "theme", "fonts", "layout", "sidebar", "language"],
+  },
+  {
+    id: "chat",
+    group: "This Device",
+    label: "Chat & Input",
+    subtitle: "Chat display · Files · Terminal · Shortcuts",
     keywords: [
-      "maintenance",
-      "installation",
-      "restart",
-      "updates",
-      "upstream",
-      "diagnostics",
-      "about",
+      "chat",
+      "input",
+      "reasoning",
+      "outline",
+      "files",
+      "terminal",
+      "editor",
+      "vim",
+      "sending",
+      "shortcuts",
+      "notifications",
+      "privacy",
+      "permissions",
+    ],
+  },
+  {
+    id: "connection",
+    group: "This Device",
+    label: "Host Connection",
+    subtitle: "Saved host · Connection check · Versions",
+    keywords: [
+      "connection",
+      "connections",
+      "host",
+      "tailscale",
+      "ssh",
+      "relay",
+      "reconnect",
+      "pair",
       "version",
     ],
+  },
+  {
+    id: "system",
+    group: "System",
+    label: "Host & Updates",
+    subtitle: "Health · Updates · Restarts · Host info",
+    keywords: [
+      "system",
+      "host",
+      "updates",
+      "health",
+      "restart",
+      "installation",
+      "name",
+      "time zone",
+      "maintenance",
+      "upstream",
+      "diagnostics",
+      "advanced",
+    ],
+  },
+  {
+    id: "about",
+    group: "System",
+    label: "About & Help",
+    subtitle: "Version · What's new · Shortcuts · Support",
+    keywords: ["about", "help", "version", "what's new", "support", "shortcuts", "feedback"],
   },
 ];
 
 export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
-  {
-    id: "appearance.appearance",
-    section: "interface",
-    label: "Appearance",
-    legacySlugs: ["appearance.appearance", "appearance"],
-  },
-  {
-    // Which sidebar rows show and in what order, per device. The old Sidebar page's address
-    // opens it.
-    id: "appearance.sidebar",
-    section: "interface",
-    label: "Sidebar",
-    legacySlugs: ["appearance.sidebar", "sidebar"],
-    keywords: ["sidebar items", "navigation", "plugins", "order", "reorder", "hide", "show"],
-  },
-  {
-    id: "appearance.language",
-    legacySlugs: ["appearance.language"],
-    section: "interface",
-    label: "Language",
-  },
-  { id: "chat.chat", section: "interface", label: "Chat", legacySlugs: ["chat.chat", "chat"] },
-  {
-    id: "chat.sending",
-    legacySlugs: ["chat.sending"],
-    section: "interface",
-    label: "Sending",
-    hardwareKeyboardOnly: true,
-    webOnly: true,
-  },
-  {
-    id: "chat.files",
-    section: "interface",
-    label: "Files",
-    legacySlugs: ["chat.files", "files"],
-    keywords: ["file", "panel", "associations", "open with"],
-  },
-  {
-    id: "chat.editor",
-    section: "interface",
-    label: "Editor",
-    legacySlugs: ["chat.editor", "editor"],
-    webOnly: true,
-  },
-  {
-    id: "chat.openLocation",
-    legacySlugs: ["chat.openLocation"],
-    section: "interface",
-    label: "Open location",
-    desktopOnly: true,
-  },
-  {
-    id: "terminal.terminal",
-    section: "interface",
-    label: "Terminal",
-    legacySlugs: ["terminal.terminal", "terminal"],
-  },
-  {
-    id: "chat.shortcuts",
-    section: "interface",
-    label: "Keyboard shortcuts",
-    legacySlugs: ["chat.shortcuts", "shortcuts"],
-    hardwareKeyboardOnly: true,
-  },
-  {
-    id: "general.notifications",
-    section: "interface",
-    label: "Notifications",
-    // The retired Notifications & privacy section's address lands here, in Interface.
-    legacySlugs: ["general.notifications", "privacy.dataSaver", "notifications", "privacy"],
-    keywords: ["privacy", "alerts"],
-    // Desktop app notifications in Electron; Web Push in a browser or an installed web app.
-    webOnly: true,
-  },
-  {
-    id: "agents.browserData",
-    section: "interface",
-    label: "Browser data",
-    legacySlugs: ["agents.browserData", "browser"],
-    keywords: ["privacy"],
-    desktopOnly: true,
-  },
-  {
-    id: "agents.permissions",
-    section: "interface",
-    label: "Permissions",
-    legacySlugs: ["agents.permissions", "permissions"],
-    keywords: ["privacy", "microphone"],
-    desktopOnly: true,
-  },
-  {
-    id: "general.installation",
-    legacySlugs: ["general.installation"],
-    section: "general",
-    label: "Installation",
-    requiresInstallation: true,
-    keywords: ["name", "title", "rename", "type", "lab", "stable", "time zone", "timezone"],
-  },
-  {
-    id: "workspaces.newWorkspace",
-    legacySlugs: ["workspaces.newWorkspace"],
-    section: "general",
-    label: "New workspace",
-    keywords: ["default", "new chat"],
-  },
-  {
-    id: "workspaces.workspaces",
-    section: "general",
-    label: "Workspaces",
-    legacySlugs: ["workspaces.workspaces", "workspaces"],
-    requiresHost: true,
-  },
-  {
-    id: "accounts.providers",
-    section: "providers",
-    label: "Providers",
-    legacySlugs: ["accounts.providers", "providers", "accounts"],
-    requiresHost: true,
-  },
+  // AI
   {
     id: "accounts.profiles",
-    section: "providers",
+    section: "profiles",
     label: "Profiles",
     legacySlugs: ["accounts.profiles", "profiles"],
     requiresHost: true,
   },
   {
+    id: "accounts.providers",
+    section: "accounts",
+    label: "Accounts",
+    legacySlugs: ["accounts.providers", "providers", "accounts"],
+    requiresHost: true,
+  },
+  {
+    id: "accounts.newThread",
+    section: "accounts",
+    label: "New threads",
+    legacySlugs: ["accounts.newThread"],
+    keywords: ["new threads", "open on", "subscription", "gateway"],
+  },
+  {
     id: "accounts.usage",
-    section: "providers",
+    section: "accounts",
     label: "Usage",
     legacySlugs: ["accounts.usage", "usage"],
     requiresHost: true,
     // Usage sits on each connection in a provider's details when an installation exists.
     withoutInstallation: true,
-  },
-  {
-    id: "agents.tools",
-    section: "agents",
-    label: "Agent tools",
-    legacySlugs: ["agents.tools", "agents"],
-    requiresHost: true,
-  },
-  {
-    id: "agents.skills",
-    section: "agents",
-    label: "Skills",
-    legacySlugs: ["agents.skills", "skills"],
   },
   {
     id: "voice.voice",
@@ -335,20 +303,32 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     legacySlugs: ["voice.voice", "voice"],
     requiresHost: true,
   },
+
+  // Work
   {
-    id: "terminal.profiles",
-    section: "agents",
-    label: "Terminal profiles",
-    legacySlugs: ["terminal.profiles", "terminals"],
-    requiresHost: true,
-  },
-  {
-    // Last in Agents: it renders inside the section's collapsed Advanced group, together with
-    // the terminal agent hooks row.
-    id: "agents.metadata",
-    section: "agents",
-    label: "Metadata generation",
-    legacySlugs: ["agents.metadata", "metadata"],
+    // Nodes replaces the colliding Workers / legacy Environments labels; old addresses open it.
+    id: "environments.environments",
+    section: "nodes",
+    label: "Nodes",
+    legacySlugs: [
+      "environments.environments",
+      "environments",
+      "execution-nodes",
+      "workers",
+      "nodes",
+    ],
+    keywords: [
+      "nodes",
+      "execution nodes",
+      "workers",
+      "environments",
+      "hosts",
+      "daemons",
+      "machines",
+      "servers",
+      "dev",
+      "migrate",
+    ],
     requiresHost: true,
   },
   {
@@ -363,26 +343,181 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     id: "workspaces.importConversations",
     section: "projects",
     label: "Bring in conversations",
+    legacySlugs: ["workspaces.importConversations"],
     requiresHost: true,
     keywords: ["import", "sessions", "threads", "claude code", "codex", "migrate", "move"],
   },
   {
-    id: "plugins.plugins",
+    id: "workspaces.newWorkspace",
     section: "projects",
+    label: "New workspace",
+    legacySlugs: ["workspaces.newWorkspace"],
+    keywords: ["default", "new chat", "suggest", "existing workspace"],
+  },
+  {
+    id: "workspaces.workspaces",
+    section: "projects",
+    label: "Workspaces",
+    legacySlugs: ["workspaces.workspaces", "workspaces"],
+    requiresHost: true,
+  },
+  {
+    // Libraries hub (Skills library › & Plugins › drill-ins) sits at the top of Tools & Skills.
+    id: "agents.skills",
+    section: "tools",
+    label: "Skills library",
+    legacySlugs: ["agents.skills", "skills"],
+    keywords: ["skills", "library", "orchestration", "install skill", "github"],
+  },
+  {
+    id: "plugins.plugins",
+    section: "tools",
     label: "Plugins",
     legacySlugs: ["plugins.plugins", "plugins"],
+    keywords: ["plugins", "extensions", "library"],
+    requiresHost: true,
+  },
+  {
+    id: "agents.tools",
+    section: "tools",
+    label: "Agent tools",
+    legacySlugs: ["agents.tools", "agents"],
+    requiresHost: true,
+  },
+  {
+    id: "agents.metadata",
+    section: "tools",
+    label: "Metadata generation",
+    legacySlugs: ["agents.metadata", "metadata"],
+    keywords: ["metadata", "generation", "titles", "branches", "pull requests"],
+    requiresHost: true,
+  },
+  {
+    id: "terminal.profiles",
+    section: "tools",
+    label: "Terminal profiles",
+    legacySlugs: ["terminal.profiles", "terminals"],
     requiresHost: true,
   },
   {
     id: "plugins.integrations",
-    section: "projects",
+    section: "tools",
     label: "Integrations",
     legacySlugs: ["plugins.integrations", "integrations"],
     desktopOnly: true,
   },
+
+  // This Device
+  {
+    id: "appearance.appearance",
+    section: "appearance",
+    label: "Appearance",
+    legacySlugs: ["appearance.appearance", "appearance", "interface"],
+  },
+  {
+    // Which sidebar rows show and in what order, per device. The old Sidebar page's address
+    // opens it.
+    id: "appearance.sidebar",
+    section: "appearance",
+    label: "Sidebar",
+    legacySlugs: ["appearance.sidebar", "sidebar"],
+    keywords: ["sidebar items", "navigation", "plugins", "order", "reorder", "hide", "show"],
+  },
+  {
+    id: "appearance.language",
+    legacySlugs: ["appearance.language", "language"],
+    section: "appearance",
+    label: "Language",
+  },
+  {
+    id: "general.notifications",
+    section: "chat",
+    label: "Notifications",
+    // The retired Notifications & privacy section's address lands here, in Chat & Input.
+    legacySlugs: ["general.notifications", "privacy.dataSaver", "notifications", "privacy"],
+    keywords: ["privacy", "alerts"],
+    // Desktop app notifications in Electron; Web Push in a browser or an installed web app.
+    webOnly: true,
+  },
+  { id: "chat.chat", section: "chat", label: "Chat", legacySlugs: ["chat.chat", "chat"] },
+  {
+    id: "chat.files",
+    section: "chat",
+    label: "Files",
+    legacySlugs: ["chat.files", "files"],
+    keywords: ["file", "panel", "associations", "open with"],
+  },
+  {
+    id: "terminal.terminal",
+    section: "chat",
+    label: "Terminal",
+    legacySlugs: ["terminal.terminal", "terminal"],
+  },
+  {
+    id: "chat.sending",
+    legacySlugs: ["chat.sending"],
+    section: "chat",
+    label: "Sending",
+    hardwareKeyboardOnly: true,
+    webOnly: true,
+  },
+  {
+    id: "chat.editor",
+    section: "chat",
+    label: "Editor",
+    legacySlugs: ["chat.editor", "editor"],
+    webOnly: true,
+  },
+  {
+    id: "chat.shortcuts",
+    section: "chat",
+    label: "Keyboard shortcuts",
+    legacySlugs: ["chat.shortcuts", "shortcuts"],
+    hardwareKeyboardOnly: true,
+  },
+  {
+    id: "chat.openLocation",
+    legacySlugs: ["chat.openLocation"],
+    section: "chat",
+    label: "Open location",
+    desktopOnly: true,
+  },
+  {
+    id: "agents.browserData",
+    section: "chat",
+    label: "Browser data",
+    legacySlugs: ["agents.browserData", "browser"],
+    keywords: ["privacy"],
+    desktopOnly: true,
+  },
+  {
+    id: "agents.permissions",
+    section: "chat",
+    label: "Permissions",
+    legacySlugs: ["agents.permissions", "permissions"],
+    keywords: ["privacy", "microphone"],
+    desktopOnly: true,
+  },
+  {
+    id: "environments.connections",
+    section: "connection",
+    label: "Host Connection",
+    // Device pairing was retired in favor of authenticated direct connections.
+    legacySlugs: ["environments.connections", "connections", "pair-device"],
+    keywords: ["connections", "environments", "pair", "devices", "tailscale", "ssh", "relay"],
+  },
+  {
+    id: "general.hosts",
+    section: "connection",
+    label: "Connected hosts",
+    legacySlugs: ["general.hosts"],
+    keywords: ["connection check", "versions", "daemon version"],
+  },
+
+  // System
   {
     // Everything that needs the owner, each with a Fix that jumps to its control. Always first
-    // in System; "System needs attention" and the old General status row lead here.
+    // in Host & Updates; "System needs attention" and the old General status row lead here.
     id: "system.health",
     section: "system",
     label: "Health",
@@ -390,68 +525,45 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     keywords: ["needs attention", "problems", "issues", "fix", "status"],
   },
   {
-    // Host and Dev status, one action each, restarts, updates and technical details.
+    // Home status, one action each, restarts, updates and technical details.
     id: "system.overview",
     section: "system",
-    label: "System",
-    legacySlugs: ["system.overview", "maintenance.updates", "maintenance.upstream"],
+    label: "Host & Updates",
+    legacySlugs: ["system.overview", "maintenance.updates", "maintenance.upstream", "host-updates"],
     keywords: ["status", "health", "restart", "update", "daemon", "host", "dev", "upstream"],
   },
   {
-    // Nodes replaces the legacy Environments group inside System; old addresses open it.
-    id: "environments.environments",
+    id: "general.installation",
+    legacySlugs: ["general.installation"],
     section: "system",
-    label: "Nodes",
-    legacySlugs: [
-      "environments.environments",
-      "environments",
-      "execution-nodes",
-      "workers",
-      "nodes",
-    ],
+    label: "Host Identity",
+    requiresInstallation: true,
     keywords: [
-      "workers",
-      "execution nodes",
-      "nodes",
-      "environments",
-      "hosts",
-      "daemons",
-      "machines",
-      "servers",
-      "dev",
-      "migrate",
+      "installation",
+      "name",
+      "title",
+      "rename",
+      "type",
+      "lab",
+      "stable",
+      "time zone",
+      "timezone",
     ],
-    requiresHost: true,
-  },
-  {
-    id: "environments.connections",
-    section: "system",
-    label: "Connections",
-    // Device pairing was retired in favor of authenticated direct connections.
-    legacySlugs: ["environments.connections", "connections", "pair-device"],
-    keywords: ["environments", "pair", "devices"],
   },
   {
     id: "general.about",
-    section: "system",
+    section: "about",
     label: "About",
     legacySlugs: ["general.about", "about"],
   },
   {
-    id: "general.hosts",
-    section: "system",
-    label: "Connected hosts",
-    legacySlugs: ["general.hosts", "diagnostics"],
-    keywords: ["diagnostics", "connection check"],
-  },
-  {
     id: "maintenance.installation",
     section: "system",
-    label: "Installation controls",
-    // Rendered inside System's collapsed Advanced group.
-    group: "Advanced",
-    legacySlugs: ["maintenance.installation", "maintenance"],
-    requiresInstallation: true,
+    label: "Domain, development and diagnostics",
+    // Automation, domain, live development, upstream merges, the system project and diagnostics,
+    // drawn in line at the end of Host & Updates.
+    legacySlugs: ["maintenance.installation", "maintenance", "diagnostics"],
+    keywords: ["installation controls", "diagnostics", "audio", "owner", "advanced"],
   },
 ];
 
@@ -614,7 +726,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   },
   {
     id: "general.hosts.connectionCheck",
-    pane: "system.overview",
+    pane: "general.hosts",
     label: "Connection check",
     keywords: ["connection check", "host", "dev", "dns", "tailscale", "latency", "reachability"],
     scope: device,
@@ -630,7 +742,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   },
   {
     id: "general.hosts.app",
-    pane: "general.hosts",
+    pane: "maintenance.installation",
     label: "App diagnostic",
     labelKey: "settings.diagnostics.app.rowTitle",
     keywords: ["logs", "debug", "troubleshoot", "support"],
@@ -638,7 +750,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   },
   {
     id: "general.hosts.audio",
-    pane: "general.hosts",
+    pane: "maintenance.installation",
     label: "Test audio",
     labelKey: "settings.diagnostics.testAudio",
     keywords: ["sound", "speaker", "voice"],
@@ -658,6 +770,9 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
       "copilot",
       "opencode",
       "pi",
+      "google",
+      "litellm",
+      "gateways",
       "connect",
       "sign in",
       "profiles",
@@ -675,6 +790,50 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     label: "Provider order",
     keywords: ["reorder", "drag", "priority"],
     scope: installation,
+  },
+  {
+    id: "accounts.providers.rollover",
+    pane: "accounts.providers",
+    label: "Switch account",
+    labelKey: "settings.rollover.moves",
+    keywords: ["account order", "rollover", "usage limit", "move threads"],
+    scope: installation,
+    requiresInstallation: true,
+  },
+  {
+    id: "accounts.providers.next",
+    pane: "accounts.providers",
+    label: "Switch model",
+    labelKey: "settings.rollover.next",
+    keywords: ["model fallback", "rollover", "usage limit", "provider", "next model"],
+    scope: environment,
+    requiresInstallation: true,
+  },
+  {
+    id: "accounts.providers.gateways",
+    pane: "accounts.providers",
+    label: "Pay-per-use gateways",
+    labelKey: "settings.rollover.gateways",
+    keywords: ["gateway", "pay per use", "rollover", "billing"],
+    scope: environment,
+    requiresInstallation: true,
+  },
+  {
+    id: "accounts.providers.paidUsage",
+    pane: "accounts.providers",
+    label: "Pay to keep going",
+    hint: "Choose whether accounts wait for reset or spend credits / extra usage.",
+    keywords: [
+      "spending",
+      "credits",
+      "extra usage",
+      "paid usage",
+      "keep going",
+      "wait",
+      "plan runs out",
+    ],
+    scope: installation,
+    requiresInstallation: true,
   },
   // No "Default profile" here: it led to the per-account default profiles in New workspace.
   {
@@ -806,6 +965,14 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     scope: environment,
   },
   {
+    id: "agents.skills.open",
+    pane: "agents.skills",
+    label: "Skills library",
+    hint: "Search, orchestration skills, discovery paths & GitHub install",
+    keywords: ["skills", "library", "install skill", "github", "discovery paths"],
+    scope: environment,
+  },
+  {
     id: "agents.skills.library",
     pane: "agents.skills",
     label: "Filter skills",
@@ -817,7 +984,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     pane: "agents.metadata",
     label: "Model selection",
     labelKey: "settings.metadataGeneration.selection",
-    keywords: ["titles", "branch names", "commit messages", "pull request drafts"],
+    keywords: [
+      "thread names",
+      "tab names",
+      "rename suggestions",
+      "titles",
+      "branch names",
+      "commit messages",
+      "pull request drafts",
+    ],
     scope: installation,
   },
   {
@@ -916,7 +1091,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   },
   {
     id: "terminal.profiles.hooks",
-    // Renders in the Agents section's single Advanced group, which the metadata pane hosts.
+    // Renders in Tools & Skills' single Advanced group, which the metadata pane hosts.
     pane: "agents.metadata",
     label: "Enable terminal agent hooks",
     keywords: ["notifications", "status", "terminal agents"],
@@ -1017,6 +1192,72 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     webOnly: true,
   },
   {
+    id: "appearance.homeLinks",
+    pane: "appearance.appearance",
+    label: "Dashboard, History and Schedules",
+    labelKey: "settings.appearance.layoutSettings.homeLinks.label",
+    hintKey: "settings.appearance.layoutSettings.homeLinks.hint",
+    keywords: ["layout", "dashboard", "history", "schedules", "sidebar", "home", "icons"],
+    scope: device,
+  },
+  {
+    id: "appearance.sidebarRows",
+    pane: "appearance.appearance",
+    label: "Thread rows",
+    labelKey: "settings.appearance.layoutSettings.sidebarRows.label",
+    hintKey: "settings.appearance.layoutSettings.sidebarRows.hint",
+    keywords: ["layout", "threads", "rows", "status", "mark", "tree line", "subagents", "outline"],
+    scope: device,
+  },
+  {
+    id: "appearance.threadOrder",
+    pane: "appearance.appearance",
+    label: "Thread order",
+    labelKey: "settings.appearance.layoutSettings.threadOrder.label",
+    hintKey: "settings.appearance.layoutSettings.threadOrder.hint",
+    keywords: ["layout", "threads", "order", "sort", "newest", "recent"],
+    scope: device,
+  },
+  {
+    id: "appearance.rowDrag",
+    pane: "appearance.appearance",
+    label: "Dragging rows",
+    labelKey: "settings.appearance.layoutSettings.rowDrag.label",
+    hintKey: "settings.appearance.layoutSettings.rowDrag.hint",
+    keywords: ["layout", "drag", "hold", "reorder", "sidebar"],
+    scope: device,
+  },
+  {
+    id: "appearance.composer",
+    pane: "appearance.appearance",
+    label: "Composer on small screens",
+    labelKey: "settings.appearance.layoutSettings.composer.label",
+    hintKey: "settings.appearance.layoutSettings.composer.hint",
+    keywords: ["layout", "composer", "small screen", "phone", "floating", "docked", "cards"],
+    scope: device,
+  },
+  {
+    id: "appearance.accountsShownBy",
+    pane: "appearance.appearance",
+    label: "Usage tile letters",
+    labelKey: "settings.appearance.layout.accountsShownBy",
+    hintKey: "settings.appearance.layout.accountsShownByHint",
+    keywords: [
+      "accounts shown by",
+      "provider",
+      "lab",
+      "company",
+      "app",
+      "initial",
+      "letter",
+      "usage",
+      "Anthropic",
+      "OpenAI",
+      "Google",
+    ],
+    scope: device,
+  },
+  {
     id: "appearance.workspaceStatusLine",
     pane: "appearance.appearance",
     label: "Workspace status line",
@@ -1043,17 +1284,12 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   },
 
   // Workspaces & projects
-  {
-    id: "workspaces.newWorkspace.environment",
-    pane: "workspaces.newWorkspace",
-    label: "Default environment",
-    keywords: ["new workspace", "host", "where new chats run"],
-    scope: installation,
-  },
+  // No "Default environment": sessions always live on Home (stored value stays untouched
+  // on disk for rollback).
   // No "Default account": a workspace default account is no longer offered.
   {
     id: "workspaces.newWorkspace.newThreadProvider",
-    pane: "workspaces.newWorkspace",
+    pane: "accounts.newThread",
     label: "New threads open on",
     keywords: ["new chat", "last used", "subscription", "gateway", "account"],
     scope: device,
@@ -1157,6 +1393,14 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
 
   // Plugins & integrations
   {
+    id: "plugins.plugins.open",
+    pane: "plugins.plugins",
+    label: "Plugins",
+    hint: "Enable plugins, install extensions & open plugin screens",
+    keywords: ["plugins", "extensions", "library", "plugin screens"],
+    scope: installation,
+  },
+  {
     id: "plugins.enable",
     pane: "plugins.plugins",
     label: "Enable plugins",
@@ -1193,7 +1437,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   {
     id: "system.overview.resumeOnStartup",
     pane: "system.overview",
-    label: "Resume agents after restart",
+    label: "Resume threads after restart",
     labelKey: "settings.host.agents.resumeOnStartup.title",
     hint: "Continue interrupted work automatically.",
     keywords: ["restart", "crash", "resume prompt", "interrupted"],
@@ -1231,6 +1475,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     pane: "maintenance.installation",
     label: "Installation owner",
     keywords: ["owner password", "unlock", "lock controls"],
+    requiresInstallation: true,
     scope: installation,
   },
   {
@@ -1238,6 +1483,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     pane: "maintenance.installation",
     label: "Owner password",
     keywords: ["unlock", "owner access", "lock controls"],
+    requiresInstallation: true,
     scope: installation,
   },
   {
@@ -1245,6 +1491,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     pane: "maintenance.installation",
     label: "Host and container",
     keywords: ["restart approvals", "approve restart", "restart history", "daemon"],
+    requiresInstallation: true,
     scope: installation,
   },
   {
@@ -1252,12 +1499,14 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     pane: "maintenance.installation",
     label: "Automatic updates and restarts",
     keywords: ["auto update", "idle restart"],
+    requiresInstallation: true,
     scope: installation,
   },
   {
     id: "maintenance.installation.authorization",
     pane: "maintenance.installation",
     label: "Automatic maintenance authorization",
+    requiresInstallation: true,
     scope: installation,
   },
   {
@@ -1265,6 +1514,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     pane: "maintenance.installation",
     label: "Agent instruction changes",
     keywords: ["system prompt", "instruction request", "approve instructions"],
+    requiresInstallation: true,
     scope: installation,
   },
   {
@@ -1272,6 +1522,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     pane: "system.overview",
     label: "Live development",
     keywords: ["live dev", "delivery mode", "fast refresh", "hot reload", "lab", "live checkout"],
+    requiresInstallation: true,
     scope: installation,
   },
   {
@@ -1279,6 +1530,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     pane: "maintenance.installation",
     label: "Session host",
     keywords: ["durable sessions", "session host install"],
+    requiresInstallation: true,
     scope: installation,
   },
   {
@@ -1286,6 +1538,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     pane: "system.overview",
     label: "Installation status",
     keywords: ["install progress", "installation steps"],
+    requiresInstallation: true,
     scope: installation,
   },
   {
@@ -1293,6 +1546,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     pane: "system.overview",
     label: "Interface version",
     keywords: ["Vorteo updates", "check for updates", "new commits", "host update task"],
+    requiresInstallation: true,
     scope: installation,
   },
   {
@@ -1301,6 +1555,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     label: "Paseo upstream updates",
     labelKey: "settings.about.upstreamUpdates.title",
     keywords: ["upstream merge", "host merge task", "copy host prompt"],
+    requiresInstallation: true,
     scope: installation,
   },
 ];
@@ -1321,12 +1576,16 @@ export function isSettingsSectionId(value: string): value is SettingsSectionId {
  * them, so bookmarks and agent-provided links keep working.
  */
 export function resolveSettingsTarget(slug: string): SettingsTarget {
+  // The old About address opens the pane, which now has a section of its own.
+  if (slug === "about") return { section: "about", pane: "general.about" };
   if (isSettingsSectionId(slug)) return { section: slug, pane: null };
+  if (slug === "host-updates") return { section: "system", pane: null };
+  if (slug === "general") return { section: "profiles", pane: null };
   const pane = SETTINGS_PANES.find(
     (candidate) => candidate.id === slug || candidate.legacySlugs?.includes(slug),
   );
   if (pane) return { section: pane.section, pane: pane.id };
-  return { section: "general", pane: null };
+  return { section: "profiles", pane: null };
 }
 
 export interface SettingsAvailabilityContext {

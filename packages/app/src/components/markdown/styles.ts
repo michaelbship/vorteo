@@ -1,7 +1,6 @@
 import type { MarkdownStyle } from "react-native-enriched-markdown";
 import type { Theme } from "@/styles/theme";
 import { isWeb } from "@/constants/platform";
-import { opaqueHexColor } from "@/utils/color";
 
 // iOS Safari needs the prefix to override the gesture host's selection suppression.
 const WEB_CONTAINER = { userSelect: "text", WebkitUserSelect: "text" } as const;
@@ -51,8 +50,8 @@ export function createMarkdownStyles(
       },
       blockquote: {
         ...paragraph,
-        // 80% foreground; a plugin foreground may be a 3- or 8-digit hex.
-        color: `${opaqueHexColor(theme.colors.foreground)}cc`,
+        // 80% foreground, derived from the final palette in `finishTheme`.
+        color: theme.colors.markdownQuote,
         backgroundColor: theme.colors.surface1,
         borderColor: theme.colors.surface2,
         borderWidth: 3,

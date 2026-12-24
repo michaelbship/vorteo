@@ -1,4 +1,5 @@
 import { isPrivateAcceptanceNativeSession } from "../../private-acceptance-workspace.js";
+import { ImportHoldError } from "../../import-hold.js";
 import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -505,21 +506,53 @@ describe("convertClaudeHistoryEntry", () => {
 describe("ClaudeAgentClient.fetchCatalog", () => {
   const logger = createTestLogger();
 
-  test("returns hardcoded claude models", async () => {
+  test("returns live-discovered claude models with default and compatibility aliases", async () => {
     const emptyConfigDir = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-models-empty-"));
     try {
       const client = new ClaudeAgentClient({
         logger,
         discoverModels: async () => [
           {
+            value: "default",
+            resolvedModel: "claude-opus-5-6",
+            displayName: "Default (recommended)",
+            description: "Opus 5.6",
+            supportsEffort: true,
+            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+            supportsFastMode: true,
+            supportsThinkingOff: false,
+          },
+          {
+            value: "opus",
+            resolvedModel: "claude-opus-5-6",
+            displayName: "Opus 5.6",
+            description: "Most capable",
+            supportsEffort: true,
+            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+            supportsFastMode: true,
+            supportsThinkingOff: false,
+          },
+          {
             value: "mythos",
             resolvedModel: "claude-mythos-5-1",
-            displayName: "Mythos",
+            displayName: "Mythos 5.1",
             description: "",
+            supportsEffort: true,
+            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+            supportsThinkingOff: false,
+          },
+          {
+            value: "claude-fable-5",
+            resolvedModel: "claude-fable-5",
+            displayName: "Fable 5",
+            description: "Previous release",
+            supportsEffort: true,
+            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+            supportsThinkingOff: false,
           },
         ],
         resolveBinary: async () => "/test/claude/bin",
-        resolveVersion: async () => "2.1.219",
+        resolveVersion: async () => "2.1.356",
         runtimeSettings: { env: { CLAUDE_CONFIG_DIR: emptyConfigDir } },
       });
       const { models } = await client.fetchCatalog({
@@ -529,22 +562,10 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
       });
 
       expect(models.map((m) => m.id)).toEqual([
-        "claude-opus-5",
+        "claude-opus-5-6",
         "claude-mythos-5-1",
-        "claude-fable-5-1",
         "claude-fable-5",
         "claude-fable-5[1m]",
-        "claude-opus-4-8[1m]",
-        "claude-opus-4-8",
-        "claude-sonnet-5",
-        "claude-sonnet-5[1m]",
-        "claude-opus-4-7[1m]",
-        "claude-opus-4-7",
-        "claude-opus-4-6[1m]",
-        "claude-opus-4-6",
-        "claude-sonnet-4-6[1m]",
-        "claude-sonnet-4-6",
-        "claude-haiku-4-5",
       ]);
       expect(models.find((model) => model.id === "claude-fable-5[1m]")?.isSelectable).toBe(false);
 
@@ -554,7 +575,7 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
       }
 
       const defaultModel = models.find((m) => m.isDefault);
-      expect(defaultModel?.id).toBe("claude-opus-5");
+      expect(defaultModel?.id).toBe("claude-opus-5-6");
     } finally {
       await fs.rm(emptyConfigDir, { recursive: true, force: true });
     }
@@ -567,10 +588,22 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         logger,
         discoverModels: async () => [
           {
-            value: "mythos",
-            resolvedModel: "claude-mythos-5-1",
-            displayName: "Mythos",
-            description: "",
+            value: "default",
+            resolvedModel: "claude-opus-5-5",
+            displayName: "Default",
+            description: "Opus 5.5",
+          },
+          {
+            value: "opus",
+            resolvedModel: "claude-opus-5-5",
+            displayName: "Opus 5.5",
+            description: "Latest release",
+          },
+          {
+            value: "claude-fable-5",
+            resolvedModel: "claude-fable-5",
+            displayName: "Fable 5",
+            description: "Previous release",
           },
         ],
         resolveVersion: async () => {
@@ -598,14 +631,32 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         logger,
         discoverModels: async () => [
           {
+            value: "claude-opus-5",
+            resolvedModel: "claude-opus-5",
+            displayName: "Opus 5",
+            description: "",
+            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+            supportsThinkingOff: true,
+          },
+          {
             value: "mythos",
             resolvedModel: "claude-mythos-5-1",
-            displayName: "Mythos",
+            displayName: "Mythos 5.1",
             description: "",
+            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+            supportsThinkingOff: false,
+          },
+          {
+            value: "claude-sonnet-4-6",
+            resolvedModel: "claude-sonnet-4-6",
+            displayName: "Sonnet 4.6",
+            description: "",
+            supportedEffortLevels: ["low", "medium", "high", "max"],
+            supportsThinkingOff: true,
           },
         ],
         resolveBinary: async () => "/test/claude/bin",
-        resolveVersion: async () => "2.1.293",
+        resolveVersion: async () => "2.1.356",
         runtimeSettings: { env: { CLAUDE_CONFIG_DIR: emptyConfigDir } },
       });
       const { models } = await client.fetchCatalog({
@@ -617,22 +668,7 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         return models.find((model) => model.id === modelId)?.thinkingOptions?.map(({ id }) => id);
       };
 
-      expect(getThinkingIds("claude-opus-5")).toContain("ultracode");
-      expect(getThinkingIds("claude-mythos-5-1")).toEqual([
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max",
-        "ultracode",
-      ]);
-      expect(getThinkingIds("claude-fable-5-1")).toContain("ultracode");
-      expect(getThinkingIds("claude-fable-5")).toContain("ultracode");
-      expect(getThinkingIds("claude-opus-4-8[1m]")).toContain("ultracode");
-      expect(getThinkingIds("claude-opus-4-8")).toContain("ultracode");
-      expect(getThinkingIds("claude-sonnet-5")).toContain("xhigh");
-      expect(getThinkingIds("claude-sonnet-5")).toContain("ultracode");
-      expect(getThinkingIds("claude-haiku-5-5")).toEqual([
+      expect(getThinkingIds("claude-opus-5")).toEqual([
         "off",
         "low",
         "medium",
@@ -641,10 +677,14 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         "max",
         "ultracode",
       ]);
-      expect(getThinkingIds("claude-sonnet-5-5")).toContain("xhigh");
-      expect(getThinkingIds("claude-sonnet-5-5")).not.toContain("off");
-      expect(getThinkingIds("claude-opus-4-7[1m]")).toContain("ultracode");
-      expect(getThinkingIds("claude-opus-4-7")).toContain("ultracode");
+      expect(getThinkingIds("claude-mythos-5-1")).toEqual([
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultracode",
+      ]);
       expect(getThinkingIds("claude-sonnet-4-6")).not.toContain("ultracode");
     } finally {
       await fs.rm(emptyConfigDir, { recursive: true, force: true });
@@ -1073,6 +1113,67 @@ describe("ClaudeAgentSession features", () => {
     await session.close();
   });
 
+  test("a profile with delegation off also switches Claude's own helper agents off", async () => {
+    const launchOptions = async (workers: [] | undefined) => {
+      const { queryFactory } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+      });
+      const session = await client.createSession({
+        provider: "claude",
+        cwd: process.cwd(),
+        providerOptions: { disallowedTools: ["Bash"] },
+        profileLaunch: { profile: { id: "solo", name: "Solo", provider: "claude" }, workers },
+      });
+      await (session as unknown as { ensureQuery(): Promise<unknown> }).ensureQuery();
+      await session.close();
+      return queryFactory.mock.calls[0]?.[0].options.disallowedTools;
+    };
+
+    expect(await launchOptions([])).toEqual(["Bash", "Agent", "Task", "Workflow"]);
+    expect(await launchOptions(undefined)).toEqual(["Bash"]);
+  });
+
+  test("hides and redirects AskUserQuestion when the internal Paseo MCP server is attached", async () => {
+    const { queryFactory } = createQueryMock();
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      mcpServers: {
+        paseo: {
+          type: "http",
+          url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+        },
+      },
+    });
+
+    await (
+      session as unknown as {
+        ensureQuery(): Promise<unknown>;
+      }
+    ).ensureQuery();
+
+    const options = queryFactory.mock.calls[0]?.[0].options;
+    expect(options?.disallowedTools).toContain("AskUserQuestion");
+    const permissionResult = await options?.canUseTool?.(
+      "AskUserQuestion",
+      { questions: [{ question: "Proceed?" }] },
+      { signal: new AbortController().signal, toolUseID: "tu-ask" },
+    );
+    expect(permissionResult).toEqual({
+      behavior: "deny",
+      message: expect.stringContaining("update_questions"),
+    });
+    await session.close();
+  });
+
   test("passes extra Claude Code CLI arguments to the SDK", async () => {
     const { queryFactory, launches } = createQueryMock();
     const client = new ClaudeAgentClient({
@@ -1131,6 +1232,41 @@ describe("ClaudeAgentSession features", () => {
     await fs.rm(settingsDir, { recursive: true, force: true });
   });
 
+  test("keeps a thread brought in from a folder asking before it acts, with no file rewind", async () => {
+    const { queryFactory, queryMock } = createQueryMock();
+    const setPermissionMode = vi.fn(async () => undefined);
+    Object.assign(queryMock, { setPermissionMode });
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      modeId: "bypassPermissions",
+      importHold: { since: "2026-12-08T00:00:00.000Z", modeId: "default" },
+    });
+
+    await session.startTurn("hello");
+
+    // It launches in Always Ask whatever mode is stored, and refuses any other, including the
+    // switch the provider makes itself when a plan is approved.
+    expect(queryFactory.mock.calls[0]?.[0].options).toMatchObject({ permissionMode: "default" });
+    await expect(session.setMode("acceptEdits")).rejects.toThrow(ImportHoldError);
+    await expect(session.revertFiles?.({ messageId: "message-1" })).rejects.toThrow(
+      ImportHoldError,
+    );
+    // Lifting the hold reaches the live session without a reload; files stay unrewindable.
+    session.liftImportHold?.({ since: "2026-12-08T00:00:00.000Z", at: "2026-12-09T00:00:00.000Z" });
+    await session.setMode("acceptEdits");
+    expect(setPermissionMode).toHaveBeenCalledWith("acceptEdits");
+    await expect(session.revertFiles?.({ messageId: "message-1" })).rejects.toThrow(
+      ImportHoldError,
+    );
+    await session.close();
+  });
+
   test("launches a tool-less thread with no route to any tool", async () => {
     const { queryFactory } = createQueryMock();
     const client = new ClaudeAgentClient({
@@ -1166,6 +1302,8 @@ describe("ClaudeAgentSession features", () => {
     expect(options?.allowedTools).toBeUndefined();
     expect(options?.extraArgs).toBeUndefined();
     expect(options?.agents).toBeUndefined();
+    // claude.ai account connectors are MCP servers that mcpServers does not list.
+    expect(options?.env?.ENABLE_CLAUDEAI_MCP_SERVERS).toBe("false");
     await expect(
       options?.canUseTool?.("Bash", { command: "ls" }, {
         signal: new AbortController().signal,
@@ -1174,6 +1312,47 @@ describe("ClaudeAgentSession features", () => {
     ).resolves.toMatchObject({ behavior: "deny" });
     await expect(session.setMode("bypassPermissions")).rejects.toThrow("without tools");
     await session.close();
+  });
+
+  test("a lean internal call sends only its own system prompt, unless the command adds arguments", async () => {
+    const launch = async (
+      runtimeSettings?: ConstructorParameters<typeof ClaudeAgentClient>[0]["runtimeSettings"],
+      requireNoTools = false,
+    ) => {
+      const { queryFactory } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+        runtimeSettings,
+      });
+      const session = await client.createSession({
+        provider: "claude",
+        cwd: process.cwd(),
+        internal: true,
+        ...(requireNoTools ? { toolAccess: "none" as const } : { leanMetadata: true }),
+        systemPrompt: requireNoTools ? "Read only." : "Write titles.",
+      });
+      try {
+        await session.startTurn("hello");
+        return queryFactory.mock.calls[0]?.[0].options;
+      } finally {
+        await session.close();
+      }
+    };
+
+    // An explicit restriction must stop the query even for an internal session.
+    await expect(
+      launch({ command: { mode: "append", args: ["--profile", "work"] } }, true),
+    ).resolves.toBeUndefined();
+    expect(await launch()).toMatchObject({
+      systemPrompt: "Write titles.",
+      tools: [],
+      settingSources: [],
+    });
+    const fallback = await launch({ command: { mode: "append", args: ["--profile", "work"] } });
+    expect(fallback?.systemPrompt).toMatchObject({ type: "preset", preset: "claude_code" });
+    expect(fallback?.tools).toBeUndefined();
   });
 
   test("keeps inline extraArgs settings JSON for internal agents", async () => {
@@ -1664,6 +1843,83 @@ describe("ClaudeAgentSession features", () => {
     }
   });
 
+  test("starts a new CLI with changed skills only once that stops no background work", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "claude-skill-refresh-"));
+    try {
+      const userHome = path.join(root, "home");
+      const cwd = path.join(root, "project");
+      await fs.mkdir(userHome, { recursive: true });
+      await fs.mkdir(path.join(cwd, ".git"), { recursive: true });
+      vi.spyOn(nodeOs, "homedir").mockReturnValue(userHome);
+      const { queryFactory } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+      });
+      const session = await client.createSession(
+        {
+          provider: "claude",
+          cwd,
+          skillSnapshot: { capturedAt: "launch", provider: "claude", skills: [] },
+        },
+        {
+          env: {
+            CLAUDE_CONFIG_DIR: path.join(root, "account"),
+            VORTEO_CLAUDE_SIGN_IN: "full",
+          },
+        },
+      );
+      const internals = session as unknown as {
+        ensureQuery(): Promise<unknown>;
+        restartForChangedSkills(): Promise<void>;
+        runtimeSafety: { observe(message: unknown): void };
+      };
+      await internals.ensureQuery();
+      internals.runtimeSafety.observe({
+        type: "system",
+        subtype: "init",
+        claude_code_version: "2.1.330",
+      });
+      internals.runtimeSafety.observe({
+        type: "system",
+        subtype: "background_tasks_changed",
+        tasks: [{ task_id: "monitor" }],
+      });
+
+      await session.refreshSkills?.({
+        capturedAt: "later",
+        provider: "claude",
+        skills: [],
+        builtins: ["dataviz"],
+      });
+      await internals.restartForChangedSkills();
+      await internals.ensureQuery();
+      expect(queryFactory).toHaveBeenCalledTimes(1);
+
+      internals.runtimeSafety.observe({
+        type: "system",
+        subtype: "background_tasks_changed",
+        tasks: [],
+      });
+      internals.runtimeSafety.observe({
+        type: "system",
+        subtype: "task_notification",
+        task_id: "monitor",
+      });
+      await internals.restartForChangedSkills();
+      await internals.ensureQuery();
+      expect(queryFactory.mock.calls.map((call) => call[0].options.skills)).toEqual([
+        [],
+        ["dataviz"],
+      ]);
+      await session.close();
+    } finally {
+      vi.restoreAllMocks();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   test.each(["account copy", "conflicting account selector"])(
     "checks moved thread skills against the Claude SDK account: %s",
     async (scenario) => {
@@ -1926,7 +2182,7 @@ describe("ClaudeAgentSession features", () => {
   test.each([
     ["supported model", "claude-opus-4-8", { type: "disabled" }, undefined],
     ["Mythos 5.1", "claude-mythos-5-1", { type: "adaptive", display: "summarized" }, "high"],
-    ["Haiku 5.5", "claude-haiku-5-5", { type: "disabled" }, undefined],
+    ["Opus 5", "claude-opus-5", { type: "disabled" }, undefined],
     ["unsupported model", "claude-fable-5", { type: "adaptive", display: "summarized" }, "high"],
     ["custom model", "openrouter/anthropic/claude-opus-4-8", undefined, undefined],
     ["provider default", null, undefined, undefined],

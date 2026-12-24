@@ -347,7 +347,17 @@ test("offers a saved model change on a thread that already uses the same profile
   ).toBe(true);
 });
 
-import { isSuccessor, newModelIds, recommendedReasoning, upgradeGroup } from "./model-upgrades";
+import {
+  acknowledgedReleaseModelIds,
+  defaultSelectedProfileIds,
+  formatReleaseNoticeTitle,
+  isSuccessor,
+  modelReleaseNotesUrl,
+  newModelIds,
+  recommendedReasoning,
+  shouldSurfaceHarnessNotice,
+  upgradeGroup,
+} from "./model-upgrades";
 
 test("detects releases without crossing model families or announcing old models again", () => {
   const old = "gpt-6.2-astra";
@@ -357,6 +367,117 @@ test("detects releases without crossing model families or announcing old models 
   expect(isSuccessor(next, old)).toBe(false);
   expect(newModelIds(undefined, [old, next, "other"], [old])).toEqual([next]);
   expect(newModelIds([old, next], [next, old, "other"], [old])).toEqual(["other"]);
+
+  // Hyphenated Claude versions and 1M variants match within their family only.
+  expect(isSuccessor("claude-opus-5-5", "claude-opus-5-6")).toBe(true);
+  expect(isSuccessor("claude-opus-5", "claude-opus-5-5")).toBe(true);
+  expect(isSuccessor("claude-opus-5-6", "claude-opus-5-5")).toBe(false);
+  expect(isSuccessor("claude-fable-5-1", "claude-fable-5-2")).toBe(true);
+  expect(isSuccessor("claude-opus-5-5", "claude-sonnet-5-6")).toBe(false);
+  expect(isSuccessor("claude-opus-4-7[1m]", "claude-opus-4-8[1m]")).toBe(true);
+  expect(isSuccessor("claude-opus-4-7[1m]", "claude-opus-4-8")).toBe(false);
+  expect(isSuccessor("claude-opus-5-5", "claude-opus-5-5-20261221")).toBe(false);
+  expect(
+    newModelIds(undefined, ["claude-opus-5-5", "claude-opus-5-6"], ["claude-opus-5-5"]),
+  ).toEqual(["claude-opus-5-6"]);
+
+  // Sidebar release banner names up to 2 models explicitly before collapsing with +N.
+  expect(formatReleaseNoticeTitle([])).toBe("");
+  expect(formatReleaseNoticeTitle([{ label: "Opus 5.6" }])).toBe("Opus 5.6");
+  expect(formatReleaseNoticeTitle([{ label: "Opus 5.6" }, { label: "Sonnet 5.6" }])).toBe(
+    "Opus 5.6 & Sonnet 5.6",
+  );
+  expect(
+    formatReleaseNoticeTitle([
+      { label: "Opus 5.6" },
+      { label: "Sonnet 5.6" },
+      { label: "Haiku 5.6" },
+    ]),
+  ).toBe("Opus 5.6, Sonnet 5.6 +1");
+
+  // Applying a release acknowledges its context-window siblings while keeping unrelated new models.
+  expect(
+    acknowledgedReleaseModelIds("claude-opus-5-6", [
+      { id: "claude-opus-5-6" },
+      { id: "claude-opus-5-6[1m]" },
+      { id: "claude-sonnet-5-7" },
+    ]),
+  ).toEqual(["claude-opus-5-6", "claude-opus-5-6[1m]"]);
+
+  // Pre-selection targets only older same-family profiles, never already-updated or other families.
+  expect([
+    ...defaultSelectedProfileIds(
+      {
+        defaults: {},
+        preferredModels: [],
+        preferredThinkingOptions: [],
+        defaultWorkflowId: null,
+        workflows: [
+          { id: "old-opus", name: "Opus 5.5", provider: "claude", model: "claude-opus-5-5" },
+          { id: "current-opus", name: "Opus 5.6", provider: "claude", model: "claude-opus-5-6" },
+          { id: "fable", name: "Fable 5.2", provider: "claude", model: "claude-fable-5-2" },
+        ],
+      },
+      "claude-opus-5-6",
+    ),
+  ]).toEqual(["old-opus"]);
+
+  // Provider release notes links resolve metadata overrides first, then official provider pages.
+  expect(modelReleaseNotesUrl("claude")).toEqual({
+    label: "Claude release notes",
+    url: "https://platform.claude.com/docs/en/release-notes/overview",
+  });
+  expect(
+    modelReleaseNotesUrl("claude", {
+      provider: "claude",
+      id: "claude-opus-5-6",
+      label: "Opus 5.6",
+      metadata: { releaseNotesUrl: "https://anthropic.com/news/opus-5-6" },
+    }),
+  ).toEqual({
+    label: "Release notes",
+    url: "https://anthropic.com/news/opus-5-6",
+  });
+  expect(modelReleaseNotesUrl("custom-local")).toBeNull();
+});
+
+test("escalates sidebar harness notices only for meaningful updates or explicit model requirements", () => {
+  expect(shouldSurfaceHarnessNotice(undefined)).toBe(false);
+  expect(
+    shouldSurfaceHarnessNotice({
+      cli: "Claude Code",
+      installedVersion: "2.1.355",
+      latestVersion: "2.1.356",
+      affectedModels: [],
+      instructions: "Run claude update.",
+    }),
+  ).toBe(false);
+  expect(
+    shouldSurfaceHarnessNotice({
+      cli: "Claude Code",
+      installedVersion: "2.1.316",
+      latestVersion: "2.1.356",
+      affectedModels: [],
+      instructions: "Run claude update.",
+    }),
+  ).toBe(true);
+  expect(
+    shouldSurfaceHarnessNotice({
+      cli: "Pi",
+      installedVersion: "0.84.4",
+      latestVersion: "1.11.0",
+      affectedModels: [],
+      instructions: "Run npm install -g @earendil-works/pi-coding-agent@latest.",
+    }),
+  ).toBe(true);
+  expect(
+    shouldSurfaceHarnessNotice({
+      cli: "Claude Code",
+      installedVersion: "2.1.279",
+      affectedModels: [{ id: "claude-opus-5-5", label: "Opus 5.5", minimumVersion: "2.1.280" }],
+      instructions: "Run claude update.",
+    }),
+  ).toBe(true);
 });
 
 test("limits upgrades to reviewed profiles and supported reasoning while retaining grants", () => {

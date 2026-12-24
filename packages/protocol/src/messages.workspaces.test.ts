@@ -1290,6 +1290,15 @@ describe("workspace message schemas", () => {
     expect(
       WorkspaceDescriptorPayloadSchema.parse({ ...baseWorkspace, forge: "gitlab" }).forge,
     ).toBe("gitlab");
+
+    // Optional quotaHold is omitted by old daemons and round-trips when present.
+    expect(WorkspaceDescriptorPayloadSchema.parse(baseWorkspace).quotaHold).toBeUndefined();
+    expect(
+      WorkspaceDescriptorPayloadSchema.parse({
+        ...baseWorkspace,
+        quotaHold: { resetsAt: "2026-12-15T23:00:00.000Z", provider: "claude" },
+      }).quotaHold,
+    ).toEqual({ resetsAt: "2026-12-15T23:00:00.000Z", provider: "claude" });
   });
 
   test("workspace.create.request rejects old flat backing shape and accepts new source envelope", () => {

@@ -32,7 +32,6 @@ import type { Theme } from "@/styles/theme";
 import { groupHoverStyle, hoverGroup, hoverStyle } from "@/styles/hover";
 import { isWeb } from "@/constants/platform";
 
-import { extraMutedIconColorMapping } from "@/components/ui/icon-color";
 import { ExitCodeBadge, routeLabelKey, ScriptIcon } from "./script-marks";
 import { scriptToneColorMapping } from "./script-status";
 import {
@@ -599,6 +598,8 @@ export function WorkspaceScriptsButton({
       />
     );
 
+  // One honest trigger: pressing it only opens the Scripts menu, so it carries no split-button
+  // chevron that would suggest a second, different action.
   return (
     <View style={styles.row}>
       <View style={styles.splitButton}>
@@ -614,9 +615,6 @@ export function WorkspaceScriptsButton({
               {!hideLabels && presentation !== "ghost" && (
                 <Text style={styles.splitButtonText}>{t("workspace.scripts.title")}</Text>
               )}
-              {presentation !== "ghost" ? (
-                <ThemedChevronDown size={16} uniProps={extraMutedIconColorMapping} />
-              ) : null}
             </View>
           </DropdownMenuTrigger>
           {/* Scrolls within the window: a long list of scripts, or previews with a status line
@@ -663,7 +661,7 @@ const styles = StyleSheet.create((theme) => ({
       md: theme.spacing[2],
     },
     justifyContent: "center",
-    ...hoverStyle({ backgroundColor: theme.colors.surface2 }),
+    ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   },
   splitButtonPrimaryHovered: {
     backgroundColor: theme.colors.surface2,

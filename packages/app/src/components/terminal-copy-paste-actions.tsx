@@ -118,7 +118,7 @@ const styles = StyleSheet.create((theme) => ({
   keyButtonHovered: {
     backgroundColor: theme.colors.surface2,
   },
-  keyButtonHover: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  keyButtonHover: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   keyButtonDisabled: {
     opacity: 0.45,
   },

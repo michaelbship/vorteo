@@ -61,6 +61,11 @@ export const CLIENT_CAPS = {
   // batch import works or waits, the daemon sends updates without an item as keep-alives, only to
   // clients that skip them.
   conversationImportKeepAlive: "conversation_import_keep_alive",
+  // COMPAT(profileSwitchStopTurn): added 2026-12-18; retain through 2027-06-18. A client that
+  // declares this switches a busy thread with `stopTurn` or `afterTurnId`. One that does not still
+  // cancels and then sends a plain switch, so the daemon answers its busy refusal with a prompt to
+  // reload instead of a wait that never ends.
+  profileSwitchStopTurn: "profile_switch_stop_turn",
 } as const;
 
 export type ClientCapability = (typeof CLIENT_CAPS)[keyof typeof CLIENT_CAPS];

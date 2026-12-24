@@ -65,6 +65,8 @@ import { ProviderUsageService } from "../../../services/quota-fetcher/service.js
 
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 
+import { SignedOutAccounts } from "../sign-in/signed-out-accounts.js";
+
 const logger = createTestLogger();
 
 function createRealAgentManager(storage: AgentStorage): AgentManager {
@@ -224,6 +226,7 @@ test("MCP quota admission preserves log and throw failure modes", async () => {
           createAgent: vi.fn(async () => snapshot),
           getAgent: vi.fn(() => snapshot),
           checkQuotaReserveLaunch: vi.fn(async () => {}),
+          isAccountSignedOut: vi.fn(() => false),
           prepareQuotaReserveAdmission,
           streamAgent,
         } as unknown as Parameters<typeof createAgentCommand>[0]["agentManager"],
@@ -363,6 +366,7 @@ test("mcp create accepts provider-only internal input and leaves model undefined
     agentManager: {
       createAgent,
       getAgent: vi.fn(() => snapshot),
+      isAccountSignedOut: vi.fn(() => false),
     } as unknown as Parameters<typeof createAgentCommand>[0]["agentManager"],
     agentStorage: {} as Parameters<typeof createAgentCommand>[0]["agentStorage"],
     logger: createTestLogger(),
@@ -764,6 +768,7 @@ test.each([undefined, "agent"] as const)(
         hasInFlightRun: vi.fn(() => false),
         reloadStalePluginSession: vi.fn(async () => {}),
         streamAgent,
+        isAccountSignedOut: vi.fn(() => false),
         waitForAgentRunStart: vi.fn(async () => undefined),
       } as unknown as Parameters<typeof createAgentCommand>[0]["agentManager"],
       agentStorage: {} as Parameters<typeof createAgentCommand>[0]["agentStorage"],
@@ -860,6 +865,57 @@ test("top-level MCP creation records canonical agent origin without inventing a 
     expect(created.snapshot.labels).not.toHaveProperty(PARENT_AGENT_ID_LABEL);
     expect(await new TaskOwnerEvidenceStore(workdir).list(created.snapshot.id)).toEqual([]);
     expect(agentManager.listAgents()).toHaveLength(1);
+  } finally {
+    await removeRealAgentManagerWorkdir({ agentManager, storage, workdir });
+  }
+});
+
+// A worker launched onto a dead sign-in would only fail and burn a turn, so nothing is created.
+test("a worker cannot start on a signed-out account, while the owner still can", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "signed-out-launch-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const agentManager = createRealAgentManager(storage);
+  const signedOut = new SignedOutAccounts({ file: null, logger });
+  signedOut.reportTurnFailure("codex", "earlier-thread", null);
+  agentManager.setSignedOutAccounts(signedOut);
+  const dependencies = {
+    agentManager,
+    agentStorage: storage,
+    logger,
+    providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+  };
+  const session = {
+    kind: "session" as const,
+    config: { provider: "codex", cwd: workdir },
+    workspaceId: "signed-out-workspace",
+    labels: {},
+    provisionalTitle: null,
+    firstAgentContext: { attachments: [] },
+    initialPrompt: "Carry on",
+  };
+  try {
+    await expect(
+      createAgentCommand(dependencies, {
+        kind: "mcp",
+        provider: "codex",
+        title: "Worker on a dead sign-in",
+        cwd: workdir,
+        workspaceId: "signed-out-workspace",
+        initialPrompt: "Do the work",
+        background: false,
+        notifyOnFinish: false,
+      }),
+    ).rejects.toMatchObject({ code: "signed-out" });
+    // A Factory runner launches through the session path and says an agent asked.
+    await expect(
+      createAgentCommand(dependencies, { ...session, origin: "agent" }),
+    ).rejects.toMatchObject({ code: "signed-out" });
+    expect(agentManager.listAgents()).toEqual([]);
+    expect(await storage.list()).toEqual([]);
+
+    // The owner may be starting the very thread they will sign in from.
+    const owned = await createAgentCommand(dependencies, session);
+    expect(owned.initialPromptStarted).toBe(true);
   } finally {
     await removeRealAgentManagerWorkdir({ agentManager, storage, workdir });
   }
@@ -1031,6 +1087,15 @@ test("team dispatch uses the chosen account and preserves the frozen worker sett
     const settings = MutableDaemonConfigSchema.parse({
       mcp: { injectIntoAgents: false },
       providers: { backup: { extends: "codex" } },
+      profileLibrary: {
+        version: 2,
+        profiles: [{ ...worker, model: "edited" }],
+        defaultProfileId: null,
+        aliases: {},
+      },
+    });
+    const readProfileRouteFacts = vi.fn(async () => {
+      throw new Error("A frozen worker should not read account order");
     });
     const dependencies = {
       agentManager,
@@ -1038,6 +1103,7 @@ test("team dispatch uses the chosen account and preserves the frozen worker sett
       logger,
       providerSnapshotManager,
       pickTeamWorkerAccount,
+      readProfileRouteFacts,
       getSharedProviderConfig: () => settings,
       serverId: "host",
     };
@@ -1051,6 +1117,7 @@ test("team dispatch uses the chosen account and preserves the frozen worker sett
     };
     const result = await createAgentCommand(dependencies, launch);
     expect(result.accountChoiceCode).toBe("alternate-usage-unreadable");
+    expect(readProfileRouteFacts).not.toHaveBeenCalled();
     expect(result.snapshot.config).toMatchObject({
       provider: "backup",
       model: "frozen",
@@ -1092,7 +1159,13 @@ test("team dispatch uses the chosen account and preserves the frozen worker sett
       readStorage.mockRestore();
     }
     await expect(
-      createAgentCommand(dependencies, { ...launch, callerAgentId: undefined }),
+      createAgentCommand(
+        {
+          ...dependencies,
+          getSharedProviderConfig: () => ({ ...settings, profileLibrary: undefined }),
+        },
+        { ...launch, callerAgentId: undefined },
+      ),
     ).rejects.toThrow("provider/model is required");
   } finally {
     await removeRealAgentManagerWorkdir({ agentManager, storage, workdir });
@@ -1865,12 +1938,21 @@ test("a lead on another preset starts once, only on the owner's choice, with the
       undefined,
       { workspaceId: "ws-team", owner: { kind: "user" } },
     );
+    const readProfileRouteFacts = vi.fn(async () => {
+      throw new Error("A confirmed lead should not read account order");
+    });
     const dependencies = {
       agentManager,
       agentStorage: storage,
       logger,
       providerSnapshotManager: createProviderSnapshotManagerStub().manager,
       getAgentProfiles: () => profiles,
+      getSharedProviderConfig: () =>
+        MutableDaemonConfigSchema.parse({
+          mcp: { injectIntoAgents: false },
+          profileLibrary: { version: 2, profiles, defaultProfileId: null, aliases: {} },
+        }),
+      readProfileRouteFacts,
     };
     agentManager.setLeadLauncher((confirmed, record) =>
       startConfirmedLeadLaunch(dependencies, confirmed, record),
@@ -1960,6 +2042,7 @@ test("a lead on another preset starts once, only on the owner's choice, with the
     await answer(first.id, ["requested"]);
     expect(leads()).toHaveLength(1);
     const lead = leads()[0]!;
+    expect(readProfileRouteFacts).not.toHaveBeenCalled();
     expect(lead.config).toMatchObject({
       provider: "one",
       model: "gpt-5.4",
@@ -2333,4 +2416,56 @@ test("an unanswered lead launch expires after 24 hours, closes its card and star
   } finally {
     await removeRealAgentManagerWorkdir({ agentManager, storage, workdir });
   }
+});
+
+test("session create applies a profile's Node selection only for the owner's app (N18, N26)", async () => {
+  const snapshot = {
+    id: "agent-profile-nodes",
+    provider: "codex",
+    cwd: "/tmp/paseo-create-test",
+    runtimeInfo: null,
+  } as ManagedAgent;
+  const run = async (nodeLaunch: { explicit: boolean; ownerApp: boolean }) => {
+    const createAgent = vi.fn(async (_config: AgentSessionConfig) => snapshot);
+    const dependencies: Parameters<typeof createAgentCommand>[0] = {
+      agentManager: {
+        createAgent,
+        getAgent: vi.fn(() => snapshot),
+        tryRunOutOfBand: vi.fn(() => false),
+        hasInFlightRun: vi.fn(() => false),
+        reloadStalePluginSession: async () => {},
+        streamAgent: vi.fn(() => (async function* noop() {})()),
+        waitForAgentRunStart: vi.fn(async () => undefined),
+      } as unknown as Parameters<typeof createAgentCommand>[0]["agentManager"],
+      agentStorage: {} as Parameters<typeof createAgentCommand>[0]["agentStorage"],
+      logger: createTestLogger(),
+      providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+      getAgentProfiles: () => [
+        {
+          id: "remote",
+          name: "Remote",
+          provider: "codex",
+          model: "gpt-5.4",
+          nodeAccess: { mode: "selected", nodeIds: ["node_a"] },
+        },
+      ],
+      executionNodes: { listNodes: async () => [{ nodeId: "node_a", fingerprint: "fp_a" }] },
+    };
+    await createAgentCommand(dependencies, {
+      kind: "session",
+      config: { provider: "codex", cwd: "/tmp/paseo-create-test", profileId: "remote" },
+      workspaceId: "ws-create-test",
+      labels: {},
+      provisionalTitle: null,
+      firstAgentContext: { attachments: [] },
+      nodeLaunch,
+    });
+    return createAgent.mock.calls[0]?.[0];
+  };
+
+  expect(await run({ explicit: false, ownerApp: true })).toMatchObject({
+    attachedNodeIds: ["node_a"],
+    attachedNodeFingerprints: { node_a: "fp_a" },
+  });
+  expect((await run({ explicit: false, ownerApp: false }))?.attachedNodeIds).toBeUndefined();
 });

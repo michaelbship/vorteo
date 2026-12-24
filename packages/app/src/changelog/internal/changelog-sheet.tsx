@@ -1,5 +1,3 @@
-import Constants from "expo-constants";
-
 import { memo, useCallback, useMemo } from "react";
 import {
   Pressable,
@@ -26,21 +24,15 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { resolveAppVersion } from "@/utils/app-version";
 import { openExternalUrl } from "@/utils/open-external-url";
+import { useBundledNotes } from "./bundled-notes";
 import { useChangelog, type ChangelogState } from "./changelog-source";
 import { useRevealedReleases } from "./use-revealed-releases";
 import {
-  parseChangelog,
   formatChangelogDate,
   mergeChangelogReleases,
-  assignUnreleasedEntries,
   type ChangelogTimelineRelease,
   type ChangelogSection,
 } from "./parse-changelog";
-
-const customMarkdown: unknown = Constants.expoConfig?.extra?.vorteoChangelog;
-const customReleases = assignUnreleasedEntries(
-  parseChangelog(typeof customMarkdown === "string" ? customMarkdown : ""),
-);
 
 const WEBSITE_CHANGELOG_URL = "https://github.com/terran-labs/vorteo/blob/main/VORTEO_CHANGELOG.md";
 
@@ -61,11 +53,21 @@ interface ChangelogSheetProps {
 export function ChangelogSheet({ visible, onClose }: ChangelogSheetProps) {
   const { t } = useTranslation();
 
+  const bundled = useBundledNotes({ enabled: visible });
   const { state, reload } = useChangelog(visible);
-  const releases = useMemo(
-    () => mergeChangelogReleases(customReleases, state.status === "ready" ? state.releases : []),
-    [state],
-  );
+  const releases = useMemo(() => {
+    // Nothing shows until the bundled notes settle, so they never reorder the list under the reader.
+    if (bundled.state.status === "loading") return [];
+    const custom = bundled.state.status === "ready" ? bundled.state.releases : [];
+    const upstream = state.status === "ready" ? state.releases : [];
+    return mergeChangelogReleases(custom, upstream);
+  }, [bundled.state, state]);
+  const status = bundled.state.status === "ready" ? state : bundled.state;
+  const reloadBundled = bundled.reload;
+  const retry = useCallback(() => {
+    reloadBundled();
+    reload();
+  }, [reloadBundled, reload]);
   const hasReleases = visible && releases.length > 0;
   const { count, showMore } = useRevealedReleases(hasReleases);
 
@@ -121,7 +123,7 @@ export function ChangelogSheet({ visible, onClose }: ChangelogSheetProps) {
     >
       <View style={styles.releaseList}>
         <ChangelogBody releases={releases} shownReleases={count} />
-        <ChangelogStatus state={state} onRetry={reload} />
+        <ChangelogStatus state={status} onRetry={retry} />
       </View>
     </AdaptiveModalSheet>
   );

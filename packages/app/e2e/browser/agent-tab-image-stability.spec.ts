@@ -101,6 +101,7 @@ test("opens a timeline image in a zoomable lightbox", async ({
   page,
 }) => {
   test.setTimeout(120_000);
+  await page.addInitScript(() => localStorage.setItem("vorteo-interface-zoom", "110"));
   const image = await createSmallAssistantPng(workspace, {
     alt: "Zoomable timeline image",
     fileName: "zoomable-timeline-image.png",
@@ -108,9 +109,9 @@ test("opens a timeline image in a zoomable lightbox", async ({
   const imageAgent = await createSettledMockAgent(workspace, "Zoomable image timeline");
   await emitSettledAssistantImage(workspace.client, imageAgent, image);
   await openAssistantImageTimeline(page, imageAgent);
-  await expectAssistantImageRendered(page, image);
-
-  await page.getByRole("button", { name: image.alt }).click();
+  await page
+    .getByRole("button", { name: "Expand zoomable-timeline-image.png", exact: true })
+    .click();
   const lightboxImage = page.getByTestId("attachment-lightbox-image");
   const canvas = page.getByTestId("attachment-lightbox-canvas");
   await expect(lightboxImage).toBeVisible();
@@ -139,6 +140,7 @@ test("opens a timeline image in a zoomable lightbox", async ({
   ).toBe(true);
   await expect(zoomIn).toHaveCSS("opacity", "1");
   await zoomIn.click();
+  await expect(page.getByRole("button", { name: "Reset view", exact: true })).toBeEnabled();
   await zoomIn.click();
   await zoomIn.click();
   await zoomIn.click();

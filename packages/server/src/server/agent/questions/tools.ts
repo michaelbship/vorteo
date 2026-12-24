@@ -1,5 +1,8 @@
+import { questionsForAgent } from "./model.js";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { QuestionMutationSchema } from "@getpaseo/protocol/agent-questions";
+import { PublishPreviewSchema } from "@getpaseo/protocol/previews";
 import type { AgentManager } from "../agent-manager.js";
 import {
   PaseoToolInputError,
@@ -7,8 +10,15 @@ import {
   type PaseoToolResult,
 } from "../tools/types.js";
 
-const ReadQuestionsSchema = z.object({}).strict();
+const ReadQuestionsSchema = z
+  .object({
+    scope: z.enum(["thread", "children"]).optional(),
+  })
+  .strict();
 const UpdateQuestionsSchema = z.object({ mutation: QuestionMutationSchema }).strict();
+
+// Advertised loosely to keep the catalog small; the handler validates it as a publish_preview input.
+const EscalateArtifactToolSchema = z.object({}).passthrough();
 
 // Flat MCP input schema without discriminated unions so providers such as Antigravity
 // (Gemini function declarations) register the tool with typed parameters instead of dropping
@@ -71,8 +81,8 @@ const QuestionInputToolSchema = z.preprocess(
 
 const QuestionMutationToolSchema = z
   .object({
-    operation: z.enum(["ask", "update", "withdraw"]),
-    id: z.string().describe("Fresh UUID for ask. Existing UUID otherwise."),
+    operation: z.enum(["ask", "update", "withdraw", "resolve", "escalate"]),
+    id: z.string().optional().describe("Optional fresh UUID on ask; existing ID otherwise."),
     question: z.string().optional().describe("Required for ask. One short line."),
     why: z
       .string()
@@ -90,49 +100,171 @@ const QuestionMutationToolSchema = z
       .array(z.string())
       .optional()
       .describe("Required for confirm, choice and multi."),
+    audience: z.enum(["auto", "owner"]).optional(),
+    agentId: z.string().optional(),
+    answer: z.string().optional(),
+    optionIds: z.array(z.string()).optional(),
+    note: z.string().optional(),
+    artifact: EscalateArtifactToolSchema.optional().describe("publish_preview"),
   })
   .strict();
 
 const UpdateQuestionsToolSchema = z.object({ mutation: QuestionMutationToolSchema }).strict();
 
+const ChildQuestionMutationSchema = z.discriminatedUnion("operation", [
+  z
+    .object({
+      operation: z.literal("resolve"),
+      agentId: z.string().trim().min(1),
+      id: z.string().uuid(),
+      answer: z.string().trim().min(1).max(4000),
+      optionIds: z.array(z.string().min(1)).max(12).optional(),
+      note: z.string().max(2000).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      operation: z.literal("escalate"),
+      agentId: z.string().trim().min(1),
+      id: z.string().uuid(),
+      question: z.string().trim().min(1).max(500).optional(),
+      why: z.string().trim().min(1).max(2000).optional(),
+      recommendedDefault: z.string().trim().min(1).max(2000).optional(),
+      note: z.string().trim().max(500).optional(),
+      artifact: PublishPreviewSchema.optional(),
+    })
+    .strict(),
+]);
+
+type QuestionToolsManager = Pick<AgentManager, "readQuestions" | "mutateQuestions"> &
+  Partial<
+    Pick<
+      AgentManager,
+      | "listChildQuestions"
+      | "resolveChildQuestion"
+      | "escalateChildQuestion"
+      | "resolveQuestionMediaPath"
+    >
+  >;
+
 function result(value: unknown): PaseoToolResult {
   return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
 }
 
+const ChildQuestionOperationProbeSchema = z.object({
+  mutation: z.object({
+    operation: z.enum(["resolve", "escalate"]),
+  }),
+});
+
+function isChildQuestionOperation(input: unknown): boolean {
+  return ChildQuestionOperationProbeSchema.safeParse(input).success;
+}
+
+async function handleChildQuestionMutation(
+  manager: QuestionToolsManager,
+  callerAgentId: string,
+  input: unknown,
+): Promise<PaseoToolResult> {
+  const parsed = z.object({ mutation: ChildQuestionMutationSchema }).strict().safeParse(input);
+  if (!parsed.success) {
+    throw new PaseoToolInputError(parsed.error.message, parsed.error.issues);
+  }
+  const req = parsed.data.mutation;
+  if (req.operation === "resolve") {
+    if (!manager.resolveChildQuestion) {
+      throw new Error("Child question resolution is not available on this daemon");
+    }
+    return result(
+      await manager.resolveChildQuestion(callerAgentId, {
+        agentId: req.agentId,
+        questionId: req.id,
+        answer: req.answer,
+        optionIds: req.optionIds,
+        note: req.note,
+      }),
+    );
+  }
+  if (!manager.escalateChildQuestion) {
+    throw new Error("Child question escalation is not available on this daemon");
+  }
+  return result(
+    await manager.escalateChildQuestion(callerAgentId, {
+      agentId: req.agentId,
+      questionId: req.id,
+      question: req.question,
+      why: req.why,
+      recommendedDefault: req.recommendedDefault,
+      note: req.note,
+      artifact: req.artifact,
+    }),
+  );
+}
+
 export function createQuestionTools(
-  manager: Pick<AgentManager, "readQuestions" | "mutateQuestions">,
+  manager: QuestionToolsManager,
   callerAgentId?: string,
 ): PaseoToolDefinition[] {
   return [
     {
       name: "get_questions",
       title: "Read your thread's open questions",
-      description: "Read this thread's questions, statuses and answers in ask order.",
+      description:
+        "Read this thread's questions, statuses and delivered answers in ask order; children: review.",
       inputSchema: ReadQuestionsSchema,
       handler: async (input) => {
         if (!callerAgentId?.trim()) {
           throw new Error("An agent-scoped caller identity is required");
         }
-        ReadQuestionsSchema.parse(input);
-        return result({ questions: await manager.readQuestions(callerAgentId) });
+        const parsed = ReadQuestionsSchema.parse(input);
+        if (parsed.scope === "children") {
+          if (!manager.listChildQuestions) {
+            throw new Error("Child question review is not available on this daemon");
+          }
+          return result({ questions: await manager.listChildQuestions(callerAgentId) });
+        }
+        const visible = questionsForAgent(await manager.readQuestions(callerAgentId));
+        const resolvePath = manager.resolveQuestionMediaPath?.bind(manager);
+        // Delivered answer photos carry a path on this host so the agent can open them again.
+        const questions = resolvePath
+          ? await Promise.all(
+              visible.map(async (question) => {
+                if (!question.answerMedia?.length) return question;
+                const answerMedia = await Promise.all(
+                  question.answerMedia.map(async (item) => {
+                    const localPath = await resolvePath(item.id);
+                    return localPath ? { ...item, path: localPath } : item;
+                  }),
+                );
+                return { ...question, answerMedia };
+              }),
+            )
+          : visible;
+        return result({ questions });
       },
     },
     {
       name: "update_questions",
       title: "Ask or revise a question for the owner",
-      description:
-        "Use for every question, including non-blocking questions. Ask with fresh UUID, question, Markdown why, and recommendedDefault. Update or withdraw by ID.",
+      description: "Use for every question, including non-blocking questions.",
       inputSchema: UpdateQuestionsToolSchema,
       handler: async (input) => {
         if (!callerAgentId?.trim()) {
           throw new Error("An agent-scoped caller identity is required");
         }
+        if (isChildQuestionOperation(input)) {
+          return handleChildQuestionMutation(manager, callerAgentId, input);
+        }
         const parsed = UpdateQuestionsSchema.safeParse(input);
         if (!parsed.success) {
           throw new PaseoToolInputError(parsed.error.message, parsed.error.issues);
         }
+        const mutation =
+          parsed.data.mutation.operation === "ask" && !parsed.data.mutation.id
+            ? { ...parsed.data.mutation, id: randomUUID() }
+            : parsed.data.mutation;
         return result({
-          questions: await manager.mutateQuestions(callerAgentId, parsed.data.mutation),
+          questions: questionsForAgent(await manager.mutateQuestions(callerAgentId, mutation)),
         });
       },
     },

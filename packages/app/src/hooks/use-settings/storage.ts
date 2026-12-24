@@ -1,4 +1,4 @@
-import { isSyntaxThemeId, type SyntaxThemeId } from "@getpaseo/highlight";
+import { isSyntaxThemeId, type SyntaxThemeId } from "@getpaseo/highlight/colors";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import type { QueryClient } from "@tanstack/react-query";
 import type { DesktopSettings } from "@/desktop/settings/desktop-settings";
@@ -10,6 +10,11 @@ import {
   type UsagePreferences,
 } from "@/usage/preferences";
 import {
+  DEFAULT_PROVIDER_MARK,
+  PROVIDER_MARKS,
+  type ProviderMark,
+} from "@/components/provider-lab";
+import {
   DEFAULT_SIDEBAR_CHECKS_DISPLAY,
   type SidebarChecksDisplay,
 } from "@/components/sidebar/display-preferences/checks-display";
@@ -19,6 +24,13 @@ import {
   type SidebarRowItems,
 } from "@/components/sidebar/display-preferences/row-items";
 import { isNative } from "@/constants/platform";
+import {
+  LAYOUT_SETTINGS,
+  LAYOUT_SETTING_KEYS,
+  UNSET_LAYOUT_SETTINGS,
+  type LayoutSettingKey,
+  type LayoutSettingValues,
+} from "@/layout-settings/registry";
 import {
   DEFAULT_CONTENT_MAX_WIDTH,
   FONT_SIZE,
@@ -50,7 +62,19 @@ export type ChatDisplay = "full" | "collapseToolCalls" | "collapseTurns";
 const ThemePreferenceSchema = z.preprocess(
   (value) => {
     if (value === "light") return "starship-light";
-    if (["dark", "zinc", "midnight", "claude", "ghostty", "pureBlack"].includes(String(value))) {
+    if (
+      [
+        "dark",
+        "zinc",
+        "midnight",
+        "claude",
+        "ghostty",
+        "pureBlack",
+        "scriptorium",
+        "midas",
+        "neon",
+      ].includes(String(value))
+    ) {
       return "starship-dark";
     }
     return value;
@@ -106,7 +130,7 @@ export interface PluginThemeSnapshot {
   daemonVersion?: string | null;
 }
 
-export interface AppSettings {
+export interface AppSettings extends LayoutSettingValues {
   workspaceDefaults: WorkspaceDefaults;
   /**
    * Offer an existing workspace already working on a new chat's subject instead of creating
@@ -136,6 +160,8 @@ export interface AppSettings {
   workspaceTitleSource: WorkspaceTitleSource;
   sidebarWorkspaceTrailing: SidebarWorkspaceTrailing;
   workspaceStatusLine: WorkspaceStatusLineMode;
+  /** Whether accounts and providers are shown by their app or by the lab that makes it. */
+  providerMark: ProviderMark;
   sidebarRowItems: SidebarRowItems;
   sidebarChecksDisplay: SidebarChecksDisplay;
   /** Top-level sidebar rows in display order; empty means the default order, all visible. */
@@ -197,12 +223,14 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   contentFontSize: DEFAULT_CONTENT_FONT_SIZE,
   codeFontSize: DEFAULT_CODE_FONT_SIZE,
   contentMaxWidth: null,
+  ...UNSET_LAYOUT_SETTINGS,
   threadTextWidth: null,
   threadCardsWidth: 440,
   syntaxTheme: "one",
   workspaceTitleSource: "title",
   sidebarWorkspaceTrailing: "timestamp",
   workspaceStatusLine: "off",
+  providerMark: DEFAULT_PROVIDER_MARK,
   sidebarRowItems: DEFAULT_SIDEBAR_ROW_ITEMS,
   sidebarChecksDisplay: DEFAULT_SIDEBAR_CHECKS_DISPLAY,
   sidebarNavItems: [],
@@ -230,6 +258,15 @@ function clampedNumber(min: number, max: number) {
     .transform((value) => parseClampedFontSize(value, { min, max }))
     .pipe(z.number());
 }
+
+/**
+ * The layout settings as stored: each one of its words, or null. Anything else reads as not set.
+ * Built from the registry, so a setting registered there is stored without a line here. The
+ * entries are built in a loop, which loses the per-key types; the cast states them again.
+ */
+const layoutSettingShape = Object.fromEntries(
+  LAYOUT_SETTING_KEYS.map((key) => [key, z.enum(LAYOUT_SETTINGS[key]).nullable().catch(null)]),
+) as unknown as { [K in LayoutSettingKey]: z.ZodType<LayoutSettingValues[K]> };
 
 function sanitizedFontFamily() {
   return z.unknown().transform(sanitizeFontFamily).pipe(z.string());
@@ -314,12 +351,14 @@ const StoredAppSettingsSchema = z
       .null()
       .or(clampedNumber(MIN_CONTENT_MAX_WIDTH, MAX_CONTENT_MAX_WIDTH))
       .catch(null),
+    ...layoutSettingShape,
     threadTextWidth: z.null().or(clampedNumber(320, 1600)).catch(null),
     threadCardsWidth: clampedNumber(220, 760).catch(440),
     syntaxTheme: z.string().refine(isSyntaxThemeId).catch("one"),
     workspaceTitleSource: z.enum(["title", "branch"]).catch("title"),
     sidebarWorkspaceTrailing: z.enum(["diff", "timestamp", "none"]).catch("timestamp"),
     workspaceStatusLine: z.enum(["off", "hover", "always"]).catch("off"),
+    providerMark: z.enum(PROVIDER_MARKS).catch(DEFAULT_PROVIDER_MARK),
     sidebarRowItems: SidebarRowItemsSchema,
     sidebarChecksDisplay: z
       .enum(["iconAndText", "icon", "none"])

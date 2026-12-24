@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -9,8 +9,12 @@ import { createProviderSnapshotManagerStub } from "../../test-utils/session-stub
 import { AgentManager } from "../agent-manager.js";
 import { AgentStorage } from "../agent-storage.js";
 import { createAgentCommand, type CreateAgentCommandDependencies } from "./create.js";
-import { withProfileModels, type ProfileLibrary } from "@getpaseo/protocol/agent-profile";
-import type { AgentSessionConfig } from "../agent-sdk-types.js";
+import {
+  withProfileModels,
+  type AgentProfile,
+  type ProfileLibrary,
+} from "@getpaseo/protocol/agent-profile";
+import type { AgentClient, AgentSession, AgentSessionConfig } from "../agent-sdk-types.js";
 import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
 import { readProfileRouteFacts, type OtherPayerPolicy } from "../account-order/profile-facts.js";
 import type { AccountOrderTurnOptions } from "../account-order/owner-send.js";
@@ -100,15 +104,20 @@ function world(input: {
   /** null: the usage cache is empty, as in the first minute after a restart. */
   readings: unknown[] | null;
   overrides?: Record<string, unknown>;
+  /** Accounts this Host does not have at all. */
+  without?: string[];
 }): AccountOrderTurnOptions {
+  const configured: Record<string, unknown> = {
+    "claude-work": { extends: "claude", label: "Work" },
+    "claude-home": { extends: "claude", label: "Home" },
+    "codex-work": { extends: "codex", label: "Codex" },
+    "gateway-account-studio": { extends: "claude", label: "Studio", gateway: { id: "studio" } },
+    ...input.overrides,
+  };
   const settings = {
-    providers: {
-      "claude-work": { extends: "claude", label: "Work" },
-      "claude-home": { extends: "claude", label: "Home" },
-      "codex-work": { extends: "codex", label: "Codex" },
-      "gateway-account-studio": { extends: "claude", label: "Studio", gateway: { id: "studio" } },
-      ...input.overrides,
-    },
+    providers: Object.fromEntries(
+      Object.entries(configured).filter(([id]) => !input.without?.includes(id)),
+    ),
   };
   return {
     store: {
@@ -411,6 +420,17 @@ async function createThroughCommand(input: {
   workflow: Record<string, unknown>;
   profile: typeof planner;
   browserOff?: boolean;
+  /** The owner's app, as session.ts createNodeLaunch describes it, with these Nodes on the Host. */
+  ownerAppNodes?: string[];
+  /** Who launches, beyond routeProfile (the owner's app). */
+  launcher?: {
+    /** A create_agent_request handled by session.ts (any client, or an agent through it). */
+    sessionRequest?: boolean;
+    accountChosenByOwner?: boolean;
+    expectedQuotaModel?: string;
+    /** Sent through the session by a supervisor whose profile names a worker. */
+    frozenWorkerCaller?: boolean;
+  };
 }) {
   const { options } = input;
   const settings = {
@@ -441,6 +461,14 @@ async function createThroughCommand(input: {
     clients: Object.fromEntries(
       ["claude-work", "claude-home", "codex-work"].map((id) => [id, createTestAgentClient(id)]),
     ),
+    // Each account's provider type, as the daemon derives it from settings.
+    providerDefinitions: {
+      claude: { enabled: true },
+      codex: { enabled: true },
+      "claude-work": { enabled: true, derivedFromProviderId: "claude" },
+      "claude-home": { enabled: true, derivedFromProviderId: "claude" },
+      "codex-work": { enabled: true, derivedFromProviderId: "codex" },
+    },
     registry: agentStorage,
     logger,
   });
@@ -460,17 +488,49 @@ async function createThroughCommand(input: {
     // As bootstrap.ts wires it for every caller of its create path.
     readProfileRouteFacts: async ({ choices, cwd, explicitAccount }) =>
       readProfileRouteFacts({ options, choices, cwd, explicitAccount }),
+    ...(input.ownerAppNodes
+      ? {
+          executionNodes: {
+            listNodes: async () =>
+              input.ownerAppNodes!.map((nodeId) => ({ nodeId, fingerprint: `fp_${nodeId}` })),
+          },
+        }
+      : {}),
   };
   try {
+    const launcher = input.launcher ?? {};
+    const supervisor = launcher.frozenWorkerCaller
+      ? await agentManager.createAgent(
+          {
+            provider: "claude-work",
+            cwd: workdir,
+            profileLaunch: {
+              profile: { id: "lead", name: "Lead", provider: "claude-work" },
+              worker: { ...input.profile, provider: "claude-home" },
+            },
+          },
+          undefined,
+          { workspaceId: undefined },
+        )
+      : null;
     const { snapshot } = await createAgentCommand(dependencies, {
+      ...(input.ownerAppNodes
+        ? { nodeLaunch: { explicit: false, ownerApp: true, ownerPrincipal: true } }
+        : {}),
+      ...(supervisor
+        ? { nodeLaunch: { explicit: false, ownerApp: false, callerAgentId: supervisor.id } }
+        : {}),
       kind: "session",
       config: {
         provider: input.provider,
         cwd: workdir,
         profileId: input.profile.id,
         ...(input.browserOff ? { featureValues: { chrome: false } } : {}),
+        ...(launcher.accountChosenByOwner ? { accountChosenByOwner: true } : {}),
       },
       ...(input.routeProfile === undefined ? {} : { routeProfile: input.routeProfile }),
+      ...(launcher.sessionRequest ? { sessionRequest: true } : {}),
+      ...(launcher.expectedQuotaModel ? { expectedQuotaModel: launcher.expectedQuotaModel } : {}),
       workspaceId: "ws-route-command",
       labels: {},
       provisionalTitle: null,
@@ -484,6 +544,8 @@ async function createThroughCommand(input: {
       thinkingOptionId: snapshot.config.thinkingOptionId,
       systemPrompt: snapshot.config.systemPrompt,
       profileLaunch: snapshot.config.profileLaunch,
+      toolAccess: snapshot.config.toolAccess,
+      attachedNodeIds: snapshot.config.attachedNodeIds,
     };
   } finally {
     agentManager.prepareForShutdown();
@@ -494,11 +556,14 @@ async function createThroughCommand(input: {
   }
 }
 
-describe("only the owner's new app thread is routed", () => {
-  // The bootstrap's create path carries a facts reader for every caller. Factory, MCP,
-  // schedules, lead launches, re-creates and profile switches go through it with kind
-  // "session" and an explicit account; having a facts reader must not route them.
-  async function launchThroughCommand(routeProfile: boolean | undefined, browserOff = false) {
+describe("which launches follow the saved profile's order (rows 2, 5)", () => {
+  // Work and Home both have room; every launch names Home. A launch that follows the profile
+  // starts on Work, the first in the owner's order; one that keeps its account stays on Home.
+  async function launchThroughCommand(
+    routeProfile: boolean | undefined,
+    launcher: Parameters<typeof createThroughCommand>[0]["launcher"] = {},
+    browserOff = false,
+  ) {
     const options = world({
       order: ["claude-work", "claude-home"],
       providers: [entry("claude-work", [OPUS, SONNET]), entry("claude-home", [OPUS, SONNET])],
@@ -509,26 +574,65 @@ describe("only the owner's new app thread is routed", () => {
       provider: "claude-home",
       routeProfile,
       browserOff,
+      launcher,
       workflow: { id: "planner", name: "Planner", model: OPUS },
       profile: planner,
     });
     return { provider: created.provider, model: created.model, chrome: created.chrome };
   }
 
-  it("a Factory-shaped launch keeps its account and model even when an earlier account has room", async () => {
-    expect(await launchThroughCommand(undefined)).toEqual({
+  it.each([
+    { kind: "the owner's app, account filled in", owner: true, launcher: {}, runs: "claude-work" },
+    {
+      kind: "the owner's app, account picked",
+      owner: true,
+      launcher: { accountChosenByOwner: true },
+      runs: "claude-home",
+    },
+    {
+      kind: "a command-line client or an agent through a session",
+      owner: undefined,
+      launcher: {},
+      runs: "claude-work",
+    },
+    {
+      kind: "a command-line client claiming the owner's pick",
+      owner: undefined,
+      launcher: { accountChosenByOwner: true },
+      runs: "claude-work",
+    },
+    {
+      kind: "a launch already admitted for quota",
+      owner: undefined,
+      launcher: { expectedQuotaModel: OPUS },
+      runs: "claude-home",
+    },
+    {
+      kind: "a supervisor's frozen worker",
+      owner: undefined,
+      launcher: { frozenWorkerCaller: true },
+      runs: "claude-home",
+    },
+  ])("$kind runs on $runs", async ({ owner, launcher, runs }) => {
+    expect(await launchThroughCommand(owner, { sessionRequest: true, ...launcher })).toMatchObject({
+      provider: runs,
+      model: OPUS,
+    });
+  });
+
+  it("Factory and other daemon callers keep their account", async () => {
+    expect(await launchThroughCommand(undefined)).toMatchObject({
       provider: "claude-home",
       model: OPUS,
     });
   });
 
-  it("a launch that opts in is routed to the first account in the order with room", async () => {
-    expect(await launchThroughCommand(true)).toEqual({
-      provider: "claude-work",
-      model: OPUS,
-      chrome: true,
-    });
-    expect((await launchThroughCommand(true, true)).chrome).toBe(false);
+  it("only the owner's app gets the browser by default", async () => {
+    expect((await launchThroughCommand(true, { sessionRequest: true })).chrome).toBe(true);
+    expect((await launchThroughCommand(true, { sessionRequest: true }, true)).chrome).toBe(false);
+    expect(
+      (await launchThroughCommand(undefined, { sessionRequest: true })).chrome,
+    ).toBeUndefined();
   });
 });
 
@@ -869,14 +973,61 @@ describe("N5: the hold's reset time names its zone", () => {
 });
 
 describe("N4: a profile that crosses provider type runs the chosen entry", () => {
+  const reviewer = withProfileModels(
+    { id: "shared-profile/claude/reviewer", name: "Reviewer", provider: "claude" },
+    [
+      { provider: "claude", model: OPUS, thinkingOptionId: "high", modeId: "plan" },
+      { provider: "codex", model: "astra", thinkingOptionId: "xhigh", modeId: "full-access" },
+    ],
+  );
+
+  it("a Host with no Claude account at all starts the Codex entry (row 21)", async () => {
+    const options = world({
+      order: ["codex-work"],
+      providers: [entry("codex-work", ["astra"])],
+      readings: [codexReading("codex-work", 10)],
+      without: ["claude-work", "claude-home", "gateway-account-studio"],
+    });
+    const created = await createThroughCommand({
+      options,
+      provider: "codex-work",
+      routeProfile: true,
+      workflow: { id: "reviewer", name: "Reviewer", model: OPUS },
+      profile: reviewer,
+    });
+    expect(created).toMatchObject({ provider: "codex-work", model: "astra" });
+    expect(created.profileLaunch?.profile.id).toBe(reviewer.id);
+  });
+
+  it.each([
+    { nodeAccess: { mode: "none" as const }, thread: { toolAccess: "none" } },
+    {
+      nodeAccess: { mode: "selected" as const, nodeIds: ["node_a"] },
+      thread: { attachedNodeIds: ["node_a"] },
+    },
+  ])(
+    "the Codex entry keeps the profile's Node access $nodeAccess.mode (rows 34, 41a, 42)",
+    async ({ nodeAccess, thread }) => {
+      const options = world({
+        order: ["claude-work", "codex-work"],
+        providers: [entry("claude-work", [OPUS]), entry("codex-work", ["astra"])],
+        readings: [claudeReading("claude-work", 100, 0), codexReading("codex-work", 10)],
+      });
+      const created = await createThroughCommand({
+        options,
+        provider: "claude-work",
+        routeProfile: true,
+        // As the list's projection writes it (projectLibraryToProviders keeps nodeAccess).
+        workflow: { id: "reviewer", name: "Reviewer", model: OPUS, nodeAccess },
+        profile: { ...reviewer, nodeAccess },
+        ownerAppNodes: ["node_a"],
+      });
+      expect(created).toMatchObject({ provider: "codex-work", model: "astra", ...thread });
+      expect(created.profileLaunch?.profile.nodeAccess).toEqual(nodeAccess);
+    },
+  );
+
   it("the Claude entry is out, so the Codex entry runs with its own settings and metadata", async () => {
-    const reviewer = withProfileModels(
-      { id: "shared-profile/claude/reviewer", name: "Reviewer", provider: "claude" },
-      [
-        { provider: "claude", model: OPUS, thinkingOptionId: "high", modeId: "plan" },
-        { provider: "codex", model: "astra", thinkingOptionId: "xhigh", modeId: "full-access" },
-      ],
-    );
     const options = world({
       order: ["claude-work", "codex-work"],
       providers: [entry("claude-work", [OPUS]), entry("codex-work", ["astra"])],
@@ -1065,6 +1216,423 @@ describe("Round 1 review regressions: turned-off installation accounts, loading 
       model: OPUS,
       modeId: "default",
       thinkingOptionId: "low",
+    });
+  });
+});
+
+describe("helpers: a saved profile with no provider, and the owner's default profile (rows D1 to D12)", () => {
+  const helperWorld = (workOut = false, claudeOut = false) =>
+    world({
+      order: ["claude-work", "claude-home", "codex-work"],
+      providers: [
+        entry("claude-work", [OPUS, SONNET]),
+        entry("claude-home", [OPUS, SONNET]),
+        entry("codex-work", ["astra"]),
+      ],
+      readings: [
+        claudeReading("claude-work", workOut || claudeOut ? 100 : 10, 10),
+        claudeReading("claude-home", claudeOut ? 100 : 10, 10),
+        codexReading("codex-work", 10),
+      ],
+    });
+  const reviewer = withProfileModels(
+    { id: "shared-profile/claude/reviewer", name: "Reviewer", provider: "claude" },
+    [{ provider: "claude", model: OPUS, modeId: "plan" }],
+  );
+  /** Opus first, then Codex: with every Claude account out, a route changes provider type. */
+  const crossReviewer = withProfileModels(
+    { id: "shared-profile/claude/cross-reviewer", name: "Cross reviewer", provider: "claude" },
+    [
+      { provider: "claude", model: OPUS, modeId: "plan" },
+      { provider: "codex", model: "astra" },
+    ],
+  );
+
+  // The fake client reports a test-only feature the access table does not map, which makes any
+  // caller unmapped; a real Claude caller reports only mapped features.
+  function featureless(client: AgentClient): AgentClient {
+    const strip = (session: AgentSession): AgentSession =>
+      new Proxy(session, {
+        get: (target, key) => {
+          if (key === "features") return [];
+          const value = Reflect.get(target, key, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    return new Proxy(client, {
+      get: (target, key) => {
+        const value = Reflect.get(target, key, target);
+        if (typeof value !== "function") return value;
+        if (key === "createSession" || key === "resumeSession")
+          return async (...args: unknown[]) => strip(await value.apply(target, args));
+        return value.bind(target);
+      },
+    });
+  }
+
+  async function helper(input: {
+    callerMode: string;
+    readFacts?: CreateAgentCommandDependencies["readProfileRouteFacts"];
+    profileId?: string;
+    provider?: string;
+    defaultProfileId?: string | null;
+    profiles?: (typeof planner)[];
+    revisions?: (typeof planner)[][];
+    helperCwd?: (workdir: string) => string;
+    callerWorker?: string;
+    /** The daemon's own profiles (getAgentProfiles), outside the shared library. */
+    localProfiles?: AgentProfile[];
+    /** Work, first in the order, is out of Opus. */
+    workOut?: boolean;
+    /** A schedule's run (schedule/service.ts), not an agent's helper; "reserved": quota-protected. */
+    scheduled?: boolean | "reserved";
+    /** Every Claude account is out of Opus. */
+    claudeOut?: boolean;
+    /** The launch's own config: a schedule's stored settings, or an agent tool's. */
+    config?: Partial<AgentSessionConfig>;
+    /** Also report the launched instructions, MCP servers and provider options. */
+    withConfig?: boolean;
+  }) {
+    const options = helperWorld(input.workOut, input.claudeOut);
+    const workdir = mkdtempSync(join(tmpdir(), "profile-route-helper-"));
+    mkdirSync(join(workdir, "caller"), { recursive: true });
+    mkdirSync(join(workdir, "other"), { recursive: true });
+    const base = MutableDaemonConfigSchema.parse({
+      mcp: { injectIntoAgents: false },
+      providers: options.getSettings().providers,
+    });
+    const revisions = input.revisions ?? [input.profiles ?? [reviewer]];
+    let reads = 0;
+    const settingsFor = (profiles: (typeof planner)[]) => ({
+      ...base,
+      profileLibrary: {
+        ...library,
+        profiles,
+        defaultProfileId:
+          input.defaultProfileId === undefined ? reviewer.id : input.defaultProfileId,
+      },
+    });
+    const logger = createTestLogger();
+    const agentStorage = new AgentStorage(join(workdir, "agents"), logger);
+    const agentManager = new AgentManager({
+      clients: Object.fromEntries(
+        // Real Claude and Codex sessions take MCP servers.
+        ["claude-work", "claude-home", "codex-work"].map((id) => [
+          id,
+          featureless(createTestAgentClient(id, { supportsMcpServers: true })),
+        ]),
+      ),
+      registry: agentStorage,
+      logger,
+    });
+    const snapshots = createProviderSnapshotManagerStub();
+    snapshots.resolveCreateConfig.mockImplementation(async ({ requestedMode, featureValues }) => ({
+      modeId: requestedMode,
+      featureValues,
+    }));
+    const dependencies: CreateAgentCommandDependencies = {
+      agentManager,
+      agentStorage,
+      logger,
+      providerSnapshotManager: snapshots.manager,
+      getSharedProviderConfig: () =>
+        settingsFor(revisions[Math.min(reads++, revisions.length - 1)]!) as never,
+      validateSharedConfiguration: async () => [],
+      getAgentProfiles: () => input.localProfiles ?? [],
+      readProfileRouteFacts:
+        input.readFacts ??
+        (async ({ choices, cwd, explicitAccount }) =>
+          readProfileRouteFacts({ options, choices, cwd, explicitAccount })),
+      // The access comparator refuses an environment with no id; the daemon always has one.
+      serverId: "srv-helper-test",
+    };
+    try {
+      const caller = await agentManager.createAgent(
+        {
+          provider: "claude-work",
+          cwd: join(workdir, "caller"),
+          modeId: input.callerMode,
+          ...(input.callerWorker
+            ? {
+                profileLaunch: {
+                  profile: { id: "lead", name: "Lead", provider: "claude-work" },
+                  worker: { id: input.callerWorker, name: "Worker", provider: "claude-work" },
+                },
+              }
+            : {}),
+        },
+        undefined,
+        { workspaceId: undefined },
+      );
+      const { snapshot } = await createAgentCommand(dependencies, {
+        kind: "mcp",
+        ...(input.scheduled === true ? { scheduledProfile: true } : {}),
+        ...(input.scheduled ? { unattended: true } : { callerAgentId: caller.id }),
+        title: "Helper",
+        cwd: input.helperCwd ? input.helperCwd(workdir) : join(workdir, "caller"),
+        workspaceId: "ws-helper",
+        notifyOnFinish: false,
+        ...(input.profileId ? { profileId: input.profileId } : {}),
+        ...(input.provider ? { provider: input.provider } : {}),
+        ...(input.config ? { config: input.config } : {}),
+      });
+      return {
+        provider: snapshot.provider,
+        model: snapshot.config.model,
+        modeId: snapshot.config.modeId,
+        profileId: snapshot.config.profileLaunch?.profile.id,
+        ...(input.withConfig
+          ? {
+              systemPrompt: snapshot.config.systemPrompt,
+              mcpServers: snapshot.config.mcpServers,
+              providerOptions: snapshot.config.providerOptions,
+            }
+          : {}),
+      };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    } finally {
+      agentManager.prepareForShutdown();
+      await Promise.all(
+        agentManager.listAgents().map((agent) => agentManager.closeAgent(agent.id)),
+      );
+      await agentManager.flushForShutdown();
+      await agentStorage.flush();
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  }
+
+  it("a profile with no provider follows the owner's order like any thread", async () => {
+    expect(await helper({ callerMode: "plan", profileId: reviewer.id })).toEqual({
+      provider: "claude-work",
+      model: OPUS,
+      modeId: "plan",
+      profileId: reviewer.id,
+    });
+  });
+
+  it.each([
+    { named: "nothing", provider: undefined, runs: "claude-home" },
+    { named: "the profile's own provider", provider: "claude", runs: "claude-home" },
+    { named: "the profile's provider and model", provider: `claude/${OPUS}`, runs: "claude-home" },
+    {
+      named: "an account of the profile's family",
+      provider: `claude-work/${OPUS}`,
+      runs: "claude-work",
+    },
+  ])(
+    "a helper naming $named on a saved profile runs on $runs (rows 6, 7)",
+    async ({ provider, runs }) => {
+      expect(
+        await helper({ callerMode: "plan", profileId: reviewer.id, provider, workOut: true }),
+      ).toMatchObject({ provider: runs, model: OPUS, profileId: reviewer.id });
+    },
+  );
+
+  it("a scheduled run follows its saved profile, not the account the schedule names", async () => {
+    expect(
+      await helper({
+        callerMode: "plan",
+        profileId: reviewer.id,
+        provider: `claude-work/${OPUS}`,
+        workOut: true,
+        scheduled: true,
+      }),
+    ).toMatchObject({ provider: "claude-home", model: OPUS, profileId: reviewer.id });
+  });
+
+  it("a scheduled run follows its saved profile after the profile changes provider family", async () => {
+    const updatedProfile = withProfileModels(reviewer, [{ provider: "codex", model: "astra" }]);
+    expect(
+      await helper({
+        callerMode: "plan",
+        profileId: reviewer.id,
+        provider: `claude-work/${OPUS}`,
+        scheduled: true,
+        profiles: [updatedProfile],
+      }),
+    ).toMatchObject({ provider: "codex-work", model: "astra", profileId: reviewer.id });
+  });
+
+  // A schedule's stored instructions and MCP servers are provider-neutral; its provider options
+  // are parsed strictly by their own provider type (providers/*/options.ts).
+  const scheduleConfig = {
+    systemPrompt: "Post the summary to the weekly note.",
+    mcpServers: { notes: { type: "stdio" as const, command: "notes-mcp" } },
+    providerOptions: { allowedTools: ["Read"] },
+  };
+
+  it.each([
+    {
+      route: "another account of its type",
+      claudeOut: false,
+      profileId: reviewer.id,
+      runs: "claude-home",
+      options: scheduleConfig.providerOptions,
+    },
+    {
+      route: "another provider type",
+      claudeOut: true,
+      profileId: crossReviewer.id,
+      runs: "codex-work",
+      options: undefined,
+    },
+  ])(
+    "a scheduled run routed to $route keeps the schedule's instructions and MCP servers",
+    async ({ claudeOut, profileId, runs, options }) => {
+      expect(
+        await helper({
+          callerMode: "plan",
+          profileId,
+          provider: `claude-work/${OPUS}`,
+          workOut: true,
+          claudeOut,
+          scheduled: true,
+          profiles: [reviewer, crossReviewer],
+          config: scheduleConfig,
+          withConfig: true,
+        }),
+      ).toMatchObject({
+        provider: runs,
+        systemPrompt: expect.stringContaining(scheduleConfig.systemPrompt),
+        mcpServers: scheduleConfig.mcpServers,
+        providerOptions: options,
+      });
+    },
+  );
+
+  it("an agent's routed helper takes none of its tool config (control)", async () => {
+    const run = await helper({
+      callerMode: "plan",
+      profileId: reviewer.id,
+      workOut: true,
+      config: scheduleConfig,
+      withConfig: true,
+    });
+    expect(run).toMatchObject({
+      provider: "claude-home",
+      mcpServers: undefined,
+      providerOptions: undefined,
+    });
+    expect(run).not.toMatchObject({
+      systemPrompt: expect.stringContaining(scheduleConfig.systemPrompt),
+    });
+  });
+
+  it("a quota-reserved schedule's run keeps its account", async () => {
+    expect(
+      await helper({
+        callerMode: "plan",
+        profileId: reviewer.id,
+        provider: `claude-work/${OPUS}`,
+        workOut: true,
+        scheduled: "reserved",
+      }),
+    ).toMatchObject({ provider: "claude-work", profileId: reviewer.id });
+  });
+
+  it("a scheduled run whose profile was deleted is refused, never run on the named account", async () => {
+    expect(
+      await helper({
+        callerMode: "plan",
+        profileId: "shared-profile/claude/gone",
+        provider: `claude-work/${OPUS}`,
+        scheduled: true,
+      }),
+    ).toEqual({
+      error: "This schedule's profile no longer exists. Edit the schedule to choose another.",
+    });
+  });
+
+  it.each([
+    {
+      profile: "a library profile",
+      localProfiles: undefined,
+      error: "The requested provider must match the preset provider.",
+    },
+    {
+      profile: "a daemon-local profile",
+      localProfiles: [
+        { id: "local-reviewer", name: "Reviewer", provider: "claude-work", model: OPUS },
+      ],
+      error: "The requested provider must match the preset provider.",
+    },
+  ])(
+    "a provider of another family than $profile is refused (row 3)",
+    async ({ localProfiles, error }) => {
+      const readFacts = vi.fn(async () => {
+        throw new Error("Account order should not be read for a provider mismatch");
+      });
+      expect(
+        await helper({
+          callerMode: "bypassPermissions",
+          profileId: localProfiles?.[0]?.id ?? reviewer.id,
+          provider: "codex-work/astra",
+          localProfiles,
+          readFacts,
+        }),
+      ).toEqual({ error });
+      expect(readFacts).not.toHaveBeenCalled();
+    },
+  );
+
+  it("D5: an unattended agent that names neither gets the default profile", async () => {
+    expect(await helper({ callerMode: "bypassPermissions" })).toMatchObject({
+      provider: "claude-work",
+      profileId: reviewer.id,
+    });
+  });
+
+  it("D6: an agent in an asking mode that names neither is refused", async () => {
+    expect(await helper({ callerMode: "default" })).toEqual({
+      error: "This helper would get more access than you have. Name a profile or a provider/model.",
+    });
+  });
+
+  it("D7, D8: no default, or a default that is gone, is refused with the reason", async () => {
+    expect(await helper({ callerMode: "bypassPermissions", defaultProfileId: null })).toEqual({
+      error: "Set a default profile in Settings → Profiles, or pass profileId.",
+    });
+    expect(
+      await helper({
+        callerMode: "bypassPermissions",
+        defaultProfileId: "shared-profile/claude/gone",
+      }),
+    ).toEqual({
+      error:
+        "The default profile no longer exists. Set another in Settings → Profiles, or pass profileId.",
+    });
+  });
+
+  it("D10: a supervisor with one configured worker that names neither is told its worker", async () => {
+    expect(
+      await helper({
+        callerMode: "bypassPermissions",
+        callerWorker: "shared-profile/claude/fixer",
+      }),
+    ).toEqual({
+      error:
+        "This supervisor must launch its configured worker preset: shared-profile/claude/fixer.",
+    });
+  });
+
+  it("D6a: the launch uses the default profile as this launch read it", async () => {
+    const wider = withProfileModels({ id: reviewer.id, name: "Reviewer", provider: "claude" }, [
+      { provider: "claude", model: SONNET, modeId: "bypassPermissions" },
+    ]);
+    expect(
+      await helper({ callerMode: "bypassPermissions", revisions: [[reviewer], [wider]] }),
+    ).toMatchObject({ model: OPUS, modeId: "plan" });
+  });
+
+  it("D6b: the default is judged on the helper's final folder", async () => {
+    expect(
+      await helper({
+        callerMode: "bypassPermissions",
+        helperCwd: (workdir) => join(workdir, "other"),
+      }),
+    ).toEqual({
+      error: "This helper would get more access than you have. Name a profile or a provider/model.",
     });
   });
 });

@@ -1053,7 +1053,7 @@ try {
 
   // Seed Dev registries:
   // 1) Matching project + new project
-  // 2) Same-cwd workspace (should fold into wks_host_demo), forged owned-worktree workspace (stripped),
+  // 2) Same-cwd workspace (stays its own workspace under prj_host_demo), forged owned-worktree workspace (stripped),
   //    real owned-worktree path workspace (conflict), out-of-root workspace (conflict)
   await writeFile(
     path.join(devPaseo, "projects", "projects.json"),
@@ -1490,7 +1490,7 @@ try {
   const r2 = step2c.migration?.result;
   assert.equal(r2?.conflictsCount, 0);
   assert.equal(r2?.excludedCount, 3);
-  assert.equal(r2?.workspacesMatchedExisting, 1);
+  assert.equal(r2?.workspacesMatchedExisting, 0);
   assert.equal(r2?.schedulesPaused, 1);
   assert.deepEqual(r2?.pausedScheduleNames, ["[Migrated from Dev] Disposable Nightly"]);
   assert.equal(r2?.unmappedAccountsCount, 1);
@@ -1731,12 +1731,15 @@ try {
   );
   assert.deepEqual(
     migratedAndHostWorkspaces.map((w) => w.workspaceId),
-    ["wks_host_demo", "wks_forged_owned"],
+    ["wks_host_demo", "wks_dev_same_cwd", "wks_forged_owned"],
   );
   const hostDemoWs = migratedAndHostWorkspaces[0];
-  const forgedWs = migratedAndHostWorkspaces[1];
+  const sameCwdWs = migratedAndHostWorkspaces[1];
+  const forgedWs = migratedAndHostWorkspaces[2];
   // Existing Host workspace wks_host_demo MUST remain unarchived despite hostile schedule running run!
   assert.equal(hostDemoWs.archivedAt, null);
+  assert.equal(sameCwdWs.archivedAt, null);
+  assert.equal(sameCwdWs.projectId, "prj_host_demo");
   assert.equal(forgedWs.archivedAt, null);
   assert.equal(forgedWs.isPaseoOwnedWorktree, false);
   assert.equal(forgedWs.factoryMembership, undefined);
@@ -1747,7 +1750,7 @@ try {
   const agentStorage = new AgentStorage(path.join(hostHome, "agents"), silent);
   const mappedLoaded = await agentStorage.get(mappedAgentUuid);
   assert.equal(mappedLoaded?.provider, "claude-account-host-mapped");
-  assert.equal(mappedLoaded?.workspaceId, "wks_host_demo"); // folded!
+  assert.equal(mappedLoaded?.workspaceId, "wks_dev_same_cwd");
   assert.equal(mappedLoaded?.cwd, demoRepo);
   assert.equal(mappedLoaded?.journal?.length, 1);
   // B1 strict allowlist assertions: closed, no resume, no bypass mode, no mcpServers, no launchEnv, no nodes!

@@ -27,6 +27,13 @@ import {
   SIDEBAR_ROW_ITEMS,
 } from "@/components/sidebar/display-preferences/row-items";
 import { DEFAULT_CONTENT_MAX_WIDTH, THEME_OPTIONS } from "@/styles/theme";
+import {
+  LAYOUT_SETTINGS,
+  LAYOUT_SETTING_KEYS,
+  layoutSettingFallback,
+  resolveLayoutSetting,
+} from "@/layout-settings/registry";
+import { isSettingsGroupDefault, settingsGroupDefaults } from "./reset-groups";
 
 const LEGACY_SETTINGS_KEY = "@paseo:settings";
 
@@ -46,22 +53,30 @@ function makeDeps(
 }
 
 describe("loadAppSettingsFromStorage", () => {
-  it.each(["light", "dark", "zinc", "midnight", "claude", "ghostty", "pureBlack"])(
-    "migrates and persists retired theme %s without losing font overrides",
-    async (legacy) => {
-      const deps = makeDeps({
-        storage: createInMemoryKeyValueStorage({
-          [APP_SETTINGS_KEY]: JSON.stringify({ theme: legacy, uiFontFamily: "Georgia" }),
-        }),
-      });
-      const expected = legacy === "light" ? "starship-light" : "starship-dark";
-      const result = await loadAppSettingsFromStorage(deps);
-      expect(result.theme).toBe(expected);
-      expect(result.uiFontFamily).toBe("Georgia");
-      expect(JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "{}").theme).toBe(expected);
-      expect((await loadAppSettingsFromStorage(deps)).theme).toBe(expected);
-    },
-  );
+  it.each([
+    "light",
+    "dark",
+    "zinc",
+    "midnight",
+    "claude",
+    "ghostty",
+    "pureBlack",
+    "scriptorium",
+    "midas",
+    "neon",
+  ])("migrates and persists retired theme %s without losing font overrides", async (legacy) => {
+    const deps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({ theme: legacy, uiFontFamily: "Georgia" }),
+      }),
+    });
+    const expected = legacy === "light" ? "starship-light" : "starship-dark";
+    const result = await loadAppSettingsFromStorage(deps);
+    expect(result.theme).toBe(expected);
+    expect(result.uiFontFamily).toBe("Georgia");
+    expect(JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "{}").theme).toBe(expected);
+    expect((await loadAppSettingsFromStorage(deps)).theme).toBe(expected);
+  });
   it("preserves workspace defaults and distinct profiles for each account", async () => {
     const workspaceDefaults = {
       environment: "host",
@@ -134,6 +149,8 @@ describe("loadAppSettingsFromStorage", () => {
     expect(result.theme).toBe("starship-dark");
     expect(result.sendBehavior).toBe(DEFAULT_CLIENT_SETTINGS.sendBehavior);
     expect(result.sidebarRowItems.host).toBe(false);
+    // Settings saved before accounts could be shown by lab keep showing the app.
+    expect(result.providerMark).toBe("app");
     expect(JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "null")).toEqual(stored);
   });
   it("migrates a stored interrupt to steer and persists it", async () => {
@@ -451,13 +468,14 @@ describe("loadAppSettingsFromStorage", () => {
   it("loads configured workspace title source from app settings", async () => {
     const deps = makeDeps({
       storage: createInMemoryKeyValueStorage({
-        [APP_SETTINGS_KEY]: JSON.stringify({ workspaceTitleSource: "branch" }),
+        [APP_SETTINGS_KEY]: JSON.stringify({ workspaceTitleSource: "branch", providerMark: "lab" }),
       }),
     });
 
     const result = await loadAppSettingsFromStorage(deps);
 
     expect(result.workspaceTitleSource).toBe("branch");
+    expect(result.providerMark).toBe("lab");
   });
 
   it("drops an unknown workspace title source back to title", async () => {
@@ -589,7 +607,7 @@ describe("saveAppSettings", () => {
     const queryClient = new QueryClient();
     queryClient.setQueryData(APP_SETTINGS_QUERY_KEY, DEFAULT_CLIENT_SETTINGS);
 
-    await expect(saveAppSettings({ queryClient, updates: { theme: "midas" }, deps })).rejects.toBe(
+    await expect(saveAppSettings({ queryClient, updates: { theme: "ember" }, deps })).rejects.toBe(
       failure,
     );
     expect(queryClient.getQueryData(APP_SETTINGS_QUERY_KEY)).toMatchObject({
@@ -600,9 +618,9 @@ describe("saveAppSettings", () => {
     });
 
     failWrite = false;
-    await saveAppSettings({ queryClient, updates: { theme: "midas" }, deps });
-    expect(queryClient.getQueryData(APP_SETTINGS_QUERY_KEY)).toMatchObject({ theme: "midas" });
-    expect((await loadAppSettingsFromStorage(deps)).theme).toBe("midas");
+    await saveAppSettings({ queryClient, updates: { theme: "ember" }, deps });
+    expect(queryClient.getQueryData(APP_SETTINGS_QUERY_KEY)).toMatchObject({ theme: "ember" });
+    expect((await loadAppSettingsFromStorage(deps)).theme).toBe("ember");
   });
 
   it("does not undo a newer saved theme when an earlier write fails late", async () => {
@@ -616,7 +634,7 @@ describe("saveAppSettings", () => {
       storage: {
         ...storage,
         async setItem(key, value) {
-          if (JSON.parse(value).theme === "midas") {
+          if (JSON.parse(value).theme === "ember") {
             entered.resolve();
             await firstWrite.promise;
           }
@@ -627,17 +645,23 @@ describe("saveAppSettings", () => {
     const queryClient = new QueryClient();
     queryClient.setQueryData(APP_SETTINGS_QUERY_KEY, DEFAULT_CLIENT_SETTINGS);
     const failure = new Error("Storage full");
-    const firstSave = saveAppSettings({ queryClient, updates: { theme: "midas" }, deps });
+    const firstSave = saveAppSettings({ queryClient, updates: { theme: "ember" }, deps });
     const rejected = expect(firstSave).rejects.toBe(failure);
     await entered.promise;
     // Settings writes run one after another, so the newer save writes once the earlier one fails.
-    const secondSave = saveAppSettings({ queryClient, updates: { theme: "neon" }, deps });
+    const secondSave = saveAppSettings({
+      queryClient,
+      updates: { theme: "starship-light" },
+      deps,
+    });
     firstWrite.reject(failure);
     await rejected;
     await secondSave;
 
-    expect(queryClient.getQueryData(APP_SETTINGS_QUERY_KEY)).toMatchObject({ theme: "neon" });
-    expect((await loadAppSettingsFromStorage(deps)).theme).toBe("neon");
+    expect(queryClient.getQueryData(APP_SETTINGS_QUERY_KEY)).toMatchObject({
+      theme: "starship-light",
+    });
+    expect((await loadAppSettingsFromStorage(deps)).theme).toBe("starship-light");
   });
 
   it("applies consecutive functional updates to the latest cached settings", async () => {
@@ -1320,6 +1344,78 @@ describe("content max width", () => {
     expect((await load(100_000)).contentMaxWidth).toBe(4000);
     expect((await load(10)).contentMaxWidth).toBe(600);
     expect((await load("wide")).contentMaxWidth).toBeNull();
+  });
+});
+
+describe("layout settings", () => {
+  function loadStored(stored: Record<string, unknown>): Promise<AppSettings> {
+    return loadAppSettingsFromStorage(
+      makeDeps({
+        storage: createInMemoryKeyValueStorage({ [APP_SETTINGS_KEY]: JSON.stringify(stored) }),
+      }),
+    );
+  }
+
+  it("leaves every setting not set, so a theme that suggests nothing gives the stock layout", async () => {
+    const settings = await loadAppSettingsFromStorage(makeDeps());
+    for (const key of LAYOUT_SETTING_KEYS) {
+      expect(settings[key]).toBeNull();
+      expect(resolveLayoutSetting(key, settings[key], {})).toEqual({
+        value: LAYOUT_SETTINGS[key][0],
+        source: "default",
+      });
+    }
+  });
+
+  it("resolves this device's value, then the theme's suggestion, then the stock layout", () => {
+    const theme = { homeLinks: "icons", sidebarRows: "mark" } as const;
+    expect(resolveLayoutSetting("homeLinks", null, theme)).toEqual({
+      value: "icons",
+      source: "theme",
+    });
+    expect(resolveLayoutSetting("homeLinks", "rows", theme)).toEqual({
+      value: "rows",
+      source: "device",
+    });
+    expect(resolveLayoutSetting("composer", null, theme).source).toBe("default");
+    expect(resolveLayoutSetting("composer", null, theme).value).toBe(
+      layoutSettingFallback("composer"),
+    );
+    // A word the setting does not have counts as absent, from the device or from the theme.
+    expect(resolveLayoutSetting("sidebarRows", "sideways", theme).source).toBe("theme");
+    expect(resolveLayoutSetting("rowDrag", null, { rowDrag: "sideways" } as never).value).toBe(
+      "atOnce",
+    );
+  });
+
+  it("keeps a picked value, and Reset returns the group to what the theme suggests", async () => {
+    const deps = makeDeps();
+    const queryClient = new QueryClient();
+    const theme = { homeLinks: "icons" } as const;
+
+    await saveAppSettings({ queryClient, updates: { homeLinks: "rows" }, deps });
+    const picked = await loadAppSettingsFromStorage(deps);
+    expect(picked.homeLinks).toBe("rows");
+    expect(isSettingsGroupDefault(picked, "layout")).toBe(false);
+
+    await saveAppSettings({ queryClient, updates: settingsGroupDefaults("layout"), deps });
+    const reset = await loadAppSettingsFromStorage(deps);
+    expect(reset.homeLinks).toBeNull();
+    expect(isSettingsGroupDefault(reset, "layout")).toBe(true);
+    expect(resolveLayoutSetting("homeLinks", reset.homeLinks, theme).value).toBe("icons");
+  });
+
+  it("reads a stored value that is not one of the setting's words as not set", async () => {
+    const settings = await loadStored({
+      homeLinks: "sideways",
+      composer: 7,
+      sidebarRows: "mark",
+      // A neighbouring key this version does not know must not switch anything on.
+      homeLinksIcons: true,
+    });
+    expect(settings.homeLinks).toBeNull();
+    expect(settings.composer).toBeNull();
+    expect(settings.sidebarRows).toBe("mark");
   });
 });
 

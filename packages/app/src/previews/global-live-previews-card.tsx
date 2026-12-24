@@ -38,6 +38,7 @@ import {
   collectGlobalLivePreviews,
   filterDismissedStoppedPreviews,
   filterLivePreviews,
+  isLivePreviewRunning,
   managedPreviewCleanupKey,
   selectStaleRunningLivePreviews,
   selectStoppedLivePreviews,
@@ -275,7 +276,7 @@ function SidebarFilterPreviewsButton({
   const selectAlpha = useCallback(() => onSortChange("alphabetical"), [onSortChange]);
   const selectStatus = useCallback(() => onSortChange("status"), [onSortChange]);
 
-  const nonDefault = filter !== "all" || sort !== "newest";
+  const nonDefault = filter !== "running" || sort !== "newest";
   const summary = `${FILTER_LABELS[filter]} · ${SORT_LABELS[sort]}`;
 
   const buttonStyle = useMemo(
@@ -710,6 +711,32 @@ function useCollectedGlobalLivePreviews(dismissedStopped: Readonly<Record<string
   }, [dismissedStopped, hostEntries, hosts, meta0, meta1, meta2, meta3]);
 }
 
+function PreviewDestinations({ item }: { item: LivePreviewRowItem }) {
+  const [expanded, setExpanded] = useState(false);
+  const toggle = useCallback(() => setExpanded((value) => !value), []);
+  const accessibilityState = useMemo(() => ({ expanded }), [expanded]);
+  const links = item.destinations;
+  if (!links?.length) return null;
+  return (
+    <View style={styles.destinations}>
+      <Button
+        variant="ghost"
+        size="sm"
+        testID={`preview-links-${item.key}`}
+        onPress={toggle}
+        accessibilityState={accessibilityState}
+      >
+        {expanded ? "Hide" : "Show"} {links.length} more {links.length === 1 ? "link" : "links"}
+      </Button>
+      {expanded
+        ? links.map((link) => (
+            <LivePreviewRow key={link.key} item={link} testIDPrefix="global-live-preview" />
+          ))
+        : null}
+    </View>
+  );
+}
+
 /**
  * Global accordion in the bottom-left sidebar sitting directly above Open questions.
  * Lists every managed Tailscale live preview across all workspaces and connected hosts so
@@ -721,7 +748,7 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
   const dismissedStopped = useLivePreviewCleanupStore((state) => state.dismissedStopped);
   const sort = useLivePreviewCleanupStore((state) => state.sort);
   const setSort = useLivePreviewCleanupStore((state) => state.setSort);
-  const [filter, setFilter] = useState<LivePreviewFilterOption>("all");
+  const [filter, setFilter] = useState<LivePreviewFilterOption>("running");
   const resetFilter = useCallback(() => setFilter("all"), []);
   const { items, capacitySummary, brokerSupportsRetireByHost } =
     useCollectedGlobalLivePreviews(dismissedStopped);
@@ -782,9 +809,7 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
 
   if (items.length === 0) return null;
 
-  const runningCount = items.filter(
-    (item) => item.script?.preview?.state === "ready" && item.script.lifecycle === "running",
-  ).length;
+  const runningCount = items.filter(isLivePreviewRunning).length;
   const emptyFilterLabel = filter === "running" ? "No running previews" : "No stopped previews";
 
   return (
@@ -793,7 +818,8 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
       title="Live previews"
       icon={HEADING_ICON}
       count={visibleItems.length}
-      countLabel={`${runningCount} active of ${items.length} live ${items.length === 1 ? "preview" : "previews"} across all workspaces`}
+      countTone={runningCount > 0 ? "attention" : undefined}
+      countLabel={`${visibleItems.length} shown, ${runningCount} running across all workspaces`}
       actions={headerActions}
       actionsOnlyWhenExpanded
       testID="global-live-previews-card"
@@ -808,18 +834,20 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
           </View>
         ) : (
           visibleItems.map((item) => (
-            <LivePreviewRow
-              key={item.key}
-              item={item}
-              compactContext
-              brokerSupportsRetire={brokerSupportsRetireByHost.get(item.serverId)}
-              onOpenWorkspace={
-                !item.isOrphaned && (item.workspaceId || item.artifactAgentId)
-                  ? handleOpenWorkspace
-                  : undefined
-              }
-              testIDPrefix="global-live-preview"
-            />
+            <View key={item.key}>
+              <LivePreviewRow
+                item={item}
+                compactContext
+                brokerSupportsRetire={brokerSupportsRetireByHost.get(item.serverId)}
+                onOpenWorkspace={
+                  !item.isOrphaned && (item.workspaceId || item.artifactAgentId)
+                    ? handleOpenWorkspace
+                    : undefined
+                }
+                testIDPrefix="global-live-preview"
+              />
+              <PreviewDestinations item={item} />
+            </View>
           ))
         )}
       </View>
@@ -828,6 +856,7 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
 }
 
 const styles = StyleSheet.create((theme) => ({
+  destinations: { paddingLeft: theme.spacing[4], gap: LIST_ROW_SPACING },
   list: {
     gap: LIST_ROW_SPACING,
     paddingHorizontal: theme.spacing[1.5],
@@ -851,7 +880,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   headerActionButtonHoverable: hoverStyle(
     {
-      backgroundColor: theme.colors.surface2,
+      backgroundColor: theme.colors.hoverFill,
       color: theme.colors.foreground,
     },
     { color: theme.colors.foregroundExtraMuted },

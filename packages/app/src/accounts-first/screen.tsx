@@ -152,11 +152,11 @@ const SHARED_SIGN_IN = "Sign in once for this installation.";
 // Only while `codexHostRefresh` is off: Codex accounts then keep one sign-in per environment.
 const CODEX_PER_ENVIRONMENT = "Signs in on the Host.";
 
-/** "Connected as Claude 1." or the Host's own CLI sign-in with its plan. */
+/** "Connected as Claude 1." or "Connected as Codex on Host, pro plan." */
 export function connectedText(provider: AccountProvider, connection: ExistingConnection): string {
   if (!connection.isDefault) return `Connected as ${connection.name}.`;
   const plan = connection.plan ? `, ${connection.plan} plan` : "";
-  return `Connected through the Host's ${ACCOUNT_PROVIDER_LABELS[provider]} sign-in${plan}.`;
+  return `Connected as ${ACCOUNT_PROVIDER_LABELS[provider]} on Host${plan}.`;
 }
 
 function ProviderRow({

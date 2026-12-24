@@ -166,6 +166,12 @@ describe("keyboard-shortcuts", () => {
       action: "command-center.files",
     },
     {
+      name: "matches a bare slash to open search when nothing is taking typing",
+      event: { key: "/", code: "Slash" },
+      context: { focusScope: "other", commandCenterOpen: false },
+      action: "command-center.toggle",
+    },
+    {
       name: "matches question-mark shortcut to toggle the shortcuts dialog",
       event: { key: "?", code: "Slash", shiftKey: true },
       context: { focusScope: "other" },
@@ -446,6 +452,11 @@ describe("keyboard-shortcuts", () => {
       name: "does not keep old Ctrl+Shift+O open-project binding after rebind to Ctrl+O",
       event: { key: "O", code: "KeyO", ctrlKey: true, shiftKey: true },
       context: { isMac: false },
+    },
+    {
+      name: "does not open search with a slash typed into the message input",
+      event: { key: "/", code: "Slash" },
+      context: { focusScope: "message-input" },
     },
     {
       name: "does not match question-mark shortcut inside editable scopes",

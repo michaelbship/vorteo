@@ -36,7 +36,7 @@ vi.mock("@/components/sidebar-identity-footer", () => ({
 import { SidebarBottomFooter } from "./sidebar-bottom-footer";
 
 describe("SidebarBottomFooter", () => {
-  it("provides the same inset context and draws a top rule only when scrolling content sits above", () => {
+  it("provides the same inset context and draws no horizontal rules even when scrolling content sits above", () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -49,9 +49,9 @@ describe("SidebarBottomFooter", () => {
       ).toBe("4");
       expect(container.querySelector('[data-testid="mock-identity-footer"]')).not.toBeNull();
 
-      // Overflowing list above: renders the single top cut-line rule.
+      // Overflowing list above: scroll gradients replace horizontal rules, so no top rule renders.
       act(() => root.render(<SidebarBottomFooter topScrollRule />));
-      expect(container.querySelectorAll('[data-testid="sidebar-footer-top-rule"]')).toHaveLength(1);
+      expect(container.querySelector('[data-testid="sidebar-footer-top-rule"]')).toBeNull();
 
       // Already-padded sidebar container (like LeftSidebar): keeps the same effective inset without double-padding.
       act(() =>

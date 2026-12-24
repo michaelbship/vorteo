@@ -56,6 +56,7 @@ vi.mock("expo-router/react-navigation", async () => {
 vi.mock("@/appearance/provider", () => ({
   AppearanceProvider: ({ children }: { children: React.ReactNode }) => children,
   useThemePreviewActive: () => false,
+  useHeldDuringThemePreview: (value: boolean) => value,
   useThemePreview: () => () => undefined,
   useContributedThemes: () => ({ options: [], selected: null, select: () => undefined }),
 }));
@@ -83,10 +84,12 @@ vi.mock("@/components/ui/switch", () => ({
 }));
 vi.mock("@/contexts/toast-api-context", () => ({
   useToast: () => ({ show: vi.fn(), error: vi.fn() }),
+  useOptionalToast: () => null,
   ToastApiProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
 vi.mock("@/contexts/toast-context", () => ({
   useToast: () => ({ show: vi.fn(), error: vi.fn() }),
+  useOptionalToast: () => null,
   ToastProvider: ({ children }: { children: React.ReactNode }) => children,
   ToastApiProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
@@ -108,7 +111,7 @@ vi.mock("@/screens/settings/use-provider-detection", () => ({
   useSignInSources: () => [],
 }));
 vi.mock("@/screens/settings/automatic-primary", () => ({
-  PrimaryConnectionRow: () => null,
+  PrimaryConnectionSection: () => null,
   AutomaticEligibilityRow: () => null,
 }));
 vi.mock("@/execution-installation/primary-connection", () => ({
@@ -136,6 +139,7 @@ vi.mock("@/execution-installation/owner-access", () => ({
 }));
 vi.mock("@/execution-installation/policy", () => ({
   readExecutionInstallation: () => fixture.installation,
+  readRetiredExecutionEnvironmentId: () => null,
   findInstallationEnvironment: (_installation: unknown, serverId: string) =>
     fixture.installation.environments.find((item) => item.serverId === serverId) ?? null,
   installationDefaultServerId: () => "demo-host",
@@ -462,26 +466,21 @@ test("Settings › Profiles on an installation opens the one-list editor; add a 
   // Deep work gets a second model, Codex Astra, and then tries Astra first.
   await page.getByTestId("profile-library-row-shared-profile/claude/deep-work").click();
   await page.getByTestId("profile-library-add-model").click();
-  await page.getByTestId("profile-library-add-provider:codex").click();
-  // The new model's own page opens; it starts empty, not with the first (Claude) model's id.
-  await expect.element(page.getByTestId("agent-profile-page")).toBeVisible();
+  await page.getByTestId("flow-provider-codex").click();
+  await expect.element(page.getByTestId("flow-model-astra")).toBeVisible();
   await page.screenshot({ path: `${CAPTURES}-2-desktop-new-model.png` });
-  expect(page.getByTestId("agent-profile-page").element().textContent).not.toContain("fable-5.2");
-  // The sheet's footer lies below this viewport; press Cancel directly.
-  await act(async () => {
-    (page.getByTestId("agent-profile-cancel-button").element() as HTMLElement).click();
-  });
-  await expect.element(page.getByTestId("agent-profile-page")).not.toBeInTheDocument();
+  await page.getByTestId("flow-model-astra").click();
+  await page.getByTestId("flow-model-done").click();
   await expect.element(page.getByTestId("profile-model-1")).toBeVisible();
-  await page.getByTestId("profile-model-1").getByRole("button", { name: "Move up" }).click();
+  await page.getByTestId("profile-model-1-move").click();
+  await page.getByTestId("profile-model-1-up").click();
   await page.getByTestId("profile-library-save").click();
   await expect.poll(() => coordinator.librarySaves).toBe(1);
   const deepWork = coordinator.library.profiles.find(
     (profile) => profile.id === "shared-profile/claude/deep-work",
   )!;
   expect(profileModels(deepWork).map((entry) => entry.provider)).toEqual(["codex", "claude"]);
-  // Never the Claude model's id under Codex.
-  expect(profileModels(deepWork)[0]?.model ?? "").not.toBe("fable-5.2");
+  expect(profileModels(deepWork)[0]?.model).toBe("astra");
   expect(profileModels(deepWork)[1]?.model).toBe("fable-5.2");
   await page.screenshot({ path: `${CAPTURES}-3-desktop-two-models.png` });
 });
@@ -539,24 +538,15 @@ test("an empty list: Add profile creates the first profile, which becomes the de
   resetCoordinator();
   coordinator.library = { version: 2, profiles: [], defaultProfileId: null, aliases: {} };
   await openSettings("profiles", 1280, 900);
-  await expect.element(page.getByTestId("profile-library-empty")).toBeVisible();
+  await expect.element(page.getByTestId("profile-library-add-profile")).toBeVisible();
   await page.getByTestId("profile-library-add-profile").click();
-  await page.getByTestId("profile-library-add-profile:claude").click();
-  await expect.element(page.getByTestId("agent-profile-page")).toBeVisible();
-  // Locked to Claude: the form offers no provider picker.
-  await expect
-    .element(page.getByTestId("agent-profile-page").getByText("Applies to all claude accounts"))
-    .toBeVisible();
-  expect(
-    page.getByTestId("agent-profile-page").getByText("Provider", { exact: true }).query(),
-  ).toBeNull();
-  await page.getByRole("textbox", { name: "Name", exact: true }).fill("Reviewer");
-  // Only Claude's models are offered; choose one.
-  await page.getByTestId("agent-profile-page").getByText("Choose", { exact: true }).click();
-  await page.getByText("Fable 5.2", { exact: true }).last().click();
-  await act(async () => {
-    (page.getByTestId("agent-profile-save-button").element() as HTMLElement).click();
-  });
+  await page.getByTestId("flow-name").fill("Reviewer");
+  await page.getByTestId("profile-library-add-model").click();
+  await page.getByTestId("flow-provider-claude").click();
+  await expect.element(page.getByTestId("flow-model-astra")).not.toBeInTheDocument();
+  await page.getByTestId("flow-model-fable-5.2").click();
+  await page.getByTestId("flow-model-done").click();
+  await page.getByTestId("profile-library-save").click();
   await expect.poll(() => coordinator.librarySaves).toBe(1);
   const created = coordinator.library.profiles[0]!;
   expect(created).toMatchObject({ name: "Reviewer", provider: "claude" });
@@ -569,16 +559,11 @@ test("an empty list: Add profile creates the first profile, which becomes the de
   await expect.element(page.getByTestId("profile-library-editor")).toBeVisible();
 });
 
-test("deleting a profile nothing else uses, from Edit details, after confirming", async () => {
+test("deleting an unreferenced profile from the list after confirming", async () => {
   resetCoordinator();
   vi.stubGlobal("confirm", () => true);
   await openSettings("profiles", 1280, 900);
-  await page.getByTestId("profile-library-row-shared-profile/codex/fast-worker").click();
-  await page.getByTestId("profile-library-details").getByText("Name", { exact: true }).click();
-  await expect.element(page.getByTestId("agent-profile-page")).toBeVisible();
-  await act(async () => {
-    (page.getByRole("button", { name: "Delete profile" }).element() as HTMLElement).click();
-  });
+  await page.getByTestId("profile-library-row-shared-profile/codex/fast-worker-delete").click();
   await expect.poll(() => coordinator.librarySaves).toBe(1);
   expect(coordinator.library.profiles.map((profile) => profile.id)).toEqual([
     "shared-profile/claude/planner",
@@ -597,14 +582,9 @@ test("deleting the only profile, which is the default, goes back to the empty li
   };
   vi.stubGlobal("confirm", () => true);
   await openSettings("profiles", 1280, 900);
-  await page.getByTestId("profile-library-row-shared-profile/claude/deep-work").click();
-  await page.getByTestId("profile-library-details").getByText("Name", { exact: true }).click();
-  await expect.element(page.getByTestId("agent-profile-page")).toBeVisible();
-  await act(async () => {
-    (page.getByRole("button", { name: "Delete profile" }).element() as HTMLElement).click();
-  });
+  await page.getByTestId("profile-library-row-shared-profile/claude/deep-work-delete").click();
   await expect.poll(() => coordinator.librarySaves).toBe(1);
   expect(coordinator.library.profiles).toEqual([]);
   expect(coordinator.library.defaultProfileId).toBeNull();
-  await expect.element(page.getByTestId("profile-library-empty")).toBeVisible();
+  await expect.element(page.getByTestId("profile-library-add-profile")).toBeVisible();
 });

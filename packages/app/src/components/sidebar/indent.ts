@@ -1,7 +1,7 @@
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 
 /**
- * One sidebar hierarchy level. Root folders, projects, project folders with Standing and
+ * One sidebar hierarchy level. Root folders, projects, project folders with
  * Factory, and workspaces each step in by exactly this much, and drag depth projection, the
  * drop indicator and drop hit areas measure in the same unit.
  */

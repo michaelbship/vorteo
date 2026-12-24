@@ -8,6 +8,8 @@ import {
   type ControlSize,
 } from "@/components/ui/control-geometry";
 import type { Theme } from "@/styles/theme";
+import { useIsHairlineAffordance } from "@/appearance/shape";
+import { hoverStyle } from "@/styles/hover";
 import { DropdownMenuTrigger, type DropdownMenuTriggerProps } from "@/components/ui/dropdown-menu";
 import { useContainedControlSize } from "@/components/ui/control-size";
 
@@ -40,14 +42,16 @@ export function DropdownTrigger({
   const containedSize = useContainedControlSize();
   const size = sizeProp ?? containedSize ?? "md";
   const sizeStyle = size === "sm" ? styles.sm : styles.md;
+  const hairline = useIsHairlineAffordance();
   const triggerStyle = useCallback(
     ({ pressed }: { pressed: boolean }) => [
       styles.base,
+      hairline && styles.hairline,
       sizeStyle,
       pressed ? styles.pressed : null,
       disabled ? styles.disabled : null,
     ],
-    [disabled, sizeStyle],
+    [disabled, hairline, sizeStyle],
   );
   const labelStyle = useMemo(() => [styles.label, size === "sm" && styles.labelSm], [size]);
 
@@ -73,8 +77,10 @@ const styles = StyleSheet.create((theme) => {
       gap: theme.spacing[2],
       borderWidth: 1,
       borderColor: theme.colors.borderAccent,
-      backgroundColor: "transparent",
+      backgroundColor: theme.colors.dropdownTriggerBackground,
     },
+    // Hairline controls answer the pointer like the other framed controls.
+    hairline: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
     sm: geometry.buttonSm,
     md: geometry.buttonMd,
     pressed: {

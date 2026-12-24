@@ -58,6 +58,7 @@ const CLASSIC_DARK: PluginThemeContribution = {
   projectIcons: "color",
   font: "system",
   shape: PASEO_SHAPE,
+  affordance: "hairline",
 };
 
 const CLASSIC_LIGHT: PluginThemeContribution = {
@@ -88,6 +89,7 @@ const CLASSIC_LIGHT: PluginThemeContribution = {
   projectIcons: "color",
   font: "system",
   shape: PASEO_SHAPE,
+  affordance: "hairline",
 };
 
 // What a client without the optional theme fields can show: an approximation in eight colors,

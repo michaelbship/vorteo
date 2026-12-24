@@ -136,7 +136,7 @@ vi.mock("expo-router", () => {
   };
 });
 
-import { WorkspaceDefaultsSection } from "./workspace-defaults-section";
+import { NewThreadProviderSection, WorkspaceDefaultsSection } from "./workspace-defaults-section";
 
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
@@ -147,7 +147,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function mountSection() {
+async function mountSections() {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   await page.viewport(1280, 900);
@@ -159,24 +159,19 @@ async function mountSection() {
     root!.render(
       <QueryClientProvider client={client}>
         <WorkspaceDefaultsSection />
+        <NewThreadProviderSection />
       </QueryClientProvider>,
     );
   });
 }
 
-test("there is no default account to set or see, even with one stored", async () => {
-  await mountSection();
-  // The section itself is there, with its other settings.
-  await expect.element(page.getByText("Default environment")).toBeVisible();
+test("retires Default environment, Default account and per-account Default profile while keeping Suggest an existing workspace and New threads open on", async () => {
+  await mountSections();
+  await expect.element(page.getByText("Suggest an existing workspace")).toBeVisible();
   await expect.element(page.getByText("New threads open on")).toBeVisible();
+  expect(container!.textContent).not.toContain("Default environment");
   expect(container!.textContent).not.toContain("Default account");
   expect(container!.textContent).not.toContain("account for new workspaces");
-});
-
-test("there is no default profile per account to set or see, even with ones stored", async () => {
-  await mountSection();
-  await expect.element(page.getByText("Default environment")).toBeVisible();
-  await expect.element(page.getByText("New threads open on")).toBeVisible();
   expect(container!.textContent).not.toMatch(/default profile/i);
   expect(container!.textContent).not.toContain("Provider default");
   expect(container!.textContent).not.toContain("a default profile for each account");

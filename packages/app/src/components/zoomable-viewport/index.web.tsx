@@ -1,4 +1,4 @@
-import { getInterfaceScale } from "@/appearance/interface-zoom";
+import { useViewportZoomEvents } from "./zoom-events.web";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -43,7 +43,7 @@ function midpoint(points: ViewportPoint[]): ViewportPoint {
 }
 
 function distance(points: ViewportPoint[]): number {
-  return Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
+  return Math.max(1, Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y));
 }
 
 export function ZoomableViewport({
@@ -54,6 +54,7 @@ export function ZoomableViewport({
   fit,
   maxScale = DEFAULT_MAX_SCALE,
   minScale = DEFAULT_MIN_SCALE,
+  onSwipe,
   onPressOutsideContent,
   style,
   testID,
@@ -62,6 +63,8 @@ export function ZoomableViewport({
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const pointersRef = useRef(new Map<number, ViewportPoint>());
   const gestureRef = useRef<ActiveGesture | null>(null);
+  const lastTap = useRef<{ point: ViewportPoint; time: number } | null>(null);
+  const swipeStart = useRef<ViewportPoint | null>(null);
   const suppressClickRef = useRef(false);
   const transformRef = useRef<ViewportTransform>(FIT_TRANSFORM);
   const [viewport, setViewport] = useState<ViewportSize | null>(null);
@@ -92,16 +95,20 @@ export function ZoomableViewport({
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => reset(), [contentSize.height, contentSize.width, reset, viewport]);
+  useEffect(
+    () => reset(),
+    [contentSize.height, contentSize.width, reset, viewport?.width, viewport?.height],
+  );
 
   const zoomAt = useCallback(
-    (scale: number, focalPoint: ViewportPoint) => {
+    (factor: number, focalPoint: ViewportPoint, previousFocalPoint?: ViewportPoint) => {
       if (!fittedContent || !viewport) return;
       commitTransform(
         zoomContentAtPoint({
           transform: transformRef.current,
-          scale,
+          scale: transformRef.current.scale * factor,
           focalPoint,
+          previousFocalPoint,
           fittedContent,
           viewport,
           limits,
@@ -113,7 +120,7 @@ export function ZoomableViewport({
   const zoomFromCenter = useCallback(
     (factor: number) => {
       if (!viewport) return;
-      zoomAt(transformRef.current.scale * factor, {
+      zoomAt(factor, {
         x: viewport.width / 2,
         y: viewport.height / 2,
       });
@@ -123,152 +130,141 @@ export function ZoomableViewport({
   const zoomIn = useCallback(() => zoomFromCenter(1.25), [zoomFromCenter]);
   const zoomOut = useCallback(() => zoomFromCenter(0.8), [zoomFromCenter]);
 
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const activeCanvas = canvas;
-    function zoomWithWheel(event: WheelEvent) {
-      const hasModifier = event.ctrlKey || event.metaKey;
-      if (wheelActivation === "modifier" && !hasModifier) return;
-      event.preventDefault();
-      const bounds = activeCanvas.getBoundingClientRect();
-      const factor = Math.min(1.25, Math.max(0.8, Math.exp(-event.deltaY * 0.01)));
-      zoomAt(transformRef.current.scale * factor, {
-        x: (event.clientX - bounds.left) / getInterfaceScale(),
-        y: (event.clientY - bounds.top) / getInterfaceScale(),
-      });
-    }
-    activeCanvas.addEventListener("wheel", zoomWithWheel, { passive: false });
-    return () => activeCanvas.removeEventListener("wheel", zoomWithWheel);
-  }, [wheelActivation, zoomAt]);
+  const toLocal = useViewportZoomEvents(canvasRef, viewport, pointersRef, wheelActivation, zoomAt);
 
-  const beginPointer = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.pointerType === "mouse" && event.button !== 0) return;
-    if (event.pointerType !== "mouse") setHasTouchInput(true);
-    if (pointersRef.current.size === 0) suppressClickRef.current = false;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
-    const points = Array.from(pointersRef.current.values());
+  // Rebase whenever fingers join or leave. Never reuse a pinch distance with a new pair.
+  const rebase = useCallback(() => {
+    const pointers = pointersRef.current;
+    const points = Array.from(pointers.values());
     if (points.length >= 2) {
+      lastTap.current = null;
+      suppressClickRef.current = true;
       gestureRef.current = {
         type: "pinch",
         distance: distance(points),
         midpoint: midpoint(points),
       };
-      setIsDragging(true);
-      return;
+    } else if (points.length === 1) {
+      gestureRef.current = {
+        type: "drag",
+        pointerId: Array.from(pointers.keys())[0],
+        startPoint: points[0],
+        startTransform: transformRef.current,
+      };
+    } else {
+      gestureRef.current = null;
     }
-    gestureRef.current = {
-      type: "drag",
-      pointerId: event.pointerId,
-      startPoint: points[0],
-      startTransform: transformRef.current,
-    };
-    setIsDragging(transformRef.current.scale > 1);
+    setIsDragging(points.length > 0 && transformRef.current.scale > 1);
   }, []);
+
+  const beginPointer = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      if (event.pointerType !== "mouse") setHasTouchInput(true);
+      if (pointersRef.current.size === 0) suppressClickRef.current = false;
+      // A swipe can start before ResizeObserver measures the canvas. Use client
+      // coordinates at both ends and disqualify the whole gesture on a second touch.
+      swipeStart.current =
+        pointersRef.current.size === 0 && event.pointerType !== "mouse"
+          ? { x: event.clientX, y: event.clientY }
+          : null;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      pointersRef.current.set(event.pointerId, toLocal(event));
+      rebase();
+    },
+    [rebase, toLocal],
+  );
 
   const movePointer = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
       if (!pointersRef.current.has(event.pointerId) || !fittedContent || !viewport) return;
-      pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      const point = toLocal(event);
+      pointersRef.current.set(event.pointerId, point);
       const gesture = gestureRef.current;
-      const points = Array.from(pointersRef.current.values());
-      if (gesture?.type === "pinch" && points.length >= 2) {
-        suppressClickRef.current = true;
-        const nextMidpoint = midpoint(points);
-        const nextDistance = distance(points);
-        const panned = panContent({
-          transform: transformRef.current,
-          delta: {
-            x: (nextMidpoint.x - gesture.midpoint.x) / getInterfaceScale(),
-            y: (nextMidpoint.y - gesture.midpoint.y) / getInterfaceScale(),
-          },
-          fittedContent,
-          viewport,
-          limits,
-        });
-        const next = zoomContentAtPoint({
-          transform: panned,
-          scale: panned.scale * (nextDistance / gesture.distance),
-          focalPoint: {
-            x:
-              (nextMidpoint.x - event.currentTarget.getBoundingClientRect().left) /
-              getInterfaceScale(),
-            y:
-              (nextMidpoint.y - event.currentTarget.getBoundingClientRect().top) /
-              getInterfaceScale(),
-          },
-          fittedContent,
-          viewport,
-          limits,
-        });
-        gestureRef.current = { type: "pinch", distance: nextDistance, midpoint: nextMidpoint };
-        commitTransform(next);
+      if (gesture?.type === "pinch") {
+        const points = Array.from(pointersRef.current.values());
+        const next = {
+          type: "pinch" as const,
+          distance: distance(points),
+          midpoint: midpoint(points),
+        };
+        zoomAt(next.distance / gesture.distance, next.midpoint, gesture.midpoint);
+        gestureRef.current = next;
         return;
       }
       if (gesture?.type !== "drag" || gesture.pointerId !== event.pointerId) return;
-      if (
-        Math.hypot(event.clientX - gesture.startPoint.x, event.clientY - gesture.startPoint.y) > 3
-      ) {
+      const delta = { x: point.x - gesture.startPoint.x, y: point.y - gesture.startPoint.y };
+      if (Math.hypot(delta.x, delta.y) > 3) {
         suppressClickRef.current = true;
+        lastTap.current = null;
       }
       commitTransform(
-        panContent({
-          transform: gesture.startTransform,
-          delta: {
-            x: (event.clientX - gesture.startPoint.x) / getInterfaceScale(),
-            y: (event.clientY - gesture.startPoint.y) / getInterfaceScale(),
-          },
-          fittedContent,
-          viewport,
-          limits,
-        }),
+        panContent({ transform: gesture.startTransform, delta, fittedContent, viewport, limits }),
       );
     },
-    [commitTransform, fittedContent, limits, viewport],
+    [commitTransform, fittedContent, limits, toLocal, viewport, zoomAt],
   );
 
-  const endPointer = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    pointersRef.current.delete(event.pointerId);
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-    const remaining = Array.from(pointersRef.current.entries());
-    if (remaining.length === 1) {
-      const [pointerId, point] = remaining[0];
-      gestureRef.current = {
-        type: "drag",
-        pointerId,
-        startPoint: point,
-        startTransform: transformRef.current,
-      };
-      setIsDragging(transformRef.current.scale > 1);
-      return;
-    }
-    gestureRef.current = null;
-    setIsDragging(false);
-  }, []);
+  const endPointer = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (!pointersRef.current.delete(event.pointerId)) return;
+      const drag = gestureRef.current;
+      const start = swipeStart.current;
+      swipeStart.current = null;
+      if (
+        onSwipe &&
+        event.type === "pointerup" &&
+        start &&
+        drag?.type === "drag" &&
+        drag.startTransform.scale === 1 &&
+        transformRef.current.scale === 1
+      ) {
+        const dx = event.clientX - start.x;
+        const dy = event.clientY - start.y;
+        if (Math.abs(dx) > 48 && Math.abs(dx) > 2 * Math.abs(dy)) {
+          suppressClickRef.current = true;
+          onSwipe(dx < 0 ? 1 : -1);
+        }
+      }
+      if (event.type !== "pointerup") {
+        suppressClickRef.current = true;
+        lastTap.current = null;
+      }
+      rebase();
+    },
+    [rebase, onSwipe],
+  );
 
   const handleCanvasClick = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
-      if (suppressClickRef.current) {
-        suppressClickRef.current = false;
+      if (suppressClickRef.current || !fittedContent || !viewport) return;
+      const point = toLocal(event);
+      if (
+        !isPointInsideTransformedContent({
+          point,
+          transform: transformRef.current,
+          fittedContent,
+          viewport,
+        })
+      ) {
+        onPressOutsideContent?.();
         return;
       }
-      if (!fittedContent || !viewport || !onPressOutsideContent) return;
-      const bounds = event.currentTarget.getBoundingClientRect();
-      const isInside = isPointInsideTransformedContent({
-        point: {
-          x: (event.clientX - bounds.left) / getInterfaceScale(),
-          y: (event.clientY - bounds.top) / getInterfaceScale(),
-        },
-        transform: transformRef.current,
-        fittedContent,
-        viewport,
-      });
-      if (!isInside) onPressOutsideContent();
+      // Mobile browsers do not consistently emit dblclick with page zoom disabled.
+      const last = lastTap.current;
+      if (
+        last &&
+        event.timeStamp - last.time < 350 &&
+        Math.hypot(point.x - last.point.x, point.y - last.point.y) < 24
+      ) {
+        lastTap.current = null;
+        if (transformRef.current.scale === 1) zoomAt(2, point);
+        else reset();
+      } else {
+        lastTap.current = { point, time: event.timeStamp };
+      }
     },
-    [fittedContent, onPressOutsideContent, viewport],
+    [fittedContent, onPressOutsideContent, reset, toLocal, viewport, zoomAt],
   );
 
   const renderedCanvasStyle = useMemo<React.CSSProperties>(() => {
@@ -285,10 +281,10 @@ export function ZoomableViewport({
     }),
     [fittedContent, transform],
   );
-  // Touch keeps the controls shown. Otherwise the toolbar reveals itself through CSS while the
+  // Lightboxes and touch keep the controls shown. Otherwise CSS reveals them while the
   // root (canvas and toolbar together) is hovered or holds focus, which also survives modal
   // mounts that never deliver a pointer enter event.
-  const controlsVisible = hasTouchInput || touchControls;
+  const controlsVisible = Boolean(onPressOutsideContent) || hasTouchInput || touchControls;
 
   return (
     <View style={[styles.root, style]} testID={testID}>
@@ -296,7 +292,7 @@ export function ZoomableViewport({
         aria-label={accessibilityLabel}
         data-testid={testID ? `${testID}-canvas` : undefined}
         onClick={handleCanvasClick}
-        onDoubleClick={reset}
+        onLostPointerCapture={endPointer}
         onPointerCancel={endPointer}
         onPointerDown={beginPointer}
         onPointerMove={movePointer}
@@ -342,6 +338,7 @@ const canvasDomStyle: React.CSSProperties = {
   overflow: "hidden",
   touchAction: "none",
   userSelect: "none",
+  overscrollBehavior: "contain",
 };
 const contentDomStyle: React.CSSProperties = {
   flexShrink: 0,

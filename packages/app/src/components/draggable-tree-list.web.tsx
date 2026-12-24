@@ -32,6 +32,8 @@ import {
   type SensorInstance,
 } from "@dnd-kit/core";
 import { getEventCoordinates, isKeyboardEvent } from "@dnd-kit/utilities";
+import { LiftedDragCard } from "./drag-reorder/wobble-overlay";
+import { useDampedDragScroll } from "./drag-reorder/use-damped-drag-scroll.web";
 import { getDragActivationConstraints } from "./drag-reorder";
 import { useShallowStableRecord, useStableListenerRecord } from "./drag-reorder/stable-records";
 import type {
@@ -231,6 +233,7 @@ interface TreeItemProps<T> {
   renderItem: (info: DraggableRenderItemInfo<T>) => ReactElement;
   isActive: boolean;
   useDragHandle: boolean;
+  liftCard: boolean;
   layoutShift: number;
   registerNode: (key: string, node: HTMLElement | null) => void;
 }
@@ -242,6 +245,7 @@ function TreeItemInner<T>({
   renderItem,
   isActive,
   useDragHandle,
+  liftCard,
   layoutShift,
   registerNode,
 }: TreeItemProps<T>) {
@@ -289,9 +293,10 @@ function TreeItemInner<T>({
   const wrapperProps = useDragHandle
     ? { ref, ...attributes, onKeyDown: handleKeyDown }
     : { ref, ...attributes, ...listeners };
+  const row = renderItem({ item, index, drag: noop, isActive, dragHandleProps });
   return (
     <div {...wrapperProps} style={style}>
-      {renderItem({ item, index, drag: noop, isActive, dragHandleProps })}
+      {liftCard ? <LiftedDragCard active={isActive}>{row}</LiftedDragCard> : row}
     </div>
   );
 }
@@ -346,12 +351,15 @@ export function DraggableTreeList<T, P extends DraggableTreePlacement>({
   ListEmptyComponent,
   useDragHandle = false,
   touchActivation = "hold",
+  pickup = "atOnce",
   onDragBegin,
 }: DraggableListProps<T, P> & { treeDrop: DraggableListTreeDrop<T, P> }) {
-  const activation = getDragActivationConstraints(
-    useDragHandle && touchActivation === "hold",
-    DRAG_ACTIVATION_CONFIG,
-  );
+  const liftCard = pickup === "pressAndHold";
+  const { start: startDampedScroll, stop: stopDampedScroll } = useDampedDragScroll(pickup);
+  const activation = getDragActivationConstraints(useDragHandle && touchActivation === "hold", {
+    ...DRAG_ACTIVATION_CONFIG,
+    pickup,
+  });
   const keys = useMemo(
     () => data.map((item, index) => keyExtractor(item, index)),
     [data, keyExtractor],
@@ -428,6 +436,7 @@ export function DraggableTreeList<T, P extends DraggableTreePlacement>({
   }, [update]);
 
   const finish = useCallback(() => {
+    stopDampedScroll();
     const gesture = gestureRef.current;
     if (gesture?.frame != null) cancelAnimationFrame(gesture.frame);
     listenerRef.current?.();
@@ -438,7 +447,7 @@ export function DraggableTreeList<T, P extends DraggableTreePlacement>({
     setLayoutShift(0);
     latest.current.externalDrop?.onTargetChange(null);
     latest.current.treeDrop.onDragEnd();
-  }, []);
+  }, [stopDampedScroll]);
 
   useEffect(() => () => listenerRef.current?.(), []);
 
@@ -481,19 +490,25 @@ export function DraggableTreeList<T, P extends DraggableTreePlacement>({
         frame: null,
       };
       gestureRef.current = gesture;
-      const track = (pointer: PointerEvent) => {
+      const trackPosition = ({ x, y }: { x: number; y: number }) => {
         if (gesture.keyboardKey !== null) return;
-        gesture.pointerX = pointer.clientX;
-        gesture.pointerY = pointer.clientY;
+        gesture.pointerX = x;
+        gesture.pointerY = y;
         schedule();
       };
-      window.addEventListener("pointermove", track);
-      listenerRef.current = () => window.removeEventListener("pointermove", track);
+      if (liftCard) {
+        startDampedScroll(event, { onScrolled: schedule, onPointerMove: trackPosition });
+      } else {
+        const track = (pointer: PointerEvent) =>
+          trackPosition({ x: pointer.clientX, y: pointer.clientY });
+        window.addEventListener("pointermove", track);
+        listenerRef.current = () => window.removeEventListener("pointermove", track);
+      }
       setActiveId(activeKey);
       latest.current.treeDrop.onDragStart(activeKey);
       onDragBegin?.();
     },
-    [itemFor, onDragBegin, schedule],
+    [itemFor, liftCard, onDragBegin, schedule, startDampedScroll],
   );
 
   const keyboardCoordinates = useCallback<KeyboardCoordinateGetter>(
@@ -582,6 +597,7 @@ export function DraggableTreeList<T, P extends DraggableTreePlacement>({
         sensors={sensors}
         collisionDetection={collisionDetection}
         modifiers={DND_MODIFIERS}
+        autoScroll={!liftCard}
         onDragStart={onDragStart}
         onDragOver={onDragOver}
         onDragCancel={finish}
@@ -602,6 +618,7 @@ export function DraggableTreeList<T, P extends DraggableTreePlacement>({
                 renderItem={renderItem}
                 isActive={activeId === id}
                 useDragHandle={useDragHandle}
+                liftCard={liftCard}
                 layoutShift={activeId === id ? layoutShift : 0}
                 registerNode={registerNode}
               />

@@ -1,5 +1,870 @@
 # Vorteo changelog
 
+## 26.12.2300 - 2026-12-23
+
+Beta release fixing New Thread execution-node attachment on Hosts with linked nodes, profile library saves with inherited provider defaults or pre-existing broken worker links, and retired Dev connection sidebar state cleanup, alongside classic sidebar, hover-lift, Standing removal, Questions, Accounts, About & Help, and Profiles UI improvements.
+
+### Improvements
+
+- Dropped hard borders from floating panels and thread hover cards on classic themes and tinted the app-wide hover lift with each classic theme's own colour while keeping Strata unchanged.
+- Refined top-right header button spacing, folded card titles and hints, renamed Open questions to Questions with answered-thread markers, and added a full-view button for Questions.
+- Added a real gradient edge fade for collapsed messages, double-click inline renaming for folder sidebar rows on classic themes, removed the Host and Legacy container switches from profile settings, dropped redundant settings group headings while keeping Save changes in view on Profiles, reworded the account letter option as Usage tile letters, moved Notifications first on Chat & Input settings, gave About & Help its own settings section, and flattened Host & Updates.
+- Removed the Standing section from the sidebar.
+- Upgraded the Profiles page with profile search, richer rows (icon, primary model count, permission level), unsaved change indicators with Discard, legacy worker link removal, and drag-to-order linked nodes.
+- Simplified the Accounts page into one "When an account's plan runs out" card, moved gateway spending under Advanced, and moved Primary connection to Host & Updates (shown only while pinned).
+- Reorganized the profile settings page into an inline layout with Models before Permissions, Make default beside Save changes, toast save errors, and a single selectable card for Nodes; moved the Accounts info tip and Add provider / Add model gateway actions onto the Accounts title row; and showed each connected account's sign-in email on the Accounts page.
+- Polished classic sidebar themes with 1.1x font scaling, downward skeleton-to-loaded reveal animation, hover accordion arrows, theme-accent project icons, single-icon profile selector, fading hover row action menus, context-aware Expand/Collapse actions, right-click Unpin on pinned items, folder-style folding and focusing for parent threads, bare `/` search shortcut outside text fields, a bottom maintenance footer for folder tidy notices, skills card count only when expanded, and folder contents hover previews in both the expanded list and compact rail.
+
+### Fixes
+
+- Drop a retired installation connection's saved sidebar state. Retiring a Dev container left its project order, collapse state, folder placement and pinned entries behind, because sidebar hygiene deliberately preserves another host's keys for a paired host that is merely offline. A retired connection never reconnects to claim them, so its keys are now pruned at startup and the migrated project keeps one set of sidebar state instead of two.
+- An already-broken worker link on one profile no longer blocks saving edits to other profiles, while edits that newly break a referenced worker (such as dropping its model or adding a nested worker team) remain refused.
+- Profile library saves no longer fail with "Choose an existing worker with an explicit model and no worker team." when a supervisor's worker profile inherits its provider's default model.
+- New Thread works again on a Host with a linked execution node. When the thread also needed a new workspace, the Host lost track of which connection had asked and refused every profile with "Only a direct, password-authenticated owner app session can attach execution nodes to a thread."
+
+## 26.12.2201 - 2026-12-22
+
+Beta release adding darker Starship page and card surfaces (with distinct hovered and active tab chips) plus immediate retained-timeline history serving after idle release and resilient ACP session/load config handling.
+
+### Fixes
+
+- Opening an idle-evicted thread from a non-passive provider (such as Antigravity) now serves the daemon's complete in-memory retained timeline immediately instead of forcing a cold provider session reload.
+- Resuming an ACP session via `session/load` now preserves configuration options delivered by `config_option_update` notifications during load and no longer fails with `ACP session does not expose model configuration` when the loaded session omits `model` or `thinking` configuration options.
+
+### Live tweaks
+
+- Starship shows hovered and selected workspace tabs in different shades again.
+- Starship is less bright: the main background uses the former sidebar shade, and the sidebar and cards are a step darker.
+
+## 26.12.2200 - 2026-12-22
+
+Beta release bundling sidebar thread folders, restored docked Strata themes alongside streamlined core themes in a single-row switcher, zoom-safe hover panels, live model catalog discovery and harness update notices, indefinite sliding owner sessions with Non-dev fallback warnings, retired Dev container browser cleanup, and tab-hosted Files and combined Diff workspace views.
+
+### Fixes
+
+- Archiving the last thread in a Vorteo-made worktree no longer deletes files that Git ignores, such as a `.env`, a local database or notes. The worktree stays while it holds an ignored file that exists nowhere else. Installed packages, build output, caches, and copies that match the main checkout do not hold it back.
+- Built-in floating themes keep a single-row upper-left sidebar toolbar instead of wrapping icons onto a second row or stacked narrow navigation rows.
+- The composer profile selector pill now uses neutral active-theme surface and border colors (with theme-accent active popover controls) instead of green status colors.
+- Retiring a legacy Dev container now removes it from every browser's active host list reliably, even on devices that did not reload between container deprecation and retirement, and keeps retired container IDs from blocking folder Tidy readiness.
+- Updated partial browser test mocks in `profiles-on-installation.browser.test.tsx` and `folder-layout-settings.browser.test.tsx` to include `readRetiredExecutionEnvironmentId` and `getRetiredServerIds`.
+- Allow long approval button labels in installation review cards to wrap cleanly on narrow mobile viewports without overflowing card edges.
+- Update browser test mocks and layout setting expectations for the default tree-line sidebar rows and global pinned card.
+- Replace the bare completion text (`Saved 1 profiles`) with a clear success checkmark state showing the target model, properly pluralized profile and workspace summaries, and notice clearance status.
+- Pre-select only older same-family profiles for upgrade and show `Already on this model` inline for profiles already running the target release.
+- Avoid module-scope `styles.*` reads in `LabPageStatus` so Unistyles module-scope checks pass without materializing style proxies before theme load.
+- Set a non-privileged returning-owner hint cookie (`vorteo-lab-known`) and expose opt-in `liveDevFallback=1` metadata on `/api/installation/owner-access` so locked Lab tabs show the fallback warning without leaking Lab status to unauthenticated visitors.
+- With a theme that frames controls at rest, the counts in every card heading are flat again, and the sub-agent card's archive menu has the same frame and size as the buttons beside it.
+- Setting up the folder sidebar no longer holds the Host up when a Project has thousands of Spaces.
+- In a window too narrow to expand the sidebar, the folders on the collapsed rail are disabled and their tooltip says to widen the window, like the rail's other expand actions.
+- Replace manifest-membership checks with structural Claude model ID parsing so newly discovered releases automatically work for cross-account failover and per-family quota scoping.
+- Fix model upgrade matching for hyphenated Claude model versions and 1M variants so Review model upgrades recognizes same-family Claude profiles and workspace threads.
+- The nightly CI build job packs its output again. It still listed a protocol folder that the build no longer creates, so the archive step failed.
+- No folder sidebar toast covers a thread archive's Undo any more. Kept folders, failed names, errors and every tidy report wait for it, in the order they were asked for. A tidy toast still waiting behind it takes its own report.
+- The tidy dialog no longer stays invisible and stuck when opened while tidy cannot decide. It says why, can be closed, and lists the folders once tidy can decide.
+- "Undo last tidy" keeps its record when a daemon would not take a name back, so a second try can finish.
+- A folder dialog left open while the Host stopped filing threads no longer comes back when folders return.
+- "Undo last tidy" in Settings waits for the Host's answer and keeps its record when the restore is refused, so it can be tried again.
+- The sidebar toolbar's New folder opens the folder sidebar's own New folder where the Host files threads.
+- The tidy dialog closes, or shows the rows it skipped, as soon as its tidy has started, without waiting for the Host's answer. When another tidy was still settling, nothing is sent and the dialog stays as it was. While the rows it skipped are shown, it says Tidy is available again once the tidy just sent settles.
+- While Tidy cannot decide, the dialog says why: a tidy still settling, the sidebar's Host or a named daemon offline, a filter, or a set-up, instead of always "Still loading".
+- A test now stops a stylesheet from computing hex colours from theme values, which breaks those styles on web.
+- With several Hosts and one unreachable, the sidebar no longer stays on its loading state, and it follows the chosen Host's live answer.
+- The start sheet opened from a folder holds a send only while that folder was made on this device and has not reached the Host, the same wait a filing has. Other unsent sidebar edits, or a sidebar that is not yet synced with nothing queued, no longer hold it.
+- Settings' "Tidy folders" is offered only where the sidebar can show its dialog; elsewhere it says to close Settings and tidy from the sidebar.
+- The folder sidebar's notices, such as a folder kept or a tidy report, wait while a thread archive's Undo is still on screen.
+- Folder sidebar: a set-up, a new folder, a removal, an Undo and a folder move each travel alone, with an identity. Sending one again, late or twice, no longer brings a folder back, deletes it, or loses what it held; an Undo sent again after a second removal no longer revives the folder.
+- Folder sidebar: a device's saved order can only rearrange a folder's contents, never drop a thread or a folder from it. A thread's saved position goes only when the owner archives it.
+- A later daemon's Projects take their place in the folder sidebar by the saved Project order, instead of at the end.
+- A set-up or restore from anyone but the owner's app is dropped whole instead of turning into a new folder, a refusal or a rearranged order. A tree edit that changes nothing leaves a sidebar without folders as it was.
+- Folder sidebar: removing both folders of a stored loop keeps their threads; a malformed thread entry is dropped and can no longer block a removal; a list for a folder that is gone no longer stops a thread moving, and a thread named twice keeps its place; a removal counts unlisted child folders, and not junk entries, against the limit; a child whose new parent had no room is not made at the top instead.
+- An Undo of a tidy waits for the Host's answer, any name on its way and a folder set-up in progress. It puts back the names the tidy wrote and keeps the last-tidy record until the Host has answered the restore. A tidy that folded nothing shows its report without an Undo, and a report reaches a new toast when the tidy toast is gone.
+- A tidy never overwrites a thread's name the owner changed while the Host was answering.
+- Only one tidy or Undo runs at a time, and every folder list shares that count, so a second list cannot start a tidy while the first is settling.
+- The folder sidebar's tidy is offered only when every configured daemon is online and fully loaded, the sidebar's Host is online, at least one daemon is set up and no other tidy or Undo is still settling. When a configured daemon is offline and tidy would otherwise have folders to offer, the folder list says which daemon it waits for: "Tidy waits for {names} to come online."
+- The move dialog closes when its thread is archived or gone, and the new-folder dialog closes when its parent folder is removed. The preferred-place list, and the Starting place card, skip Spaces with no directory, and the list names the daemon when two share a label.
+- A refused folder set-up is kept for every refused daemon and retried only when that daemon or the sidebar's Host reconnects, so several refusals no longer alternate. A set-up that failed on this device waits the same way.
+- Filing a thread in a folder made on this device no longer hangs while the sidebar's Host is offline. The move is refused with the dialog's own words, and a filing that waited uses the thread as it is when written.
+- A thread label that is not text no longer stops the folder sidebar from reading its pin.
+- The collapsed folder rail no longer flashes today's rail while loading, and leaves By directory when a folder is chosen.
+- The folder sidebar and By directory scroll on the web and show the footer's cut line when they run under it.
+- The folder sidebar sets up whether it opens collapsed, in By directory or open.
+- No folder sidebar error covers a thread archive's Undo.
+- The folder sidebar and By directory hide a thread while its archive can still be undone, list threads from managed workspaces, and count only the threads they draw.
+- Under a project filter, folders keep their place names; the Demo's folder list follows the filter and draws no empty folders.
+- The Demo's folder list skips threads that belong to no Space when it works out which folders to draw.
+- Merging a directory on the Directories page works again when a record holds a subagent beside the thread that started it.
+- On a Host that files threads in folders, archiving an empty directory record from the Directories page asks the Host to check, under the record's lock, that it is still empty. If a thread arrived meanwhile, the page says the directory changed instead of archiving it.
+- The Demo's folder list matches today's Demo list by Space, so it keeps its folders, follows the project filter and takes today's order.
+- The Demo's folder sidebar lists its Projects in the same order as today's Demo list.
+- A folded project no longer shows the green Ready to review dot over workspaces whose finished threads only wait on someone else's review; it shows the Waiting hourglass, as the workspace rows do.
+- A workspace with one thread ready to review and another waiting on a review shows Ready to review instead of hiding the ready thread behind the hourglass.
+- A workspace whose newest thread is idle no longer reads Idle or Waiting while another of its threads is working, failed or needs input; the folded project shows the same.
+- A docked tab row's scroll fade ends in the row's own shade, a plugin logo no longer depends on how a colour is spelled, and declared card shadows show on iOS.
+- Plugin themes must declare opaque depth shades, a declared depth also sets the sidebar surface, and the remembered startup logo uses six-digit colours.
+- With a theme that declares depth, the supporting view cards in the card column take the workspace shade.
+- The web app no longer reports the browser's harmless "ResizeObserver loop" notice as an error. Real errors are still captured.
+- Pressing the realtime voice button while voice is turned off in Settings shows the reason as a toast instead of logging an error.
+- The overlay scrollbar skips updates that would not change anything.
+- The root error boundary logs the error and component stack as readable text.
+- Desktop chat shows one draggable divider beside the open right panel, including on hover. Close the panel to resize the conversation and composer together.
+- In a narrow window, an explicitly expanded sidebar that has no room for its controls shows the rail instead of an expanded sidebar whose More button cannot be reached.
+- Where a narrow window forces the sidebar rail, its Expand button and "Show project in sidebar" are disabled and say to widen the window, instead of doing nothing.
+- When the sidebar is filtered to hosts that return no projects, it names those hosts and offers All hosts instead of a generic empty message. While a selected host is still loading, the sidebar shows its loading rows.
+- The workspace Scripts button no longer shows a split-button chevron when the whole button only opens the Scripts menu. One script still runs directly from its own button; several scripts share one honest menu trigger.
+- Hide Merge when a directory has no threads to move from its secondary records.
+- A removal the Host refuses because the folder holds something the sender did not know of now also keeps the folder's saved order and its place in its parent, by dropping the order edits that assumed the removal.
+- Only the owner's app writes a whole folder record at an id the folder set-up derives from a workspace or a project, so a folder planted there cannot make the set-up pass it by.
+- The `folderId` argument of `create_agent` and `update_agent` says it applies on this daemon.
+- A removal the Host refuses now changes nothing about its folder: the clears of its order, pin, fold, place and archive that came with the removal are dropped too, so sending the same patch again is refused again instead of removing the folder.
+- A guarded removal is judged against the tree as the patch's own records and edits leave it, so a child or thread the same patch moves out no longer blocks it, and one it moves in does.
+- A record sent as a restore applies only while the folder is gone, so an Undo sent again cannot overwrite a rename made since.
+- Merging two waiting patches now gives what sending them in order gives: a later plain removal is not held back by an earlier guard, a rename before a refused removal is kept, and a restore that named no record does not lend its name to a later write.
+- A set-up's order under an unusual container name no longer fails.
+- A folder moved and then removed before either reached the Host hands its contents, and its forward, to the parent it was moved to.
+- A child and its parent removed in one patch are judged child first, so the result is the same however often the patch is sent.
+- An Undo sent again no longer puts back the order, pin, fold or place it carried when the folder already exists.
+- An accepted removal that only clears the folder's order still hands the entries to the parent, and a refused folder keeps its place when the patch rewrites its refused parent's order.
+- Merging: an earlier plain removal is not put behind a later guard or undone by a later stale record, and a rename is not lost to a later Undo that turns out to be stale.
+- The sidebar keeps an unfinished rename when a theme switches between the docked and floating frame.
+- Docked sidebar rows and framed toolbar buttons leave room for their boxes and gaps, so nothing is clipped at narrow widths.
+- On web, a theme that declares depth now shows its light cards' soft lift instead of having it clipped.
+- The desktop browser pane now tints the selected annotate or screenshot tool. The tint was invalid CSS and never painted.
+- The desktop browser pane's selected annotate or screenshot tool draws its icon in the theme's accent text colour, so it stays readable on the new selected tint.
+- A folder row in Add project no longer puts its Add button inside the row's own button on web. The row stays one press target, and the keyboard and screen readers get the row and Add as two separate buttons.
+
+### Tests
+
+- Three sidebar and maintenance browser tests run again with the setup the app provides: the query client for archiving with Undo and the menu button's safety dot, and the navigation names the filtered hosts' empty state now loads.
+- The browser tests' stand-in theme knows the status badge's own fill and border colors, so the neutral badge test checks them again.
+
+### Maintenance
+
+- Brought the folder sidebar and interface changes into the theme changes. A folder on the collapsed rail does nothing where the sidebar cannot expand, and task card actions keep both their test id and the theme's hairline frame.
+- Brought the layout settings together with the folder sidebar and interface changes. A thread row shown as a mark keeps its menu, pin marker and usage limit hint.
+- Let the browser test for installation profiles in Settings load again now that Settings holds the folder settings.
+- The worktree release now makes its last "no thread inside" check under the record's lifecycle lock, immediately before teardown. A thread that arrives just before the archive keeps the worktree, and nothing is archived or deleted.
+- A thread that reaches a worktree through a symbolic link now keeps it. So does a thread whose folder cannot be resolved.
+- The worktree release now judges threads against the whole worktree folder, counts live threads not yet stored, and passes the automation gate and setup stop that other teardowns pass. Two overlapping releases of one record no longer race.
+- A worktree release asked for while another runs is no longer lost: it runs once more when the running one finds a thread inside. A thread whose folder was deleted no longer keeps every worktree; only a folder that still cannot be placed does.
+- Code tidy-up: the merged pull request rule's "working or waiting" check takes one named state object instead of an optional flag.
+- Add the Host's check for releasing a worktree once its last thread is archived. Nothing calls it yet, and it stays off unless the Host files threads in folders.
+- The Host listens for archived threads at start-up and passes each one to the worktree release check. The thread folders setting stays off, so nothing is released yet.
+- The Host hears about a thread only when that call archives it. An internal thread, or one already archived, sends no notice. The merge watcher's own tests now supply the thread rule's dependency.
+- The Host can now hear when a thread is archived. Nothing listens yet.
+- The workspace restart end-to-end test also starts its own daemon with thread filing off, as the harness's daemons do.
+- With thread folders on, a merged pull request no longer archives threads in a protected or Factory-held worktree. It checks each thread again just before archiving it, with the open-question guard on.
+- With thread folders on, a merged pull request archives only its record's own threads. It keeps all of them while any thread in the whole worktree, a live thread not yet stored, or an internal child is working or waiting.
+- With threads filed in folders, a merged pull request archives the threads that work in its worktree, never while one of them is working or waiting. The worktree itself is released only by the check that follows the last thread's archive. Off unless the Host files threads in folders.
+- With thread folders on, a merged pull request archives its worktree's threads once. A thread the owner brings back or starts at the merged head is not archived again.
+- Test that the Host's startup clean-up of the sidebar file, which prunes deleted projects and archived workspaces, leaves every folder-tree key as stored. A guard in the same test fails when the protocol gains a stored sidebar key the test does not sort.
+- `applySidebarStatePatch` classifies a patch with `classifySidebarPatch`, which the app's queue calls too. A structural patch holds one kind and an `editId`; a mixed one, or one without an id, is refused whole with `SidebarStructuralPatchError` and the `rpc_error` code `sidebar_structural_patch_refused`. Each edit applies against the current tree, removals deepest first; the Host keeps every folder's entry in its parent's list and keeps the last 256 ids it applied (`appliedEdits`, Host-only). `dropEntries` deletes a thread's saved position, and an `initialize` drops every folder-tree key.
+- Deleted `canMergeSidebarStatePatches` and the merge table: a structural patch is never merged. Names, pins, folds, places and arrangements still merge by key.
+- Tests: the earlier merge-table and two-kind rows became mixed-patch refusals or were deleted; the remaining named rows carry an `editId`. One seeded test applies 2,000 sequences of 1 to 30 patches, with repeats and stale copies, and checks the tree's ten invariants after every step.
+- The Host judges a client's structural patch as sent: a mixed one is refused with the typed error before the store, and from anyone but the owner's app a set-up or restore goes whole while a create loses only its records at derived ids. A structural patch beside an empty clear of today's sidebar lists is mixed. The preview never takes a forward from a patch. `sidebarPatchRunsTreeSetup` answers no for a set-up already applied by its id.
+- One `newEditId` (`folders-view/state/edit-id.ts`) makes the id for every structural folder edit; the set-up, the tidy dialog, the folder list's controls and the sidebar's actions each had their own copy.
+- A folder-sidebar drop decides "offline" with the same check as filing a thread in an unsent folder: whether the sidebar queue can send to its Host now (`sidebarQueueCanSend`), instead of reading the Host's connection directly.
+- End-to-end daemons keep today's sidebar: they start with thread filing off unless a spec turns it on.
+- Archiving an empty directory record now says how many open terminals will close, says nothing when none will, and keeps the general warning when the count cannot be read.
+- The Directories page shows its disconnected, loading or empty message only when it has no directory to list, so known directories stay visible while the Host reconnects.
+- The Directories page offers Merge only on a Host that can move threads, never moves a subagent away from a starter that stayed, and stops at a disconnect. It never offers a protected, standing or busy record as empty, and says open terminals close when an empty record is archived.
+- The Demo end-to-end tests keep the folder sidebar's three known gaps visible as pending tests: checklist progress on a thread, project settings from a Project's folder, and focus on a Project.
+- The Demo end-to-end tests drive the folder sidebar the Demo now shows, and run without a daemon.
+- An archive request can ask the Host to archive a record only while it holds no unarchived thread. The Host checks inside the record's lifecycle lock, so a thread that arrives just before the archive is not archived with it. Nothing sends the request yet.
+- An archive request that carries both empty checks is refused before anything changes. An expected archive refusal is now logged as a refusal, not as a failure.
+- Bring the performance branch's main merge into the theme branch.
+- Test that `daemon.threadFolders: false` stops the Host advertising `threadFolders`; the test's session fake answers every method the server-info payload reads.
+- The model follows the coding standards: the tree's state type is derived from the protocol's, multi-field shapes are named, local functions are declarations, and the tests do not cast or branch.
+- Compute the translucent theme colours (blockquote text, diff row fills, a selected-tool tint and a busy-overlay style) once from the final palette, so web stylesheets read them by name.
+- Use the shared Unistyles test runtime for the attachment summary's theme reads and subscriptions.
+
+### Features
+
+- Name both new models directly in the sidebar release banner (for example, `Opus 5.6 & Sonnet 5.6`) instead of hiding the second release behind `+1`.
+- Add a **New releases** pill switcher and `New` descriptions inside Review model upgrades so multiple new models can be inspected and switched between directly.
+- Add in-modal **Skip & review `<next>`** / **Mark as reviewed** actions (and **Review `<next>`** on completion) when a new model is already upgraded or has no matching saved profiles, instead of leaving users on a disabled Apply button.
+- Auto-dismiss model release notices after applying an upgrade in Review model upgrades (including context-window sibling variants such as 1M models), while keeping unrelated new models visible until reviewed.
+- Add an official provider release notes / models documentation link inside Review model upgrades (with automatic support for per-model `releaseNotesUrl` / `docsUrl` metadata).
+- Make installation owner sessions effectively indefinite using a 400-day sliding window renewed on active page loads and bootstrap (throttled to at most once per day), while keeping explicit Lock revocation durable.
+- Add prominent lower-right Non-dev fallback warning indicators across every Lab fallback state (`locked`, `safe`, `slow`, `starting`, `down`, `local`) with clear explanations, recovery steps, and in-place **Unlock for Live dev** so browsers never silently sit on a stale static bundle.
+- Tidy's name choice shows its caption, "Name to keep", above the two choices.
+- A Space's folder in the folder sidebar offers that Space's own actions in its menu: Copy path, Copy branch name, Mark as read, Tag As, Import session and Archive, under the same conditions as the Space's row. Schedules, Protected, Move to project, Show setup and Open folder stay on the row. A Space hidden by a filter keeps these items, since its folder is still drawn.
+- Settings › Appearance › Sidebar › Folders has a Directories row that opens the Directories page for the sidebar's Host.
+- A thread's checklist mark in the folder sidebar keeps the same inset from the sidebar's edge as the row's other end controls, on phones and desktops.
+- The archive-Space shortcut works again for the open Space while the folder sidebar or By directory is drawn, and the Space folder's menu shows it beside Archive.
+- Move `Files` into the workspace `+` tab menu between `Terminal` and `Diff` with a master-detail `TreeRail` and `FilePane` preview split, and remove the desktop right-sidebar `Files` and `Changes` cards.
+- Upgrade the `Diff` (`working_diff`) tab to `combined` mode with a collapsible file-tree rail and `Commits` section.
+- Retire the static curated Claude model manifest so all Claude models and capabilities (fast mode, thinking options, defaults) are discovered directly from the live Claude Code harness and persisted on disk across restarts and offline periods.
+- Add automatic Host-side provider harness version checks across built-in and plugin providers with install-method-aware upgrade instructions and calm, dismissible sidebar and Settings prompts when a harness falls behind.
+- A Project's folder in the folder sidebar offers "Open project settings" in its menu, as today's project row does, and opens the same settings on the same Host.
+- The Host's worktree rules are on while it files threads in folders: archiving the last thread working inside a Vorteo-made worktree releases that worktree, and a merged pull request archives the worktree's threads. `daemon.threadFolders: false` turns both off with the folder sidebar.
+- Thread rows set to Status mark (Appearance, Layout) now also fades long Project and Space names at the row edge instead of ending them in an ellipsis, like the thread titles it already fades. Off unless set.
+- A thread in the folder sidebar shows its checklist progress, with the same mark and under the same settings as today's rows.
+- The folder sidebar's view is stored only on a Host that files threads, so an older Host never holds a write it cannot save.
+- Undo of a move from the picker also works for a thread filed by rule, before the thread's new label reaches this device.
+- Tidy folds first, then renames threads in order, reports names it could not change, and keeps the last Undo record on the device.
+- After a tidy that skipped some folders, the dialog no longer lists the folders it folded, and a blank name under Its folder must be filled in or unticked.
+- Threads in the folder sidebar are drawn with the existing sidebar's thread line, so they look and explain themselves the same way. The thread's place and its menu sit beside the line, outside its button, so pressing a control never opens the thread.
+- A daemon's Workspaces settings set where its new threads start when no folder names a place.
+- A thread started from a folder opens the start sheet titled New thread, starts in the folder's preferred place or one above it, says where the place came from, and is filed in the folder.
+- A project picked in the start sheet no longer carries to another daemon, and the Starting place card labels directories as the folder place dialog does.
+- The start sheet never claims a folder place it does not use, keeps a thread's folder label through retries and folder removals, asks for a directory instead of failing, and says when a Starting place was not saved.
+- A thread started from a folder waits until the sidebar has sent its folders, so its label never names a folder the Host has not stored.
+- A thread started from a folder browses files in the folder's place.
+- A folder setup the sidebar's Host refused is reported once, and is tried again after the next reconnect.
+- Show one save error for each daemon whose folder setup fails, whether the write was refused or failed.
+- Appearance › Sidebar has Tidy folders and Undo last tidy, and a dismissed tidy notice stays dismissed.
+- Opening a thread opens the folders above it in the folder sidebar, and writes nothing when they are already open.
+- Opening a thread reveals its folders once, never reopens a folder folded since, waits until the sidebar's Host files threads in folders, and also works from a thread's own page.
+- The folder sidebar has a collapsed rail with one entry for each top-level folder.
+- A folder rail entry whose place has no known name shows the folder icon instead of an empty initial.
+- A folder or thread move's Undo moves it back only while it is still where the move put it, and the move picker finds the top level by name.
+- The left sidebar draws the folder sidebar, By directory and the folder rail where the Host files threads, with one dialog host, drag and drop on the web, and Undo toasts that wait for a thread archive's own Undo.
+- Folders show the same status as the sidebar's own rows, and pinned threads are drawn first within their folder.
+- A folder row's Focus button, New button and menu sit beside the row, so pressing one never also folds the folder.
+- Focusing a folder of the folder sidebar follows the existing Focus rules: it stays focused while drawn and falls back to the folder it was in once removed.
+- A Project focused from the compact rail is shown as its folder whichever way the sidebar keys that Project.
+- A folder in the folder sidebar can be focused from its row's Focus button or its menu; the sidebar then shows only that folder, under a breadcrumb that starts at Top level.
+- Dragging in the folder sidebar files a thread in the folder it lands in, moves a folder with everything inside, or reorders a list, and a drop that can no longer be made says why and changes nothing.
+- A drag in the folder sidebar no longer leaves stray entries, carries a thread's subagents with it, respects pinned rows, and says why a drop could not be made instead of hanging. A structural folder move waits on the sidebar queue's own acknowledgement before reading where the folder ended up.
+- The folder sidebar opens the New, rename, move, preferred-place and tidy dialogs, offers Undo after a move or a tidy, says when the Host kept a folder that changed, and explains when edits are paused during setup.
+- Tidy renames threads only after the Host has answered, and only for folds it took, so a folder the Host kept never leaves its thread renamed.
+- Renaming a folder to its own name with spaces closes quietly, a stored preferred place that is no longer listed is still shown, and two quick Remove presses ask once.
+- The Demo's made-up Projects and Spaces are read for the folder sidebar the same way a real daemon's are.
+- The Demo's folder sidebar keeps a Project that has no Space yet, and reads the Projects folder the Demo advertises.
+- A thread filed in a folder made on this device is labelled only after the sidebar has sent that folder to its Host.
+- The client can ask a daemon that files threads to reuse the live workspace at a new thread's directory.
+- The command centre can show the folder sidebar by directory and back, where the Host files threads.
+- When the owner archives a thread from the app and the folder sidebar holds a saved position for it, the app deletes that position (`dropEntries`) once the archive succeeds, so an archived thread no longer counts as something its folder holds. Nothing is sent when the archive fails, when the sidebar host does not file threads, or when no saved order names the thread.
+- New layout setting, Thread order (Appearance, Layout): keep a workspace's threads most urgent first, or newest first so a thread stays where it was. One clock row in the sidebar's View menu switches to recent activity. Off unless set.
+- Define the wire shapes for filing a thread in a sidebar folder: the reserved `vorteo.folder-id` thread label, `thread:` entries in a folder's saved order, and optional sidebar records for a folder's preferred place, each daemon's starting place and the forward left by a removed folder. The `threadFolders` capability gates them.
+- Define the wire shapes for the folder sidebar's own tree: unscoped folders that hold threads, their order, fold, pin, archive and set-up records, a view-mode word, and a run-once set-up for each daemon (`createIfAbsent`) that only adds what is absent. One filing rule says where a thread shows: its own folder, else its workspace's, else its project's, else the top level. Places and forwards are settled across both kinds of folder, so the two may share an id. The earlier sidebar's records are never rewritten. Nothing uses any of this yet.
+- The Host files threads in sidebar folders. `create_agent` and `update_agent` take an optional `folderId`; a new thread started by an agent takes its starter's folder unless one is given. The folder label is reserved, so only the owner's app and the Host set it. Only the owner's app sets a folder's preferred place or a daemon's starting place. Daemons that keep sidebar state advertise `threadFolders`.
+- Add the app's model for filing a thread in a folder, with no screen yet. The app reads which folder a thread shows in with the protocol's one filing rule, so an empty folder label means the owner put the thread at the top and a thread with no label shows in the folder made for its workspace or project.
+- Moving a thread writes one label on the daemon that runs the thread and sends nothing to the sidebar host. It needs `threadFolders` on the sidebar host only, so a thread on an older daemon can be moved too; that daemon does not reserve the label, which is recorded as a known limitation. Once the folder sidebar's tree exists, only its folders are move targets.
+- Add the rule that decides where a new thread starts: the path picked in the start sheet, else the folder's preferred place, else the nearest folder above that has one, else the starting place of the daemon the sheet targets. A place on another daemon is passed over and reported, never used.
+- Nothing is written until the sidebar host's own state has arrived.
+- The app's sidebar cache carries the records for folders that hold threads both ways: preferred places, starting places, removed-folder forwards and the folder sidebar's tree. Each is left out until the sidebar host sends it, so a sidebar without them reads as before, and the stored cache needs no version step.
+- These records stay with the sidebar host that sent them. A host with no sidebar yet is not seeded with them from this device's cache, edits to them wait in a queue of their own that an earlier app version does not rewrite, and they are held, not sent and not reported as saved, while the host does not advertise `threadFolders`. Held edits go as soon as it does.
+- A malformed optional record in the stored sidebar cache is dropped alone instead of discarding the cache.
+- Plugin themes can suggest layout settings in an optional `layout` field. A suggestion applies only while the setting is not set on the device, and its row in Appearance says it is following the theme. The Strata themes suggest Dashboard, History and Schedules as icons, status marks on thread rows, newest-first thread order, press-and-hold dragging and the floating composer.
+- Plugin themes can set accent text, the sidebar hover, the active tab, the label on destructive buttons and the mark of a thread paused on usage. Each defaults to today's colour.
+- Plugin themes can dock their panels (`chrome: "docked"`) and give controls a quiet resting frame (`affordance: "hairline"`). Every existing theme keeps its look.
+- Plugin themes can declare five depth shades, from the window to the innermost card. Cards take the shade of their level. Themes without depth look as before.
+- Two new built-in plugin themes, Strata Dark and Strata Light: a docked frame, hairline controls and five depth shades.
+- The app's sidebar sync queue follows the folder tree's structural-edits rule: a patch with an `editId`, a folder sidebar set-up, an arrangement of the folder sidebar's order or dropped thread entries is sent on its own, and its answer is awaited before the edits queued behind it go. A structural edit's result depends on the tree when it runs, and a merge would keep only the later of two arrangements. Every other waiting edit still merges into one change, and folder edits a sidebar host cannot store yet wait in place without keeping ordinary edits behind them from being sent.
+- `editId` and `dropEntries` travel and wait with the other folder edits. The Host's `appliedEdits` record is kept in the app's sidebar cache and never sent.
+- A patch the sidebar host refuses whole (a structural patch holding two kinds, or one with no `editId`) leaves the queue: the app logs it, shows the host's state instead, and sends the edits behind it. No app sender builds such a patch; this keeps a bug from blocking every later edit. When the refused change was several merged edits, they are sent again one at a time, so only the refused one is taken out. While such a patch still waits, the app leaves it out of the state it shows, because the protocol's own apply refuses it the same way.
+- The answer the sidebar host gives to this client's own change is shown even when it carries the same revision, which is how the host answers a change it refused, stripped or had already applied. A folder sidebar set-up the host refuses is replaced on screen by the host's answer, and the sidebar reports "synced" only once it shows that answer. Reads and pushed states still apply only when newer.
+- New layout setting, Thread rows (Appearance, Layout): keep a thread line's state as a word, or show it as a mark alone on a tree line that lights for the open thread, with a thread's subagents as an outline. Off unless set.
+- Groundwork: a single-line title that fades at its edge instead of ending in an ellipsis, and a monochrome mark icon. Neither is used yet.
+- New layout setting, Dragging rows (Appearance, Layout): pick a row up as soon as it moves, or after a press and hold. Off unless set.
+- New layout setting, Composer on small screens (Appearance, Layout): choose Floating for a compact composer with a roomier draft area and a row of shortcuts to thread cards. Queue and Send appear when there is a draft, and Stop stays available while a turn runs. It applies at phone width, also in a narrow desktop window. Off unless set.
+- Groundwork for layout settings: a place for device settings that decide where things sit. None is registered yet, so nothing on screen changes.
+- In Appearance, the Layout section now follows Theme directly, ahead of Fonts.
+- Each layout setting in Appearance has its own Reset, which returns that one setting to not set and leaves the other layout choices and Content width alone.
+- New layout setting, Dashboard, History and Schedules (Appearance, Layout): keep Dashboard as a row and the global lists in the footer, or show Dashboard, History and Schedules as icons with Live previews and All open questions in a panel above the list. Off unless set.
+- A theme with `affordance: "hairline"` now frames the sidebar toolbar and footer buttons, the git split button and task-card icon actions at rest.
+- Provide the sidebar's By directory list and view mode.
+- Continue merging directory records when the Host refuses a move.
+- Read the directory tree from the current Host session.
+- Plan a directory merge around the oldest Space record.
+- Group saved Spaces and their threads by directory.
+- Add the Directories page with merge and empty-record archive.
+- Add the planner for "fold away folders that hold one thread": it replaces each confirmed folder with its thread, renames a thread only where the owner chose a new name, and returns what is needed to undo the fold. Nothing is folded without the owner's confirmation, and nothing calls it yet.
+- A folder is offered and folded only while every daemon that has threads is loaded and the stored tree shows nothing in it but the one thread. At confirmation a row is folded only if its thread and both names are still what the dialog listed; otherwise it is skipped and named.
+- A tidy is one arrangement per folded folder, saving the thread's position inside it, then one structural removal of every folded folder that names what each folder is believed to hold, so the Host keeps a folder another device filed into meanwhile. The thread takes its folder's place in the parent, also when it was filed there by rule alone; a removal the Host refuses leaves only the arrangement.
+- Undo is one restore with an `editId` and its parent's saved order as a hint, naming its folders in `restoreFolders`, then one arrangement per restored folder that puts its thread's position back. It undoes titles even when the folder is already back, keeps a title the owner changed again, and plans no title write a daemon would refuse: a thread that had no title and took its folder's name keeps that name.
+- Add the folder tidy dialog and notice. The picked folders have an announced checked state on web.
+
+- Show Untitled while preserving a thread title the owner has left unset.
+
+- The tidy dialog gives the tidy's structural removal a fresh `editId` when the owner applies it, as structural edits require, and the plan it hands on carries its patches as an ordered list for the caller to send in order.
+- Use the existing sidebar’s Space thread rows as the input to the folder sidebar tree, including threads from Spaces represented by a visible Space on the same daemon.
+- Add an exclusive switch for the folder sidebar, the existing sidebar and the loading state.
+- Add the one rule that decides which sidebar a device draws: the folder sidebar when the Host that keeps the sidebar says it can file threads, the existing sidebar for an older Host, and the Host's last answer while a reload waits for it. A Host that cannot be reached and was never asked gets the existing sidebar, drawn from what the device has cached, so loading always ends. A remembered answer that is not a plain yes or no counts as nothing remembered. It is a check of the Host's capability, never a setting. Nothing draws from it yet.
+- Remember the sidebar Host’s last answer on the device so a reload can select the sidebar while the Host reconnects.
+- Derive folder rows, roll-ups and directory marks from sidebar state, and connect folder actions to existing app writes.
+- Resolve where a new folder thread starts
+
+- Carry the daemon with the chosen directory so a pick stays bound to its original daemon.
+- Add the planner for the folder sidebar's one set-up: for one daemon at a time it makes a folder for each existing folder, Project and Space, in the order the existing sidebar shows them, so the first day looks like today. It writes to no thread and never changes the existing sidebar's records. A set-up is one structural edit with the `editId` its caller gives. The Demo's folder tree is built with the same planner. Nothing runs it yet.
+- One extreme value does not block the set-up. A Project or Space name longer than a folder name may be is cut without splitting a character, a directory the protocol would not accept is not stored as a preferred place, and a Space past the order limit gets no folder, because every folder has its place in its parent's list. A Space or Project given twice is set up from one whole record, and a Project whose key is a reserved word such as `constructor` works.
+- Wait for refreshed directories after reconnect, keep setup running for healthy daemons, and retry failed saves of the sidebar capability answer.
+- Set up the folder sidebar from the raw directory after connected daemons finish loading their Projects, Spaces and threads.
+- Add the folder sidebar's row model: the tree of folders and threads that is drawn, each folder's rolled-up state and thread count, and the rule for which rows show where work happens. Pure functions over the sidebar's stored tree and the threads; nothing draws them yet.
+- The header path, the reveal and the move destinations follow what the list draws: a thread restored by hand from an archived folder shows at the top everywhere, an archived folder is never opened or offered as a destination, and a cached folder stored under the wrong key does not stop the list.
+- A very deep chain of folders, or of subagents under one another, does not stop the model: the tree, the flat list, the roll-up and the icon rule are built without recursion. A thread whose place is not known yet does not cost its folder the place icon, and a pinned subagent comes first among the subagents of one starter.
+- Keep known urgent folder states visible, surface unexpected setup errors and avoid repeated place lookups.
+- `canMergeSidebarStatePatches` says whether two waiting sidebar patches may be merged. A queue sends the others one after the other: those with a set-up, those after a guarded removal, and those with a restore.
+- Add the folder preferred-place editor
+- Add the move-to-folder picker and undo. The picker checks that the destination still exists and waits for a thread's move before offering Undo. The search field uses the same typed web outline width as the shared picker. The selected destination is announced on web.
+
+- Verify move and Undo through a typed action port.
+
+- Use the sidebar's drawn parents for move destinations. Choosing a thread's current folder records the choice without offering Undo.
+- Connect folder rows to the updated filing and collapse actions, keep the sidebar usable when its Host is unreachable, and hold tree edits while setup is saving. The set-up of a daemon carries a fresh `editId` for each attempt, as structural edits require; the Host's set-up record still makes a second attempt change nothing.
+- Define the actions in a folder menu
+- Add the folder menu, New button and folder name dialogs. A failed removal prompt reports back to the sidebar
+
+- Verify the New button requests with typed callbacks.
+- Add three small rules of the folder sidebar's model: a thread's location (the folders it is filed under and the place it works in), the collapsed rail's entries (the top-level folders with the icon each row leads with), and the folders to open so that a thread shows. Nothing draws from them yet.
+- Draw folders and threads in a single list with folder counts, status marks, place icons and slots for the New button and menu.
+- The folder sidebar's tree is guarded against late and competing writes. A set-up is applied before the rest of its patch, so a folder it makes and the same patch removes is removed like any other. A whole-record write for a removed folder is dropped unless the patch names it in `restoreFolders`, which only the owner's app may send. `treeFolderEdits` sets single fields, so a late rename cannot undo a newer move. `removeExpecting` lets a removal name what the folder is expected to hold; the Host keeps the folder when it holds a child folder or a thread the sender did not know of.
+- The Host side of the folder sidebar. Before the first set-up of the folder sidebar is written, the Host keeps a dated copy of the sidebar file. Only the owner's app, signed in as the owner, on the socket that sent the request, runs the set-up, marks it run, archives a folder or files a thread directly; no client writes a removed folder's forward. A new thread can ask to reuse the live record of its directory instead of making another (`reuseDirectoryRecord`). One Host configuration line, `daemon.threadFolders: false`, stops the Host advertising `threadFolders`, which brings the earlier sidebar back for that installation with its data unchanged.
+- A thread put at the top level keeps that choice: an empty `folderId` on `create_agent` records it, and a subagent of a thread at the top level starts there too. A subagent takes the folder its starter was last saved in.
+- `create_agent` refuses a `folderId` for a thread on another daemon with a plain message.
+- Sidebar order lists the Host builds are bounded before saving, the repaired state is checked as a reader checks it, and a stored file with one list over the limit is read instead of refused, so no edit can leave the sidebar unreadable. A set-up sent again writes nothing.
+- Retry setup after local failures, wait for fresh owner directories, and preserve the latest sidebar Host answer across startup.
+- Add the folder sidebar's owner actions as typed patch builders: new folder, rename, remove, move a folder with its contents, re-file a thread, pin, collapse and set a preferred place. Nothing calls them yet.
+- Every structural edit follows the protocol's rules for structural edits: one patch of one kind, with an `editId`. A new folder is a create with its parent's saved order as a position hint; a removal sends no order; moving a folder to another parent is a `parentId` edit with the destination's order as a hint. Moves, reorders and new folders send only the destination's saved order, built from the saved list as an arrangement, so threads on a daemon that is not loaded keep their places.
+- A rename is a field edit, so one that arrives late never brings a removed folder back or undoes a newer change. A removal says what the folder is believed to hold, so the Host keeps a folder another device filed into meanwhile.
+- The actions decline an edit the Host would refuse instead of writing it: a folder moved inside itself, a name longer than allowed, a preferred place with a blank daemon or an unusable path, a new folder whose id is taken. A container already at the order limit takes a move and leaves the row unplaced, and dropping a row before itself leaves the order alone.
+- Moving a thread writes its label on its own daemon first and reports whether it was stored: a refused move does nothing, a failed one passes its error to the caller, and the thread's place in the folder's order is saved only once the label is stored. Choosing a folder by name is stored on the thread even when the thread already shows there by rule; a drag inside one folder only reorders.
+- A theme with `chrome: "docked"` now shows panels flush with 1px lines: the sidebar as two framed boxes, the settings column, card column, tab row and page headers. Every control stays where it is.
+- With a theme that draws a docked frame, the buttons of compact headers are squarish outlined frames inside full-size touch targets, in place of the round islands. Other themes are unchanged.
+- Classic Dark and Classic Light frame clickable controls at rest (`affordance: "hairline"`).
+
+### Improvements
+
+- Integrate PR #1133 (interface settings, sidebar marks, and unfinished status), PR #1135 (sidebar thread folders and auto-archive safety), PR #1115 (docked frames, depth, and Strata themes), and PR #1118 (optional layout settings and theme suggestions) cleanly onto current `main`.
+- Dragging a row in the folder sidebar follows the Dragging rows setting.
+- The folder sidebar follows the Thread order setting. With Newest first, a folder's threads run newest first, or by recent activity from the View menu's clock. Pinned threads still come first. By directory follows the same setting.
+- The folder sidebar follows the Thread rows setting. With Status mark, a folder's threads hang off a tree line and show their state as a mark, the thread on screen is lit, and long folder names fade at the edge. By directory follows the same setting.
+- With no Thread order set, a folder's threads keep coming most urgent first after you drag, move or file one. Only the thread you drag keeps its spot. Before, any such change fixed the order of the whole folder.
+- A dragged thread now lands exactly where the line showed when you drop it just below another thread you placed. The threads you placed also stay where they are when you make, move or remove a folder beside them.
+- Dropping a thread on the row of the folder it is already in lets it sort again.
+- With Thread order on Newest first, a thread you drag in the folder sidebar keeps the spot you put it in, and every other thread keeps sorting around it. Moving, filing or starting a thread, or arranging folders, no longer stops the others from sorting. To let a dragged thread sort again, use Move to folder and choose the folder it is in.
+
+### Live tweaks
+
+- feat(open-questions): remove Next button and answered-question chip from right-hand card
+- style(ui): make classic menus and tooltips borderless with contrasting popover fill and align sidebar hierarchy lines to neutral icons
+- Render SidebarNavRows and SidebarGlobalCards together at the top of the sidebar and omit global cards from the main sidebar bottom footer.
+- Use soft surface tiers and transparent card/panel/tab/composer/button borders on all 6 core themes while keeping Michael's plugin themes unchanged.
+- style(themes): lower classic theme surface contrast, unify user messages, and remove queued media borders
+- Restored contributed plugin themes (Strata Dark, Strata Light, Classic Dark, Classic Light) as selectable pills with hover preview inside ThemePreviewGrid in Settings and the sidebar Appearance menu.
+- Restored full-row CSS hover fills and active/selected row highlights across folder rows, folder thread rows, and standalone sidebar thread lines.
+- Removed the inline project badge and folder-move button from folder sidebar thread rows, restored the hover-revealed triple-dot actions menu with tooltip and full workspace/thread actions, and moved Move to project (with current project badge and name) and Move to folder inside it.
+- feat(themes): remove classic, scriptorium, midas, and neon themes and show core and strata rows
+- Fixed tooltip text overflowing its rounded frame when TooltipText sits beside an icon in a row or holds long unbroken strings.
+- Strata Light and Strata Dark have their original look back: the sidebar in framed sections, project icons beside threads, hairline controls and the original card, menu and hover colours. The other themes are unchanged. The theme switcher shows all five themes in one row with only the title in the tooltip, and Settings always leads the ⋮ menu so previewing a theme no longer moves the row.
+- Default sidebarRows to mark across all themes and move hover/selected surface fills onto ThreadOutlineRow's full-width container including trailing marks.
+- Move desktop SidebarNavRows and SidebarGlobalCards into listTopComponent so Dashboard, History, Schedules, Pinned, Live previews, and Open questions scroll with folders and threads without a divider.
+- style(cards): align right-edge card header buttons flush to card edge with no outer margin
+- The panel that opens beside a sidebar row stays inside the window when Interface zoom is above 100%, and scrolls when it is taller than the window.
+- Show a ChevronsUp scroll-to-top button next to Use compact sidebar when any sidebar list is scrolled down, smoothly and rapidly returning to y=0.
+- Prevent partial unhydrated agent maps from promoting orphaned subagents into top-level sidebar threads during startup, track pending host directory loads accurately, and render pulsing sidebar skeletons until connecting hosts hydrate.
+- Pass includeGlobalCards=false in Settings SidebarBottomFooter and synchronize Settings desktop sidebar width and resize handle with panelStore.sidebarWidth.
+- Replace the multi-account hover text list in SidebarFooterQuota with a simple Connected accounts tooltip so users click to inspect full details.
+- fix(chat): restore central conversation column drag resize handle while the right panel is open
+- Add GlobalPinnedCard as an expandable/collapsible GlobalCard at the top of the sidebar beside Live previews and Open questions (collecting pinned folders, workspaces, and threads, and avoiding duplicate inline Pinned in LeftSidebar), and align GlobalCard sidebar row title font size (fontSize.base) and left inset (SIDEBAR_ROW_INSET) with Dashboard, History, and Schedules.
+- Moved History and Schedules out of the expanded left sidebar toolbar into matching navigation rows directly beneath Dashboard.
+- Move Nodes out of the collapsed bottom section into a left-hand desktop column beside Profiles/Manual on the right, restore BrowserAccessCard at the foot of the right column without duplicating Chrome in Manual, and fix Combobox desktopOverlayWeb absolute positioning so top-start nested selects open in viewport.
+- feat(workspace): remove upper-right scripts run button and keep scripts in the workspace menu
+- Place Search immediately right of Use compact sidebar and render scroll-to-top right of Search.
+- style(projects): keep project icons neutral in classic themes and colourful in Strata themes
+- Remove default backgrounds/borders from the composer profile selector pill, touch dictation button, and mobile queue button so only the primary send action has a resting fill, and shorten the touch profile selector trigger height from 44px to 36px.
+- Restore visible hover states on composer buttons (attachment, dictation, realtime voice, queue/send, stop), add CSS hover states to the unified profile selector trigger and all interactive controls inside its popover, and replace invisible surface2/surface1 hover fills with interactionHighlight across impacted cards, menus, comboboxes, and controls.
+- Update starship-light palette and swatch to Michael's Strata Light colors while keeping Starship's soft core surfaces.
+- Eliminate right-edge gap with TrailingActionScrim hover overlay on folder and thread rows; restore WorkspaceHoverCard with merged thread details.
+- Add collapsedTitle to CardDisclosure, show titles and count chips adaptively in collapsed tiles, set collapsedTitle='Skills' on Setup & skills, and shorten Journal narrow unread label to the count.
+- Eliminate horizontal rules across SidebarSeparator, SidebarSectionRule, SidebarFooterBlock, RailRule, DesktopSidebarSections, SidebarHeaderRow, mobileToolbarBand, and Settings modeHeader while keeping invisible drag-resize grips intact; scroll fade gradients denote scrolling sections.
+- Use FolderInput leading icon on Move to project and render the project badge right before the project name.
+- feat(settings): remove Follow system button from theme picker
+- Move horizontal inset inside TaskCardHeader, drop outer header padding so collapsed cards match highlight height, and match highlight borderRadius to theme.shape.panelRadius.
+- Moved the top-level New (+) button into the left sidebar toolbar in place of Settings, placed Settings as the first item in the top-right overflow menu, made folder row + buttons directly create a new thread, and added New folder at the top of each folder's triple-dot menu.
+
+### Interface
+
+- On a phone with the keyboard open, "Open menu" and other controls respond to the first press. The layout used to move back as soon as the editor lost focus, so the release landed on something else and the press was lost.
+- An idle thread with open tasks and nothing confirmed to wake it shows Unfinished, a quiet short list, in the sidebar, the hover card and the status key. A workspace or project folds it in just above Idle.
+- Waiting means a confirmed wait: an unfinished Review item, an open task an owner question blocks, or a thread its creator is watching to finish. A blocked task alone shows Unfinished.
+- A held workspace names the account that ran out and when it resets, as a thread row already does: in the workspace's hover card on desktop, and on the held clock's own hint where no hover card is shown. The account and reset come from the hold the Host reports for the workspace, so a workspace shown as held only through one of its threads may show the plain word.
+- The Vorteo update item in the sidebar, below Open questions, uses full bordered buttons for Install after work, Install now and Details, 44 points tall on touch screens and 32 on desktop, instead of small text links.
+- The Threads card offers Archive failed and Archive all stopped beside Clear finished, each after a confirmation that lists the threads. Only this thread's own finished or failed workers are archived; another thread of the workspace, the open thread, and any worker that is working, waiting, held, or has unfinished workers below it are kept. The host decides each archive when it makes it, so a worker that changed after the confirmation is kept and reported. A host without the bulk archive does not offer it.
+- Thread text can be selected across paragraphs, Markdown blocks, messages and expanded tool output in the browser, and copied as clean text without controls or times. The thread keeps selected rows mounted while it scrolls, extends the highlight while the pointer stays past the edge, and ends a drag released outside the thread.
+- Phone builds with the new native text layout module add selection handles that span rows, including visible Markdown, code and table cells. On Android, copying code skips line numbers and language labels. Older builds keep selection inside one text view.
+- The sidebar's System button reads "System" with a calm mark while only decisions wait for you (a Vorteo update to approve, a restart or an instruction to approve, jobs with nothing failed), and "System needs attention" with the warning icon when something has failed or is in recovery. Both open System health; the collapsed rail shows the same two marks.
+- Settings has ten sections in four groups: AI (Profiles, Accounts, Voice), Work (Projects, Nodes, Tools & Skills), This device (Appearance, Chat & Input, Host Connection) and System (Host & Updates). Account order and "New threads open on" sit under Accounts; installation identity and one Advanced group sit under Host & Updates; the retired Default environment row is gone, and its stored value is left untouched.
+- Each desktop Settings section opens on its own page. The section list folds away on narrow windows, and search still finds settings across every section.
+- A supervised worker in bypass mode that a safety check stops reaches All open questions at once, and the thread that started it, its workspace and project show Needs input.
+- Approval cards show a safety check's reason in a warning callout and a `Deletes:` finding in a danger callout.
+- On a phone, a "Stopped by safety check" bar jumps to the approval, and the closed sidebar menu button shows a dot while a safety stop waits.
+- The right-hand panel keeps the width you drag it to and its open or collapsed state across every workspace, thread switch and reload, instead of resetting per workspace.
+- Edit project has a colour picker on hosts that save project colours. The project's lettered badge uses its saved colour; built-in themes still draw project icons in grey, and a theme that asks for colour project icons shows it.
+- Project colours survive reloads: cached rows written before colours existed are fetched again once, and cached threads stay.
+- Any top-level thread can be pinned from its sidebar line: right-click on the web, long-press on touch. Pinned threads are listed in the Pinned section after pinned workspaces, each with its own state, and a pinned line shows a pin where it lives. A thread whose parent is in another workspace, archived or missing can be pinned too.
+- Settings, Browser title bar, recognises full screen and says how to reach the title bar arrow in the installed app window.
+- A basic installed app window (one installed while the manifest was unavailable) is told to reload, close and reopen Vorteo from its app icon. Each state has its own short status word instead of "Not available".
+- When a thread folds finished work into one line, the line says how many commands failed, as in "Ran 4 commands (1 failed)", so a failure shows without opening the group. Every supported language has the wording.
+- The Threads card header shows what its rows need, most urgent first (Needs you, Failed, Working, Waiting, then a muted done count), instead of a finished-over-total fraction; a folded card keeps the two most urgent. Waiting rows show the hourglass with the reason on hover; Needs you and Failed rows sort oldest first.
+- Journal, Background work, Previews, Goal, Queue, Build queue and the global cards use the same header pills.
+- Card headers no longer overlap in a narrow right panel: the strip drops its muted count and shortens labels before it would crowd the title or the buttons.
+- In All open questions, a short, clean tool command (at most 4 lines and 220 characters, not blank, with no hidden or control characters, and nothing else in the request) is shown in full at once with Accept ready. Longer or escaped commands still have to be expanded and read to the end before Accept appears.
+
+### Documentation
+
+- The README's Power Tools list describes the folder sidebar: threads in folders by default, the first set-up in today's order, moving threads and folders, Tidy, By directory and Focus.
+- The design guide gains a Settings controls table: one platform pattern for each common task (browse, open, add, edit, reorder, delete, confirm, toggle, pick, enter, adjust, find, return, save), with the drag handle on the far left of a row and Delete on the far right.
+- The design guide gains two button rules: a down chevron only where it opens a separate menu (one honest button when the whole control opens one menu), and one toggle mechanism per kind of surface.
+
+### Changes
+
+- Agents name a folder only when they create a thread. `update_agent` no longer takes `folderId`, and `create_agent`'s `folderId` has no description, so the agent tool catalog stays within its size limit. The owner's app still moves any thread.
+
+### Host
+
+- Each project keeps a saved badge colour from a ring of 20: new projects get the next free colour in order, existing projects are given colours once in the order they were created, and the owner can pick a colour or return to the automatic one with `project.color.set`. When the owner picks a colour another project holds automatically, that project moves to a free colour; a colour the owner chose is never moved.
+- Host and Dev keep the same colours through project sync (an owner's choice wins over an automatic colour, the Host wins ties); an older daemon is never sent colours.
+
+### Changed
+
+- **Behaviour change:** closing a thread's tab no longer archives the thread. The tab closes and the thread stays in the sidebar; the close button's tooltip says so.
+- Archive a thread from its sidebar menu (right-click, or long-press on touch). The line leaves the sidebar at once, a toast offers Undo for five seconds, and the archive is sent only when that time ends. A running thread asks first, and a thread that starts working during the five seconds asks again; the host refuses rather than interrupts work nobody confirmed. When the host finds work the app did not see, such as a running worker below, the owner is asked and can archive anyway. Archiving several threads in a row keeps every Undo: the newest toast undoes them all. An archive the host refuses brings the line back with a message that names the thread and the reason.
+
+## 26.12.2000 - 2026-12-20
+
+Beta release 26.12.2000 ships web startup performance and idle-work reductions, addressable browser and Computer Use host tools, Metro transform cache reuse across approved Host web exports, Lab `live/main` alignment, Dev container retirement workspace preservation, and Waves 1 through 4 (usage-aware account recovery and provider sign-in, profile permissions and Node access with the unified composer, thread lifecycle locks, folder import, and Rewind, and open questions with answer media, escalation, and build queue views).
+
+### Fixes
+
+- Creating a workspace whose first agent has no tools is refused on a Host that does not advertise tool access support, as creating such an agent already was. Before, the request was sent, and an older Host would have started the agent with every tool.
+- Made prose question auto-extraction opt-in (`questionExtraction.enabled === true`), enforced lean tool-less extraction with close-aware concurrency slot retention, excluded import-held threads from both prose extraction and supervisor question triage, and documented `COMPAT(questionExtraction)`.
+- Lifted import holds on unloaded stored threads directly without waking provider sessions, pre-filtered and capped host folder probes in folder import listing, and settled pending first-thread naming promises on failed workspace or agent creation.
+- Added the missing Chinese `#thread-names` section to `public-docs/metadata-generation.zh-CN.md` and added `observePreviewChanges` to the mock client in `inline-artifact.browser.test.tsx`.
+- Fixed stored-thread profile switch and update ordering, ran switch access-ceiling admission before launch skill-catalog probing, allowed v2 shared profiles to remove the last model of their legacy ID provider, blocked unattended modes on unverifiable providers under narrower permission levels, fixed relative symlink resolution in skill link cleanup, and tightened Codex chat-only feature denials against Codex 0.179.0.
+- Fixed Google/Antigravity rollover reading freshness across its 5-minute poll floor, disabled unsupported gateway rollover edits on routed container daemons while surfacing next-model errors, made `grok_x_search` opt-in by default, fixed canonical `--cwd` paths on macOS, and rejected deletion of built-in providers before checking refresh state.
+- A top-level `create_agent` call that names a saved profile no longer has to name a provider as well: it may leave the provider out, or repeat the profile's provider or account. A call without a profile still needs a provider/model pair, and a bare provider without a profile is still refused.
+- Declared `supportsAgentProfileNodeAccess` on the `owner-account-pick` browser test fake client so draft node-access launch checks resolve cleanly.
+- A thread another thread starts detached, or as a confirmed lead, on a profile that selects Nodes no longer keeps a Node its caller lost while the new thread's provider was starting. Registration narrows it against the caller's current Nodes and chain, and clears its Nodes when the caller is gone.
+- Archived threads are no longer silently unarchived, and no thread is created inside an archived workspace, across prompts, resumes, refreshes and agent tool calls.
+- When a thread’s workspace is archived, the unarchive error asks you to restore the workspace first.
+- Archiving, restoring, creating threads in, moving threads between and unarchiving workspaces use the same lifecycle lock for each workspace involved. Archiving fails closed if any of its threads cannot be archived, and a workspace archived because its folder disappeared gets the full teardown. A workspace restored while its archive is still running keeps its folder.
+- Moving a thread waits for an archive of either workspace and refuses the move if the archive completes first.
+- A failed import keeps a workspace that another thread joined and preserves renames made while the import was running.
+- Startup repairs threads left unarchived inside archived workspaces without deleting anything, hides them from active lists, and shows threads whose parent is missing or archived as top-level threads.
+- Startup prunes stale project and archived workspace entries from the saved sidebar state after writing a backup, and keeps entries for remote and shared-folder projects.
+- Agent messages to an archived thread are refused, with an error that names it a thread, both on arrival and during the short coalescing window, so the sender gets a refusal.
+- The sidebar keeps loading after a cache miss until the host confirms which projects exist, and retries a failed first project fetch with back-off instead of needing a reload.
+- On web, a connection offer for a new or changed host always shows its confirmation: the sheet is part of the startup bundle again, so a slow download can no longer leave the request with nothing to answer or decline.
+- Choosing a language and then switching back before it downloads keeps the latest choice instead of the earlier language.
+- A Command Center opened just before entering Settings closes when Settings opens, even if its code was still downloading.
+- Publish the generated settings schema with profile Node access and the optional permission level.
+- Use the sanitized Git environment when syncing private skills through a Forge tool.
+- Account usage readings last their full two minutes again on installations with Claude accounts. The coordinator repeats each Claude account's full sign-in request about every five seconds, and the daemon cleared the whole usage list on every repeat, so `get_account_usage` reported no reading for any account and Claude's usage endpoint rate-limited the constant re-reads. A repeat for an account already on full sign-in now changes nothing.
+- A delivered or withdrawn provider key that arrives while a Claude account switches to full sign-in is kept as it is, instead of being lost or brought back.
+- Turning an account on or off updates its closed threads in every open window at once, without a reload, and threads on plugin providers no longer stay unavailable once the plugin has started.
+- `get_agent_status` and `list_agents` report a thread on a turned-off account as unavailable, as the app does.
+- Switching away from a turned-off account always continues with the thread's recorded context, as the confirmation says.
+- A thread switched to a provider that has no native session handle yet keeps its full history, timestamps, turn boundaries and timeline epoch when it is opened, searched, scrolled or woken.
+- Prompt index, timeline search, checklist and goal reads and the slash-command list read such a thread passively, without starting its provider.
+- Scrolling back through a switched thread survives a live wake, and the client adopts a new server epoch instead of stalling on an old one.
+- Reopening or resuming a stored thread waits for its earlier queued updates, so the runtime starts from the current record.
+- A macOS snapshot whose large-file clone fails part-way, for example on a full disk, now reports the clone's own error instead of "file exists".
+- Report signed-out accounts and their usage pools as unavailable for placement even when a cached reading shows remaining quota.
+- Stop asks the provider to interrupt a running Rewind. After two seconds it closes the session and reloads the same thread without archiving it, and a slow close can be retried. A stopped file rewind leaves a warning until you dismiss it.
+- A busy thread refuses Rewind without pausing its queue, a Rewind stopped before it starts leaves the queue as it was, and a closed or archived thread stays closed when an old Rewind returns.
+- On a phone, focus starts on Cancel in the Rewind confirmation, stays inside it, and returns to the Rewind button when it closes.
+- Keep the allowance percentages readable in Quotas when the account, reset, and next-account text compete for space.
+- An answer applies only to the version of the question the owner saw. If the question changes, the owner sees the new version before answering.
+- Retrying the same answer and photos preserves its queue position and repairs delivery after an error.
+- Agent-requested workspace archives refuse while an open question remains on a member thread. The archive also preserves the refusal for held imported threads.
+- Only the recorded creator reviews a subagent's questions. Asking the same question for the owner or adding pictures passes it on, and answering a closed subagent's question returns the saved answer.
+- The prose check makes at most one model call and recognizes full-width and Arabic question marks. It leaves recommendations unset when it cannot infer a choice.
+- Pictures in the Open question gallery can be pinched, panned and double-tapped to reset on the phone and the web, and dragging a zoomed picture no longer closes the sheet.
+- On desktop the question gallery fills almost the whole window and places its details beside or below the picture to suit its shape.
+- The All open questions modal, the artifact viewer and other modals keep their usual height limit; only the full-window question picture gallery grows past it.
+- A rewritten question opens a fresh answer box. Draft text and photos stay with the original question version and thread.
+- Words and photos in an open Other box are included with a multi-select answer.
+- A subagent whose question is under parent review stays out of Clear finished and the owner's inbox.
+- An agent can no longer archive a thread, or a parent whose archive would take a child with it, while that thread still has an open owner question or an answer not yet delivered. Archiving from the app is unchanged.
+- Agents are asked to weigh what waiting costs and how easily a default could be undone before they set a deadline on an owner question, and to ask only from the thread that owns the work.
+- Unsent answer photos are deleted once their question is rewritten, answered elsewhere, withdrawn or archived, instead of staying on the device until the app reloads.
+- System health no longer flags an unconnected, signed-out CLI as broken.
+- Clear the Home-off preference from direct chat-only launches along with the Node bindings they already drop.
+- Clear inherited Node access when a worker with no explicit launch selection reopens after its sharing ancestor was deleted.
+- Report a conflict if a stored thread starts opening while a saved profile change is being applied. The owner can retry once it opens.
+- Preserve `queuedMessageCount` and `activeProviderSubagentCount` in the local replica cache and across timeline sync updates so sidebar badges do not reset to zero after a reload.
+- Prevent `InstallationClient.unlock()` and `InstallationPanelModel.initialize()` from racing with an in-flight session restore, bound `owner-access` metadata reads with the startup timeout, handle legacy HTML responses on `boot-status/query`, and sanitize unexpected `liveDevError` failures.
+- Keep loaded overlay render errors propagating to `RootErrorBoundary` instead of reporting them as download failures, capture `Escape` while an overlay chunk is downloading, and add a `Reload` action to lazy panel load failures on web.
+- Clear the embedded-frame attention flag when a tab hides, clamp page-attention timers to non-negative delays, attach `visibilitychange` on `document`, and catch initial web locale preload errors.
+- Fix RFC 9110 wildcard quality weight handling for `identity` in `selectEncoding()`, keep `406` responses uncached, fence coalesced provider snapshot slots on router unmount/invalidation, notify queue count listeners from `MessageQueueService.read()`, and remove partial or locked macOS snapshot clones before reporting clone failures.
+- Tighten protocol AOT validation and codegen (`v.intersection` error reporting, atomic output writes, Windows-safe watcher invocation, prefault unknown-field scoping, and regex-complete string format allowlisting).
+- A background check that answers after the owner locks and unlocks again no longer swallows the new session's refresh: Installation controls load fresh details for the new session.
+- Installation controls no longer wait forever on a stalled startup read. The owner bootstrap and the light boot status give up after 15 seconds, body included: a stalled bootstrap leaves the controls locked with a password unlock available, and a stalled boot status falls back to the full refresh.
+- Opening Maintenance or Settings while a light check is running loads the admin details once instead of twice, and reopening after light-only checks reloads them once instead of showing the old snapshot.
+- Attaching execution Nodes when a thread is created now needs a direct, password-authenticated owner app session, the same rule as attaching them later. Command-line, service, plugin, passwordless, routed and host-linked sessions are refused. An empty Node list, and a thread started by another thread (held to that thread's Nodes), are unchanged.
+- A helper resumed under a stored parent that has no saved settings now ends with zero Nodes, as a later Node change already treated that parent. Before, the check stopped there and the helper kept its Nodes.
+- A Node removed from a parent while its helper was still starting no longer reaches the helper. The helper is checked against its parents just before it is listed.
+- Google accounts with Gemini usage left no longer show as out when Claude and GPT through Google run out, and the composer ring uses the active model's allowance.
+- When Claude reports only model limits, the account lane shows remaining usage while any family has room.
+- Managed accounts without their own icon show the provider's mark.
+- A thread moved to another workspace of the same project shows only in the workspace it moved to. Its tab leaves its parent's workspace tab bar instead of staying there as a stale copy. Only threads in an isolated worker worktree still roll up to their parent's workspace.
+- Keep Lab `live/main` aligned with `origin/main` by fast-forwarding `live-dev sync` when behind `origin/main`, automatically realigning diverged commit hashes onto `origin/main` with a `refs/vorteo/live-sync-backups/` safety ref when every file change is already present on `origin/main` (while preserving the `--no-ff` pre-commit hook gate on `live-dev promote`), and accepting tree-contained diverged revisions in Lab self-update containment checks.
+- A thread brought in from a folder never rewinds files, held or lifted, whichever provider it runs on after a switch. The app no longer offers file Rewind for such a thread.
+- Workspace Rename suggestions never use a held thread's text: the workspace's naming source skips threads brought in from a folder that are still held.
+- A thread brought in from a folder can, while held, use only tools that read or write its own journal, checklist and questions, and other threads' tools can only read it. Plugin tools and tools added later are refused until they are classified.
+- A thread brought in from a folder refuses, while it is held, any request that would copy its conversation into another thread, and takes changes to its model, thinking, features, voice mode or saved config, timeline additions, owner commands, usage-limit resumes and naming requests only from the owner's own app.
+- A held thread's owner-started turn no longer lends the owner's permission to work it spawns: a goal continuation, a usage-limit resume or a queued delivery that runs afterwards is refused, as for any other origin. Only a message the owner's app successfully queues, edits, sends now or retries can carry a queued permit. Opening an item or discarding a failed delivery does not authorize it. A marked message is delivered once, and after a daemon restart it is refused with a reason to send it again.
+- Status marks stop after five minutes without use even when the system clock is corrected meanwhile: the idle period is measured on the monotonic clock.
+- An installed but signed-out Grok shows in Settings › Accounts as installed and off, instead of missing.
+- Bringing in chats from a folder checks the installation again when a listing is used, and again, with the listing's age, when a run that waited behind another one starts, so an installation that gained a Dev container, or whose record can no longer be read, refuses the dry run and the import before anything is planned or copied.
+- Check names the account for the reviewed request, and Bring in sends only the threads approved on that screen. Changing a choice returns to the setup before another check. If the import stops or leaves threads out, the sheet shows what happened and lets the owner look again after a refusal or interruption.
+- The folder import sheet and held notice are translated. Check uses readable labels for the content left out of the copies.
+- A chat brought in from a folder keeps its conversation's own order even when the file lists records out of order, and a chat whose chain loops or repeats an id is not brought in.
+- Bringing in a chat never replaces a file another writer created at the same place a moment earlier.
+- A record of any kind is counted as a number in what a copy leaves out, also on the Check screen.
+- Keep every workspace when a legacy Dev container is retired. The migration folded Dev workspaces into any Host workspace that already used the same folder, so an installation whose project held many task workspaces arrived on Host as a handful of folder-level workspaces with every conversation piled into them. Each Dev workspace now keeps its own identity, title and conversations.
+- Resumed Claude and Claude-backed gateway threads run on the instructions the daemon passes at that launch. Claude Code 2.1.330+ records a thread's system prompt and tool descriptions on its first turn and replays the record on every later launch, so a resumed, forked, imported or moved thread kept the instructions, tool descriptions and memory folder of the day it was created.
+- Reopening Rename keeps regenerated suggestions, and naming recovers its capacity once a provider session finishes closing.
+- A short first message counts and clips whole characters, so an emoji is never cut in half.
+- `vorteo-artifact:` links now open from Open questions, checklist task details and journal entries, not only from the conversation.
+- Artifacts cards and Live previews update as soon as any thread publishes, rates or removes an artifact.
+- Antigravity's Paseo tool names are recognised, so its artifact tiles appear like the other providers'.
+- An Artifacts card or Live previews list catches up to a change even when its first load started before the change and finished after it.
+- A failed rating no longer brings back an artifact removed, or hides one published, while the rating was being saved.
+- A bare `vorteo-artifact:` link followed by punctuation of any script, such as a Japanese full stop, opens.
+- Prefer the headless browser host over a reconnecting desktop app when `browser_new_tab` does not pass an explicit `target`, preventing desktop reconnects from silently taking over background tabs. Browser tools remain off by default until explicitly enabled.
+- Google threads show the account and reset time when Antigravity reports a third-party usage limit, even after a tool ran, and quoting the warning in a longer reply leaves the turn complete. Workers and Factory profiles can still launch Gemini while the third-party allowance is out.
+- The usage-limit resume pass reports a wait only when the account order has no move, and fast mode blocks a move only on Claude.
+- Installation snapshots on macOS clone files of 64 KiB or more with APFS copy-on-write instead of copying every byte, as the installation guide already described. Node's `COPYFILE_FICLONE` clones only on Linux and silently made a full copy on macOS, so each of the five kept snapshots cost the full size of the Host's state.
+
+### Fixed
+
+- X search returns results. Grok joins its progress notes with the answer, and the search tool rejected the joined text as "could not return a structured result". When a reply does not end with an answer, the error now says whether Grok stopped early or its reply did not fit the answer format.
+- Keep the chooser scrollable in a narrow desktop pane, using the scroll view for the actual popover or bottom sheet.
+- Recheck profile Node access and the draft's Node selection before sending a new-workspace launch.
+- Keep the active thread's Nodes read-only when live edits are unavailable.
+- Re-pin a Node's certificate separately from attachment changes waiting for Apply.
+- Keep manual feature edits by clearing the draft's selected profile and retaining its other settings.
+- A manual setting change from the owner's app clears the saved profile on an ordinary thread. Supervisors and agent-created workers keep their profile.
+- Restore the remembered draft profile when the shared library maps its earlier ID to an available profile.
+- Switching a thread to a saved profile of the same provider family now applies that profile's effort instead of keeping the old thread's, and drops features the target model does not offer (such as a speed tier an older model lacks). The permission mode is still kept as the thread had it, and owner-only or approving features are never switched on by the switch.
+- When a message replaces a running turn, its sender receives the result of that attempt. Stop frees a pending replacement so queued messages can continue. Rewind leaves files and the queue alone if another message has reserved the thread.
+- ACP provider plugins that declare an unattended mode now open on an agent that reports no modes. Grok's session offers none, and opening one failed with "ACP session does not expose mode configuration" from the app, from `create_agent`, from the CLI and in provider inspection.
+
+### Improvements
+
+- A thread that runs out of usage now moves to the next account of its own provider for every provider, not only Claude, when "Move threads in this order" is on. Outside Claude it moves only after the provider has refused it at its limit, and only to an account with a fresh reading that shows room.
+- A new thread whose account refuses its first message at a usage limit before any work continues on the next account of the same provider with the same model, within about a minute.
+- With account moves on, a thread stopped on every account can continue on the next available model in its profile. Moves never land on a pay-per-use gateway unless the owner allows it and the profile names that gateway for the model.
+- A coordinator can rescue a thread held at a usage limit, or on an unavailable account, onto another provider, with its permission mode and features mapped fail-closed.
+- Settings › Accounts groups "When a thread runs out of usage" in one place: the "Move threads in this order" switch for all providers, continuing on the profile's next model, and whether a move may use pay-per-use gateways. Each daemon that supports the choices shows its own.
+- The usage panel's order line opens the Accounts settings.
+- A thread held at a usage limit shows an amber clock instead of the idle dot or a red failure cross, with its account and reset time on hover. Its row stays calm, because it continues by itself.
+- An idle workspace whose root thread is held shows the same clock, even before its threads load.
+- A thread whose account is turned off or not ready shows a recovery card above the composer. It explains why, offers a compatible profile on a ready account, and links to Account settings.
+- The interface calls one conversation a thread everywhere: New thread, Archive the current thread, Thread not found, No threads yet, Copy thread id and the other labels, dialogs, shortcuts and translations that said agent, session, chat or task. Agent now means only the AI worker that runs a thread's turns.
+- Grok signs in from the app on a Host with a password: its card shows the sign-in link and one-time code with a live status and Cancel, and turns on once the code is approved. The Host runs `grok login --device-auth` with fixed arguments, no shell, and time and output limits.
+- Add provider lists installed providers first; Add opens sign-in inside the card, Remove cancels unfinished setup, and saved connections keep their switch while signed out.
+- Settings › Accounts finds newly bundled providers such as Grok even when external plugins are off, and Grok's card opens its X search settings.
+- Usage shows every kind of limit an account has: a 5-hour burst, the 7-day week, a cap for one model family, prepaid credit and an out or waiting state. Each has its own glyph in the Quotas popover and the sidebar footer, spelled out on hover or touch hold, and stays quiet while the week is healthy.
+- The composer's usage capsule splits its ring between the account's limit and the active model's limit, beside the provider mark.
+- An out account shows a red floor line on its lane instead of a full-height bar, and labels under the footer previews stay neutral unless the account is out.
+- Best now shows badges for separate windows or a model cap, with the regular reading in the reason line. An out row reads “Out” and its hover detail gives the reset time.
+- Appearance › "Accounts shown by" picks App initials or Lab initials for the footer previews.
+- Auto-detected Host sign-ins are named "<Provider> on Host", and an untouched one that is signed out leaves Settings instead of showing as an error. Long names fade at the edge.
+- Grok Build runs as a bundled provider, with credit usage tracked across Grok homes. It replaces the separate Grok usage plugin.
+- While the Grok CLI that search runs is signed in (in the Grok home set for search, or the Host's default), other interactive agents can search X through it, with batched queries and a five-minute cache. Threads on a Host without a signed-in Grok do not get the tool. Settings choose the model, reasoning effort, web search default and timeout.
+- Agents can read cached account and model-pool usage with the read-only `get_account_usage` tool. Google accounts report Gemini and third-party models (Claude and GPT through Google) separately, with sample age, worker holds, model caps, reset times and prepaid credit. The tool draws no line below 100 percent.
+- Google usage checks refresh every five minutes under normal sampling, even when the previous check was slow.
+- An open Vorteo page that nobody is using no longer redraws the screen continuously. Working rings and review hourglasses hold still after five minutes without use, or as soon as the page is hidden. A window that only loses focus, such as one on a second screen or behind another window, keeps them moving until then. Use means moving the pointer over the page, clicking (including activation by assistive technology), typing or editing, using the mouse wheel, touching, the window gaining focus, or the page becoming visible again, such as unlocking a phone or returning to the tab; any of these starts them again at once. While the pointer rests over an embedded preview or focus is inside one, the page counts as in use, because input there never reaches the page.
+- Moving working rings and review hourglasses cost less: they step about 13 times a second instead of on every display refresh, all in the same frames.
+- Replace O(N²) full-stylesheet `innerText` rewrites in the `react-native-unistyles` web patch (`CSSState.add`, `CSSState.recreate`, `CSSState.remove`, `CSSState.reset`) with incremental `CSSStyleSheet.insertRule()` / `deleteRule()` updates in exact `getStyles()` media-bucket cascade order (cutting 400-style Chromium mount time from 1,306 ms to ~48 ms with zero DOM text mutations), verifying stylesheet identity, rule count, and cached `CSSRule` identity at touched indices and insertion boundaries.
+- Skip redundant `UnistyleDependency.Theme` subscriber restyling in web `UnistylesRuntime.updateTheme()` when updating an inactive theme that has no scoped consumers (`UnistylesShadowRegistry.hasScopedTheme`), while still refreshing CSS variables in place and notifying active, adaptive, and scoped theme consumers.
+- Keep `explorer-resize-performance.spec.ts` sensitive to CSSOM `insertRule()` / `deleteRule()` churn on `#unistyles-web` during drag measurements.
+- The web interface downloads less on a cold load. Build and publication now keep Brotli quality 11 and zstd level 19 copies of every script, style and data file beside the gzip copy. Browsers that accept zstd get it, and the others get Brotli or gzip. The main bundle shrinks from 5.07 MB (Brotli 6) to 4.35 MB (Brotli 11) or 4.55 MB (zstd 19).
+- The page template is kept in memory and checked against the file on every request, so a publication still shows at once. Each request's connection hint, installation name and indicator are added afterwards and are never shared between requests. Pages are sent as zstd when the browser accepts it.
+- In Live dev mode the daemon compresses bundles itself, with zstd level 3 or gzip level 1, and Metro sends them uncompressed. Compressing a 29.7 MB bundle takes 155 ms of CPU instead of 878 ms, and the zstd copy is also 6% smaller than Metro's gzip.
+- Added a cold hard-reload performance spec to `packages/app/perf`. It reports compressed script and style bytes, render-blocking stylesheets, main-thread blocking time, WebSocket messages sent during boot and the time until the composer is typable, each against a budget that can be set through environment variables.
+- The web app starts with less to download and run. What's new loads its release notes when it opens instead of carrying them in every page load. Languages other than English download when selected, the terminal and source editor load when first opened, and the voice-mode thinking cue loads when voice mode starts. KaTeX, unused because math rendering is off, leaves the web bundle. The terminal, clip player and image gallery styles no longer hold the first paint. On web, switching to another language later keeps the current words until the new language has downloaded.
+- Load web routes and secondary dialogs as needed. If a dialog fails to download, you can retry or dismiss it without losing your place in the workspace.
+- On web, the error screen's Reload now reloads the whole page when the error came from a route file that failed to download, or on a second press after any error; before, it only remounted the app's navigation. A page opened before an update asks for route files the update replaced, and only a full reload fetches the new ones. This is a visible change.
+- Approved Host web builds reuse unchanged Metro transforms across source revisions and report the exact commit and version of the page in use.
+
+### Added
+
+- Open one composer control to choose a saved profile or adjust account, model, effort, and permissions manually. The existing Node picker stays available in the chooser.
+- The Profiles menu shows the active account's session, weekly and model limits where available, with the next account or wait time when the order applies. Open account order from the menu.
+- A profile selected for an existing thread can use its next model in another provider family when the earlier models have no eligible account.
+- Open Setup & skills below Context to see thread setup and browse skills from the environment's inventory, grouped by source. Expand the skipped list for reasons a skill does not match.
+
+### Maintenance
+
+- Use subagent in question prompts, keep the advertised tool catalog compact, and verify that an owner's photo answer can reach an imported thread under a hold.
+- Check that provider snapshot updates refresh active command lists once and give the attachment summary's storage fake the synchronous settings read used at startup.
+- Cover the startup sidebar clean-up with a test that keeps keys it does not know, such as entries and containers added by later layout work.
+- Restore the question tool's guidance for non-blocking questions.
+- Keep question tests reliable when the whole suite runs under load.
+- Keep question ordering and existing-ID guidance in the advertised question tools.
+- Update the disposable Dev retirement end-to-end verification script and migration tests to cover conversation workspace retention and idempotent re-runs after removing folder-based workspace folding.
+- Bring the performance changes in line with the coding and testing standards. One behaviour changes: when the session-host status read fails, the boot status answers 500 instead of reporting nothing, and the app falls back to the full refresh.
+- Keep the updated sidebar footer layout together with the on-demand update check.
+- Cover lean naming calls under strict repository isolation: they run without tools, and only there unless a caller asks.
+- Test stubs of the agent manager answer the active provider subagent count that agent snapshots now carry.
+- Reduce client startup work by sharing repeated WebSocket validators and compiling message defaults ahead of time.
+
+### Features
+
+- New threads and subagents that follow a saved profile use its model order and the owner's account order. The owner's explicit account choice still takes precedence. Factory launches, quota-reserved launches, and frozen workers keep their existing account handling.
+- A new-thread schedule can name a saved profile. Each run resolves the profile when it fires and checks the selected account before sending the prompt. If the profile was deleted, the schedule reports why it could not start.
+- When a saved profile changes provider family, its unreserved schedules use the new provider and model on the next run.
+- Routed schedules keep their own instructions and MCP servers. Provider options carry across accounts in the same provider family.
+- Rewind closes its menu at once and asks before restoring files or removing later messages. Rewinding only the conversation at the latest prompt skips the question, even after a reply. Stop stays available while you type.
+- Rewind progress shows on every connected device, also when a thread is opened from its details.
+- A question from a subagent now goes first to its parent thread, which can answer technical or routing questions itself or pass the question up, so the owner sees only what needs the owner. A parent that is unavailable or slow passes it on automatically within five minutes.
+- When an agent asks the owner something in plain prose instead of with `update_questions`, the question is found at the end of the turn and filed in Open questions.
+- The daemon config can switch off finding questions asked in plain text (`questionExtraction.enabled: false`). It is on by default and takes effect at the next turn end.
+- A saved profile's changes can be checked against, and applied to, the threads already started on it, running or stored: custom instructions, skills, helper team, reserve policy, and the effort and permissions of each thread's own model line. The thread keeps its model and history.
+- A profile can carry Node access: **None (Chat only)**, or a selection of execution Nodes with an optional primary Node and Home off. A new thread on the profile starts with that selection, checked and pinned the same way as the app's Node picker. A chat-only profile launches without tools and without Nodes.
+- An explicit Node list in the create request still wins. A helper gets the profile's Nodes only where the thread starting it holds them, with that thread's certificate pins; a top-level start from anything but the owner's app gets none.
+- A profile switch keeps the thread's Nodes. A switch onto a chat-only profile turns tools off and clears the thread's Nodes and, through the ordinary update, its helpers' Nodes.
+- Parent sharing keeps a worker’s explicit or profile Node selection made at launch, including an empty list. Existing workers and workers launched without a selection keep receiving additive grants. Chat-only workers receive no Nodes.
+- The profile editor has a **Node access** row: **None (Chat only)**, or **Selected Nodes** with Home and each linked Node, its status and access, and a primary star. It uses the Nodes listed in Settings and saves the profile's optional `nodeAccess`.
+- On a Host that does not apply profile Node access, the row is read-only, and the app refuses to start or hand off a thread on a restricted profile, or to switch a thread onto one, instead of launching it without the restriction. A plain profile still works.
+- The same check runs before a thread continues with recorded context, and again before the app replays a creation the Host did not record during a disconnect. Verified plain profiles can still be retried on older Hosts.
+- Open questions are listed oldest first everywhere, with a live "Asked" time.
+- The global Open questions card has a Next button that opens the thread with the oldest waiting question.
+- On desktop only one question card is open at a time, and a thread's card folds away when its last question is answered.
+- Questions a parent thread is reviewing show "Under review by" in the chat with an Answer now choice; a parent's answer reads "Answered by".
+- Answers can carry photos and screenshots, pasted, dropped or picked, on the web and the phone.
+- Open questions can be opened as a full page from the All open questions modal: every waiting question, oldest first, with the same filters, outline and reply controls.
+- Owners can attach photos and screenshots to an Open question answer. The images reach the agent inline, in the same queued order as every other owner message.
+- Choosing permissions in Manual puts a new thread draft on Manual so the selected mode takes effect when the thread starts.
+- A thread on import hold still refuses messages from other threads, schedules and subagents' reports before any preparation, and the sender still gets the reason. The held thread now shows one line per sender with how many were refused, such as "1 message from Kitchen remodel was refused while this thread is on hold". Only who sent them and how many are kept; the refused text is never stored or shown. A sender with no title is named by its kind, such as "an untitled thread", never by an id. The lines clear when the hold is lifted.
+- The owner can bring in Claude Code chats from a folder inside the daemon user's home, such as a copy of another computer's `projects` folder. Vorteo lists the chats, shows a dry run, and brings in the chosen ones to the projects and accounts the owner picks.
+- Each chat is rebuilt from an allow-list of user and assistant messages, tool calls and tool results, so what the model reads is exactly what the owner sees.
+- Every thread brought in this way starts held in its asking mode. Only the owner's own app can prompt, steer, answer, schedule, rewind, copy or move it to another account; agents and tools cannot reach it, and its files are never rewound. The owner lifts the hold per thread, with an explicit acknowledgement; the hold stays active until the lift is saved, and the lift reaches a live Claude session at once, through the provider wrapper too. Reading a held thread stays open.
+- Saved profiles offer Read only, Ask first, Accept edits, Auto and No guardrails for their models. Each model shows its actual provider mode. When the chosen level is unavailable, the profile uses the nearest stricter mode the provider offers.
+- No guardrails is marked in the chooser. A model whose permissions its provider decides is marked on the model line. A model with no compatible mode prevents saving the profile.
+- Add addressable `computer_targets`, `computer_call`, and `computer_stop` MCP tools on the Host, gated behind an owner-only `computer_use` thread toggle that works across every provider without restarting sessions and is stripped from child agents and schedules.
+- Enforce a Host-wide one-controller lease per desktop target, structured audit logging, certificate-pin verification on attached Nodes, and binary `multipart/form-data` screenshot decoding from `POST /v1/desktop/call` into MCP image blocks.
+- Support node browser automation (such as named persistent browser profiles via `browser_prepare`, `browser_navigate`, and `page`) through `computer_call` on opted-in Nodes whose local browser sub-switch is enabled, and advertise optional `desktop` status in `NodeSummary`.
+- A thread without tools (`toolAccess: "none"`) can now run on a Codex account. Codex starts with its shell, file, plugin, browser, skill, goal, helper and MCP features off, reads no project documents or prompt files, uses a read-only sandbox and declines every approval request. A resumed thread stays without tools.
+- Antigravity, OpenCode, Copilot and other plugin providers refuse a thread without tools, because they cannot turn their built-in tools off.
+- The Build queue card has a Full page button that shows every computer's running and waiting jobs on one page.
+- A new thread names itself from its first message, and Rename offers three suggestions.
+- Rename shows which account and model wrote a suggestion and links to Metadata generation, which now shows open in Agents.
+- Claude title suggestions use a short prompt with no tools, MCP servers or settings sources when the provider can launch that way.
+- Antigravity's skills are inventoried and linked into its isolated account homes through its plugin, like other providers' skills.
+- Make `browser_new_tab` and `browser_list_tabs` addressable with an optional `target` (`headless`, `desktop`, an exact `hostId`, or `auto`), and report connected browser hosts and each tab's owning host visibly in tool output and structured content.
+- Claude threads on an account or model gateway see the user's personal skills, linked into the account's own Claude folder before they start. Running Claude and Codex threads take up changed built-in Vorteo skills at their next turn.
+
+### Security
+
+- Provider sign-in runs only from the owner's app connected to the Host with its password. Agents, MCP tools, the local CLI, service and plugin sessions, routed or host-link sockets and passwordless daemons are refused with a message to run the provider's sign-in command on the Host. A standalone desktop app on its own daemon signs in with that command too.
+- A Grok sign-in no longer outlives the plugin that started it. If the plugin exits abruptly after showing the code, the waiting `grok login` stops too, so approving that code later cannot sign the Host in after the app was told the sign-in failed.
+- A socket that resumes an existing session is now judged by the client type it declared itself. Before, it inherited the type of the socket that opened the session, so a command-line socket holding the password could pass as the owner's app, and the owner's app could be refused on a session a command-line client had opened.
+
+### Changes
+
+- On threads with Paseo tools attached, the providers' own ask tools (Claude `AskUserQuestion`, Codex `request_user_input`, ACP and Antigravity `ask_question`) point the agent to `update_questions`, so its questions reach Open questions.
+- Plugins can deny an ACP permission request through a new optional `AcpTransformer.permission` hook.
+
+### Changed
+
+- A shared profile can move all its models off the provider named in its id, and a new profile can use the provider-neutral id `shared-profile/any/<name>` (for example a gateway-only or cross-provider profile). Such profiles live only in the version 2 profile list; the per-provider groups older readers use skip them, and earlier aliases keep resolving.
+- The profile editor finds models, modes and effort for a shared Claude or Codex profile on installations with several accounts, where the base `claude` or `codex` entry is disabled. Pay-per-use gateway accounts keep their own catalog and cannot shadow a subscription account's.
+- Deleting a profile that other profiles or defaults use can be previewed first: the preview names every default that changes and every profile that loses one of its helper profiles. The delete must match that preview. A profile left with no helper profiles gets an explicit empty list, so it never inherits a wider choice.
+- A profile can set one permission level for all of its models: read-only, attended or unattended. Each model keeps its own effort. A model whose saved mode is at the level or tighter keeps it; a wider one launches with the mode Vorteo vouches for at that level on its provider.
+- A model whose provider decides permissions itself (Copilot, OpenCode, plugins) keeps its own mode. A model that no mode of its provider fits does not run: a routed launch passes over it, and a launch on that model alone is refused with the reason. A profile with a level this build does not know is refused rather than guessed.
+- A profile without a level launches exactly as before. Nothing is changed on upgrade.
+- Settings › Profiles opens each profile in one editor: models in order of preference with their own effort and speed, one Permissions row for the whole profile, Node access and details. It replaces the list editor. Delete profile sits in the editor on desktop and phone and asks for confirmation in a dialog that names the profile.
+- A profile saved before the permission level existed keeps its models' own permissions until the owner chooses a level; the row shows the tightest level they use today as a hint. Once a level is chosen, or the models change, saving writes the level and each model's launch mode. Saving only a name or details keeps every model exactly as stored. A model naming one account keeps that account.
+- A model whose AI tool decides its own permissions says so by name ("Permissions set by OpenCode"); one no mode fits says it cannot run at this level, and Save stays off, naming that model.
+- Availability in the profile details sits under Advanced, as in the per-provider form.
+- A profile's model line names one exact account only when naming it is the consent to spend: a model gateway, or an account the payer policy admits only when a profile names it. A line saved naming a subscription account (a plan or a metered sign-in) is now served by any account of that type, in the owner's account order.
+- A profile names no account for its helpers. The profile editor no longer shows **Worker account**, offers every eligible worker profile, and keeps a saved value as it is; launches ignore it, and the helper instruction tells the agent to let the daemon choose the account.
+- A thread whose profile turns delegation off (`workers: []`) can no longer start its provider's own hidden helper agents: Claude Code's Agent, Task and Workflow tools, Codex's multi-agent features and OpenCode's task permission are switched off for it.
+- Every non-internal launch tells the agent to delegate through a visible Vorteo thread with a saved profile rather than a provider's built-in helper.
+- A thread put on a saved profile of the same provider family now runs with the saved model, permissions, effort and features. The picker keeps the thread's effective value wherever the profile leaves a supported mode, effort or feature unset. Such a switch can widen or narrow the thread's permissions.
+- The switch checks the access limits of the agent that started the thread and the agent requesting the switch, including when the owner chooses a profile from the picker.
+- Moves with no profile chosen (usage rollover, account order, worker recovery) keep all of the thread's settings, as before. Switches to another provider family keep their mapping.
+- An agent can start a helper from a saved profile without naming a provider. The helper follows the profile's models and the owner's account order, like any new thread.
+- An agent that names neither a profile nor a provider gets the owner's default profile, but only when that gives the helper no more access than the agent has. Otherwise, or with no default set, the launch is refused with the reason. A supervisor with one configured worker is told to launch that worker.
+- The `create_agent` tool text and the built-in skills now say to pass `profileId` and leave `provider` out.
+- The Demo's Planner profile now has a Claude, a Codex and an OpenCode model saved with different modes, so the profile editor shows the Permissions row's proposal and the per-model marks.
+- Installation controls start with one owner request instead of three. `POST /api/installation/owner/bootstrap` answers the owner-access, session and connections reads together, but only for a live owner session cookie bound to the request's origin; an owner password alone is refused. It never caches (`Cache-Control: no-store`) and is listed as credentials in the owner front door. An older coordinator without the route answers 404, or, before late November, its web page (200 HTML); either way the app uses the three earlier requests.
+- `POST /api/installation/owner/boot-status/query` gives the boot a light read of whether Installation controls need attention and of the Lab live-dev status, so the 15 or more admin reads wait until Maintenance or Settings opens or something needs attention. Older coordinators answer 404 and the app does the full refresh.
+- When the app cannot tell whether the coordinator keeps owner sessions, it no longer assumes it does not: a password unlock checks first and refuses if it cannot, and Lock always asks the coordinator to revoke the session. Only a missing route (a 404, or an older coordinator's HTML page) before any successful bootstrap selects the earlier requests; any other answer that is not JSON is an error.
+- The coordinator's refusal of a host it does not serve is no longer cacheable either.
+- Add optional `queuedMessageCount` and `activeProviderSubagentCount` fields to `AgentSnapshotPayload` (gated behind `server_info.features.agentSnapshotBadgeCounts`), maintain O(1) parent-indexed active provider subagent counts, serialize live and stored badge updates per agent while refreshing authoritative counts at the ordered publication boundary, and compute sidebar workspace badges directly from `session.agents` without per-agent `watchSharedQueue`, `readSharedQueue`, or `refreshProviderSubagents` WebSocket RPCs at boot while keeping the legacy fallback intact for older daemons.
+- Coalesce burst `providers_snapshot_update` pushes per `(serverId, cwd)` with token supersession fencing across cache lookups so older pushes never cancel or overwrite newer inline snapshots.
+- Stop mounting automatic `useVortonUpdate()` GitHub diff fetches in `SidebarIdentityFooter` on boot; clicking the footer triggers `triggerVortonUpdateCheck` on demand and navigates to Maintenance.
+- Make `projectIconCache.restore()` non-blocking during host runtime boot while merging hydrated entries without overwriting in-memory writes and serializing `flush()` behind pending `restore()`, and seed web initial appearance synchronously in `AppearanceProvider` (through the shared synchronous storage read) while applying DOM/Unistyles updates in a pre-paint commit (`useLayoutEffect`).
+- Remove the 350 ms `BootHandoff` fade in `index.html`: the startup overlay disappears as soon as the style-ready probe passes. This is a visible change.
+
+### Fixes (built in, from an independent review)
+
+- A running thread is only reported as updated once its provider reports the new mode, effort and features back; a feature the profile no longer sets is switched off, not skipped. What the provider cannot confirm is saved and applies when the session restarts.
+- A batch asked for one profile skips a thread that moved to another profile while it waited.
+- Saving a changed reserve for a stored supervisor clears the previous usage reading, so its workers wait for a fresh reading before starting work.
+- Another account's line for the same model never reaches a thread; only the thread's own line or a generic line does, as at launch.
+- A thread another agent started cannot be raised above that agent by an update, also after it was detached. The check uses the access table's truthful assertions: an agent can answer such a thread's prompts, so a raise from read-only to an asking mode needs an unattended agent above it.
+
+## 26.12.1900 - 2026-12-19
+
+- Hold work and send urgent notifications when an account signs out, open live preview links in your browser, preserve quota history and cache freshness, and improve compaction and Quotas display.
+
+### Fixes
+
+- Keep recorded quota history across Host updates. Each update used to erase it, so the quota charts never showed more than the time since the last update.
+- Keep a signed-out account held when its usage reading is only a repeat from a rate-limit back-off, so its queues are not released without proof.
+- Stop a failure left over from an old sign-in from holding an account you have just reconnected.
+- Show the signed-out notice only once work is actually held, not after a single refused usage check.
+- Refuse threads, workers and turns that agents start on a signed-out account, while your own sends still go through.
+- Deliver the sign-out alert when the sign-out is found while the daemon is starting.
+- Keep an interrupt sent to a thread on a signed-out account waiting for the sign-in instead of losing it and leaving its sender without an answer.
+- Stop the daemon from retrying a held message without end while it shuts down; the sender is told the message was not delivered.
+- Keep the Host quota cache intact instead of discarding it every few seconds, stop automated background refreshes from hammering rate-limited accounts, and stamp accurate per-account reading times so clients can display honest freshness.
+- Open live preview links in your browser again. Since 26.12.1706 a running preview could open inside Vorteo, in a sandboxed frame that kept it from behaving like the full application it is.
+
+### Maintenance
+
+- Check the compaction and quota history fixes together.
+- Include `fetchedAt` in the two signed-out usage observer test fixtures so they match `ProviderUsageService` stamping `fetchedAt` onto available readings on `main`.
+- Give the server test fixtures the question notification hook and the per-socket gates the server now asks for.
+- Include the stop-turn switch capability in the client handshake test.
+
+### Features
+
+- Stop sending work to an account whose sign-in has died. Queues, schedules, automatic resumes and messages from other threads wait until you sign in again, then continue by themselves.
+- Show one notice above the message box that names the signed-out account, with **Reconnect** and **Switch account**.
+- Send an urgent notification to every phone and browser you have subscribed the moment any connected account signs out, once per sign-out.
+
+### Live tweaks
+
+- A switch that starts a new session now sizes its recorded context to the smallest context window a thread on the target account has reported for the model, when that is below the catalog size. A handoff sized for a 1,000,000 token catalog window on an account served 200,000 left the session compacting every few minutes. Daemon change; awaits installation.
+- Sort Quotas popover accounts to match the thread profile picker, center runway lanes on now with one-line rows and hover states, flatten the Best now header with balanced vertical margins, report oldest reading age, retire the Usage page link into Host settings, and tighten sidebar footer hover pills.
+- The Question notifications setting now says in one sentence which Host's threads will notify the device, without the transport detail.
+- The context an account switch records for a new session no longer sits in the session's instructions, which every turn resends whole and no compaction shortens. The instructions keep a short note; the record is sent once at the start of the next message the session accepts, is hidden from the thread, and is summarized by the provider's compaction like any other message. A slash command leaves it for the following message, and a record still owed survives a daemon restart and a later carry. A thread switched earlier keeps its record in its instructions until its next switch: one that starts a new session replaces it, and one that carries a Claude session moves it into the next message. A carried Codex session keeps it, because Codex may keep the instructions a session began with. A session that later cannot resume loses the record with the rest of its conversation. Tests: the profile-switch, agent-messages, agent-manager, provider wrapper and hosted client suites. Daemon change; needs an install.
+- A phone can install the app from a Lab's live interface again. The page now asks the browser to send the owner's session when it fetches the web app manifest; without it the browser was answered with the app page and reported that the app cannot be installed.
+- A switch's recorded context is hidden from the thread only under the token that switch drew, so the same markers typed into any message stay as typed and keep their indentation. A message that opens with a path, such as /Users/someone/file.ts, now carries the record; only a slash command defers it.
+- A running turn that compacts several times now keeps earlier work between its compaction dividers instead of stacking the dividers above one merged work row.
+- Sending messages while a thread compacts no longer leaves a "Compacting..." divider spinning under each one. An interrupted compaction never reports its boundary, so the app now retires its marker when a newer attempt starts or the turn ends.
+
+## 26.12.1801 - 2026-12-18
+
+- Find out when a tab is running an older interface and choose when to reload.
+
+### Features
+
+- See a Reload prompt in the sidebar when Vorteo has changed since a browser tab loaded. The tab never reloads by itself.
+
+### Fixes
+
+- Tell an out-of-date tab or app to reload when it tries to switch a working thread's account, where it used to say only to wait for the turn.
+
+## 26.12.1800 - 2026-12-18
+
+- Keep working in the same conversation when you switch accounts after extensive tool use.
+
+### Fixes
+
+- Remove the 256 MiB history limit that could block an account switch. Vorteo keeps every message and plan, and may shorten the details of older tool calls.
+
+## 26.12.1707 - 2026-12-17
+
+- Open a group of related images from a conversation and move between them without closing the viewer.
+
+### Fixes
+
+- Wait for the app theme before styling the live preview browser hint.
+- Recognize a swipe as soon as the web image viewer opens, even while the browser is measuring it.
+
+### Features
+
+- Browse neighboring images together in a conversation. Zoom in place, swipe between images at fit size, and download or open the selected image in a browser.
+
+## 26.12.1706 - 2026-12-17
+
+- Review a page or slide deck at full size without leaving the conversation.
+
+### Features
+
+- Open saved web pages, slide decks and compatible private services in a full-window viewer. Move the toolbar to any corner and open **More** to compare versions or review feedback without reloading the page.
+
+### Maintenance
+
+- Isolate queue attachment tests from provider discovery.
+
+## 26.12.1705 - 2026-12-17
+
+- Finish the current turn on one account and send the next queued message on another.
+
+### Features
+
+- Schedule a profile switch after the current turn. Cancel it from the queue while it waits.
+
+### Fixes
+
+- Keep an unsaved conversation usable when browser access changes before its first message.
+- Carry eligible goals to compatible accounts in a paused state with only the remaining token budget.
+- Pause queued messages if a scheduled switch fails or the Host restarts before it finishes.
+
+## 26.12.1704 - 2026-12-17
+
+- Conversation links now check the current workspace for the artifact you selected.
+
+### Fixes
+
+- Open newly published artifacts from conversation links on the first click, even when the Artifacts card missed an update.
+
+## 26.12.1703 - 2026-12-17
+
+- See more of each image in the conversation and keep the zoom controls in view when you expand it.
+
+### Improvements
+
+- Open images at the largest size that fits the viewer. Zoom with larger controls, a pinch or a double tap, then drag to inspect details.
+
+## 26.12.1702 - 2026-12-17
+
+- Keep the queue visible during edits and deliver answers in the order you sent them.
+
+### Fixes
+
+- Keep the queue and its controls visible while a message opens for editing. The count includes locally saved messages waiting to sync.
+- Save Open questions answers immediately and deliver them in queue order. Answers wait for the current turn to finish and respect Pause unless you choose Send now.
+
+## 26.12.1701 - 2026-12-17
+
+- Keep sidebar items where you drop them and show running services first in Live previews.
+
+### Fixes
+
+- Dragging a workspace, project, folder or pinned chat now switches the sidebar to Manual. Workspace drops preserve the order you saw under Created or Last prompt.
+- An older or disconnected Host no longer hides time sorting for other Hosts. Manual stays available without a Host update.
+- Live previews opens with one row per running service. Expand a service to see its other destinations. Published links without a matching service stay in Artifacts.
+- When agents publish the same URL more than once, the newest title, description and thumbnail appear together.
+
+## 26.12.1700 - 2026-12-17
+
+- Keep queued messages safe during profile switches and group preview links by service.
+
+### Fixes
+
+- Stop turn and switch holds queued messages until the new profile is ready. If switching fails, pending messages stay paused for review.
+- Restore accepted prompts and their attachments when a provider replays only undated replies after a restart.
+- Group distinct links under each service in Live previews and hide duplicate destinations. Saved links alone no longer count as running previews.
+
+## 26.12.1601 - 2026-12-16
+
+- Recover a completed Docker save when a legacy migration loses its original reply.
+
+### Fixes
+
+- Give Docker time to save large legacy Dev containers. After a lost reply, retry removal with the verified recovery image without repeating the transfer.
+
+## 26.12.1600 - 2026-12-16
+
+- Retire legacy Dev after verifying the Host import, with progress through recovery and removal.
+
+### Fixes
+
+- Finish legacy Dev migration with a verified transfer and a local recovery image. The wizard waits for the Host import before offering deletion, shows recovery progress and keeps Node setup separate.
+- Keep the Host available when removing Dev from an installation with shared account settings.
+
 ## 26.12.1510 - 2026-12-15
 
 - Choose which Nodes to share with direct workers, remove access across closed threads, and review running jobs before cancelling them.

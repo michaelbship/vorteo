@@ -1483,7 +1483,7 @@ describe("workspace-layout-store actions", () => {
     expect(explorerSidebarPaneId).toBeTruthy();
     source
       .getState()
-      .openTab({ workspaceKey: workspaceKey, target: { kind: "files" }, intent: "reveal" });
+      .openTab({ workspaceKey: workspaceKey, target: { kind: "changes_tree" }, intent: "reveal" });
     source.getState().openTab({
       workspaceKey: workspaceKey,
       target: { kind: "pull_request" },
@@ -1842,14 +1842,14 @@ describe("workspace-layout-store actions", () => {
     });
     store.focusPane(workspaceKey, "explorer");
 
-    const filesTabId = store.openTab({
+    const changesTabId = store.openTab({
       workspaceKey: workspaceKey,
-      target: { kind: "files" },
+      target: { kind: "changes_tree" },
       intent: "reveal",
     });
 
     const layout = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
-    expect(findPaneContainingTab(layout.root, filesTabId as string)?.id).toBe("explorer");
+    expect(findPaneContainingTab(layout.root, changesTabId as string)?.id).toBe("explorer");
   });
 
   it("keeps an agent where the user moved it in Explorer", () => {

@@ -1072,6 +1072,7 @@ describe("ReplicaCache", () => {
         projectDisplayName: "Paseo",
         projectCustomName: null,
         projectCustomIconRevision: null,
+        projectColor: null,
         projectRootPath: "/repo/paseo",
         projectKind: "git",
       }),
@@ -1411,4 +1412,54 @@ it("persists and restores isSummary on cached agents so unopened summary threads
 
   const restoredSingle = await reader.readAgent(SERVER_ID, "agent-summary");
   expect(restoredSingle?.isSummary).toBe(true);
+});
+
+it("persists projectColor across reload and invalidates legacy lossy rows without losing agents", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const state = directory({
+    agents: { generation: "g", afterSeq: 12 },
+    workspaces: { generation: "w", afterSeq: 9 },
+    projects: { generation: "p", afterSeq: 4 },
+  });
+  const coloredWorkspace = normalizeWorkspaceDescriptor({
+    ...workspacePayload(),
+    projectColor: { name: "orange", chosen: true },
+  });
+  const coloredProject = normalizeProjectDescriptor({
+    projectId: "project-1",
+    projectKey: "remote:github.com/acme/paseo",
+    projectDisplayName: "Paseo",
+    projectCustomName: null,
+    projectCustomIconRevision: null,
+    projectColor: { name: "orange", chosen: true },
+    projectRootPath: "/repo/paseo",
+    projectKind: "git",
+  });
+  state.workspaces.set(coloredWorkspace.id, coloredWorkspace);
+  state.projects.set(coloredProject.projectId, coloredProject);
+  commitDirectory(writer, SERVER_ID, state);
+  await writer.flush();
+
+  const fresh = await createCache(storage).readDirectory(SERVER_ID);
+  expect(fresh.workspaces.get("workspace-1")?.projectColor).toEqual({
+    name: "orange",
+    chosen: true,
+  });
+  expect(fresh.projects.get("project-1")?.projectColor).toEqual({
+    name: "orange",
+    chosen: true,
+  });
+
+  // Simulate legacy cached workspace & project rows written before projectColor was persisted.
+  for (const [key, row] of storage.rows) {
+    if (row.kind !== "workspace" && row.kind !== "project") continue;
+    const payload = JSON.parse(row.payload) as Record<string, unknown>;
+    delete payload.projectColor;
+    storage.rows.set(key, { ...row, payload: JSON.stringify(payload) });
+  }
+  const repaired = await createCache(storage).readDirectory(SERVER_ID);
+  // Only workspace/project cursors invalidate so fresh daemon colours refetch; agents stay cached.
+  expect(repaired.checkpoint).toEqual({ agents: { generation: "g", afterSeq: 12 } });
+  expect(repaired.agents.size).toBe(1);
 });

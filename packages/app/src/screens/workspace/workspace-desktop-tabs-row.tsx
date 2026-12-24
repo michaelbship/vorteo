@@ -12,6 +12,7 @@ import {
   WorkspaceToolbarToggleContext,
   WorkspaceOverflowItemsContext,
 } from "./workspace-header-menu";
+import { CARD_NO_SHADOW } from "@/styles/depth";
 import { floatingControlSurface } from "@/styles/floating-control";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import React, {
@@ -25,6 +26,7 @@ import React, {
   useRef,
   useState,
   type Dispatch,
+  type ReactElement,
   type SetStateAction,
 } from "react";
 import { Pressable, Text, View, type LayoutChangeEvent, type ScrollView } from "react-native";
@@ -61,10 +63,10 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { useThemeDimension } from "@/appearance/shape";
+import { useIsDockedChrome, useThemeDimension } from "@/appearance/shape";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useWorkspaceTabLayout } from "@/screens/workspace/use-workspace-tab-layout";
@@ -758,6 +760,26 @@ function useSelectedWorkspaceName(active: boolean) {
   return active ? name : null;
 }
 
+/**
+ * Says what closing a thread's tab does: the tab closes and the thread stays in the sidebar.
+ * Archiving a thread lives in its sidebar menu.
+ */
+function CloseTabHint({ agentTab, children }: { agentTab: boolean; children: ReactElement }) {
+  const { t } = useTranslation();
+  if (!agentTab) return children;
+  return (
+    <Tooltip delayDuration={400} enabledOnDesktop enabledOnMobile={false}>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent side="bottom" align="center" offset={6}>
+        <TooltipText
+          label={t("workspace.tabs.menu.close")}
+          description={t("workspace.tabs.menu.closeKeepsThread")}
+        />
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 function TabChip({
   serverId,
   workspaceId,
@@ -808,6 +830,8 @@ function TabChip({
     useCallback(() => void onCloseTab(tab.tabId), [onCloseTab, tab.tabId]),
   );
   const isCompact = useIsCompactFormFactor();
+  // A docked frame's main tab row sits in the sidebar tone; the active tab takes the thread's.
+  const dockedRail = useIsDockedChrome() && rail === "surface";
   const workspaceName = useSelectedWorkspaceName(isActive);
   // Only the focused pane's selected tab receives the floating surface treatment.
   const isActiveFocused = isActive && isFocused;
@@ -815,20 +839,24 @@ function TabChip({
   // reflows under a resting cursor. The frame holds the chip and its close button, so hovering the
   // close button keeps the chip lit without lifting hover state into the screen.
   const hoverLift = CAN_HOVER && !isActiveFocused;
-  const chipBackdrop: SurfaceBackdrop = resolveWorkspaceTabChipBackdrop({
-    rail,
-    isActiveFocused,
-    isFilled: false,
-  });
+  const chipBackdrop: SurfaceBackdrop = dockedRail
+    ? dockedChipBackdrop(isActiveFocused, false)
+    : resolveWorkspaceTabChipBackdrop({
+        rail,
+        isActiveFocused,
+        isFilled: false,
+      });
   // Native, compact and closing tabs always show the close control; desktop reveals it on hover.
   const closeAlwaysShown = isNative || isCompact || isClosingTab;
   const closeRevealedOnHover = !closeAlwaysShown && CAN_HOVER;
   // The scrim paints the chip's fill under the close control: the hover fill when hover reveals it.
-  const scrimBackdrop: SurfaceBackdrop = resolveWorkspaceTabChipBackdrop({
-    rail,
-    isActiveFocused,
-    isFilled: closeRevealedOnHover,
-  });
+  const scrimBackdrop: SurfaceBackdrop = dockedRail
+    ? dockedChipBackdrop(isActiveFocused, closeRevealedOnHover)
+    : resolveWorkspaceTabChipBackdrop({
+        rail,
+        isActiveFocused,
+        isFilled: closeRevealedOnHover,
+      });
   const closeButtonDragBlockers = isWeb
     ? ({
         onPointerDown: (event: { stopPropagation?: () => void }) => {
@@ -843,8 +871,10 @@ function TabChip({
   const tabChipStyle = useCallback(
     () => [
       styles.tab,
-      isActiveFocused && styles.tabActive,
-      chipSurfaceStyle(rail, isActiveFocused),
+      isActiveFocused && (dockedRail ? styles.tabActiveDocked : styles.tabActive),
+      dockedRail
+        ? dockedChipSurfaceStyle(isActiveFocused)
+        : chipSurfaceStyle(rail, isActiveFocused),
       isWeb && isDragging && ({ cursor: "grabbing" } as object),
       {
         minWidth: resolvedTabWidth,
@@ -852,7 +882,7 @@ function TabChip({
         maxWidth: resolvedTabWidth,
       },
     ],
-    [isActiveFocused, isDragging, rail, resolvedTabWidth],
+    [dockedRail, isActiveFocused, isDragging, rail, resolvedTabWidth],
   );
 
   const handleNavigateTab = useCallback(() => {
@@ -879,9 +909,10 @@ function TabChip({
     () => [
       styles.tabLabel,
       isActiveFocused && styles.tabLabelActive,
+      isActiveFocused && dockedRail && styles.tabLabelActiveDocked,
       hoverLift && styles.tabLabelHoverLift,
     ],
-    [isActiveFocused, hoverLift],
+    [dockedRail, isActiveFocused, hoverLift],
   );
 
   return (
@@ -935,36 +966,38 @@ function TabChip({
             style={trailingOverlayStyle(closeAlwaysShown, closeRevealedOnHover)}
           >
             <TrailingActionScrim backdrop={scrimBackdrop} />
-            <Pressable
-              {...(closeButtonDragBlockers as object | undefined)}
-              testID={closeButtonTestId}
-              accessibilityRole="button"
-              accessibilityLabel={t("workspace.tabs.menu.close")}
-              disabled={isClosingTab}
-              onPressIn={handleCloseButtonPressIn}
-              onPress={handleCloseButtonPress}
-              style={closeButtonStyle(closeRevealedOnHover)}
-            >
-              {({ pressed }) => {
-                // On web the glyph draws in currentColor, lifted by the button's CSS hover.
-                if (CAN_HOVER && !isClosingTab) return <X size={12} color="currentColor" />;
-                const highlighted = pressed;
-                if (isClosingTab) {
+            <CloseTabHint agentTab={tab.target.kind === "agent"}>
+              <Pressable
+                {...(closeButtonDragBlockers as object | undefined)}
+                testID={closeButtonTestId}
+                accessibilityRole="button"
+                accessibilityLabel={t("workspace.tabs.menu.close")}
+                disabled={isClosingTab}
+                onPressIn={handleCloseButtonPressIn}
+                onPress={handleCloseButtonPress}
+                style={closeButtonStyle(closeRevealedOnHover)}
+              >
+                {({ pressed }) => {
+                  // On web the glyph draws in currentColor, lifted by the button's CSS hover.
+                  if (CAN_HOVER && !isClosingTab) return <X size={12} color="currentColor" />;
+                  const highlighted = pressed;
+                  if (isClosingTab) {
+                    return (
+                      <ThemedLoadingSpinner
+                        size={12}
+                        uniProps={highlighted ? foregroundColorMapping : mutedColorMapping}
+                      />
+                    );
+                  }
                   return (
-                    <ThemedLoadingSpinner
+                    <ThemedX
                       size={12}
                       uniProps={highlighted ? foregroundColorMapping : mutedColorMapping}
                     />
                   );
-                }
-                return (
-                  <ThemedX
-                    size={12}
-                    uniProps={highlighted ? foregroundColorMapping : mutedColorMapping}
-                  />
-                );
-              }}
-            </Pressable>
+                }}
+              </Pressable>
+            </CloseTabHint>
           </View>
         ) : null}
 
@@ -1054,6 +1087,19 @@ export function WorkspaceDesktopTabsRow(props: WorkspaceDesktopTabsRowProps) {
   );
 }
 
+/** A docked main tab row leaves 1px for the rule below it. */
+function dockedTabsHeaderHeight(baseHeaderHeight: number, docked: boolean, host: PaneHost) {
+  return docked && host !== "explorer" ? baseHeaderHeight - 1 : baseHeaderHeight;
+}
+
+/** A docked main tab row sits in the workspace shade, so its scroll shades fade into that. */
+function dockedScrollShadeBackdrop(
+  rail: WorkspaceTabRailSurface,
+  docked: boolean,
+): WorkspaceTabRailSurface | "workspace" {
+  return docked && rail === "surface" ? "workspace" : rail;
+}
+
 function ResolvedWorkspaceDesktopTabsRow({
   host = "main",
   launchPurpose = "primary",
@@ -1102,7 +1148,8 @@ function ResolvedWorkspaceDesktopTabsRow({
   const [trackSnapshot, setTrackSnapshot] = useState<WorkspaceTabTrackSnapshot | null>(null);
 
   const { headerHeight: baseHeaderHeight } = useSidebarSpacing();
-  const headerHeight = baseHeaderHeight;
+  const docked = useIsDockedChrome();
+  const headerHeight = dockedTabsHeaderHeight(baseHeaderHeight, docked, host);
   const tabContentGap = useThemeDimension("tabContentGap");
   const tabPaddingHorizontal = useThemeDimension("tabPaddingHorizontal");
   const handleTabsContainerLayout = useCallback((event: LayoutChangeEvent) => {
@@ -1474,7 +1521,7 @@ function ResolvedWorkspaceDesktopTabsRow({
         </Animated.ScrollView>
         <HorizontalScrollBoundaryShades
           visible={layout.requiresHorizontalScrollFallback}
-          backdrop={rail}
+          backdrop={dockedScrollShadeBackdrop(rail, docked)}
           testIDPrefix="workspace-tabs-scroll-shade"
           leftStyle={tabScrollBoundary.leftShadeStyle}
           rightStyle={tabScrollBoundary.rightShadeStyle}
@@ -1721,7 +1768,10 @@ const styles = StyleSheet.create((theme) => ({
   },
   // Chip hover follows the frame group (chip plus close button) and publishes the surface its
   // knockout marks paint, per rail; see resolveWorkspaceTabChipBackdrop.
-  tabHoverSurface: groupHoverSurface(TAB_HOVER_GROUP, theme.colors.surface1),
+  tabHoverSurface: groupHoverSurface(
+    TAB_HOVER_GROUP,
+    theme.appearance ? theme.colors.surfaceSidebar : theme.colors.surface1,
+  ),
   tabHoverSidebar: groupHoverSurface(
     TAB_HOVER_GROUP,
     theme.colors.surface1,
@@ -1730,6 +1780,9 @@ const styles = StyleSheet.create((theme) => ({
   tabRestSurface: rowSurface(theme.colors.surface0),
   tabRestSidebar: rowSurface(theme.colors.surfaceSidebar),
   tabActiveSurface: rowSurface(theme.colors.surfaceSelectedTab),
+  tabRestDocked: rowSurface(theme.colors.depthWorkspace),
+  tabHoverDocked: groupHoverSurface(TAB_HOVER_GROUP, theme.colors.surfaceSidebarHover),
+  tabActiveDockedSurface: rowSurface(theme.colors.depthThread),
   tabActiveSidebar: rowSurface(theme.colors.surfaceSidebarSelected),
   tabIconHoverLift: {
     ...groupHoverStyle(
@@ -1753,8 +1806,17 @@ const styles = StyleSheet.create((theme) => ({
   ),
   tabActive: {
     ...floatingControlSurface(theme),
+    ...(theme.appearance ? CARD_NO_SHADOW : null),
     backgroundColor: theme.colors.surfaceSelectedTab,
     borderRadius: theme.shape.tabRadius,
+  },
+  // The docked active tab: the thread's shade with a 1px outline; light themes with depth lift it.
+  tabActiveDocked: {
+    backgroundColor: theme.colors.depthThread,
+    borderColor: theme.colors.border,
+    borderWidth: 1,
+    borderRadius: theme.shape.tabRadius,
+    _web: { boxShadow: theme.depth.tabWebBoxShadow },
   },
   tabHoverFrame: {
     position: "relative",
@@ -1826,6 +1888,9 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors.surface3,
     opacity: 0.9,
+  },
+  tabLabelActiveDocked: {
+    fontWeight: theme.fontWeight.medium,
   },
   tabLabelActive: {
     color: theme.colors.foreground,
@@ -1899,6 +1964,17 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 // Declared after styles: these read it when called, never at module load.
+function dockedChipSurfaceStyle(isActiveFocused: boolean) {
+  return isActiveFocused
+    ? styles.tabActiveDockedSurface
+    : [styles.tabRestDocked, styles.tabHoverDocked];
+}
+
+function dockedChipBackdrop(isActiveFocused: boolean, isFilled: boolean): SurfaceBackdrop {
+  if (isActiveFocused) return "depthThread";
+  return isFilled ? "surfaceSidebarHover" : "depthWorkspace";
+}
+
 function chipSurfaceStyle(rail: WorkspaceTabRailSurface, isActiveFocused: boolean) {
   if (isActiveFocused)
     return rail === "sidebar" ? styles.tabActiveSidebar : styles.tabActiveSurface;

@@ -1,3 +1,5 @@
+import { UnifiedComposerSelector } from "./unified-composer-selector";
+import { useHostFeature } from "@/runtime/host-features";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { useAccountOrderStatus } from "@/provider-usage/use-account-order";
 import { chooseNewThreadStart } from "@/agent-profiles/library/new-thread-start";
@@ -115,7 +117,11 @@ import {
   type AgentProfileSeed,
   type DraftAgentProfileControls,
 } from "@/agent-profiles";
-import { buildSettingsHostSectionRoute, buildSettingsSectionRoute } from "@/utils/host-routes";
+import {
+  buildProviderSettingsRoute,
+  buildSettingsHostSectionRoute,
+  buildSettingsSectionRoute,
+} from "@/utils/host-routes";
 import { readExecutionInstallation } from "@/execution-installation/policy";
 import { PresetControls, activePresetPicker } from "@/agent-profiles/preset-controls";
 import { hoverStyle } from "@/styles/hover";
@@ -333,6 +339,10 @@ function resolveAgentProfileEditorActions(
     create: editor.openCreateFromModel,
     edit: editor.openEdit,
   };
+}
+
+function openAccountOrderSettings(familyId: string) {
+  router.push(buildProviderSettingsRoute(familyId));
 }
 
 function buildFallbackModelSelectorProviders(
@@ -1641,12 +1651,16 @@ export const AgentControls = memo(function AgentControls({
   isCompactLayout,
 }: AgentControlsProps) {
   const { updatePreferences } = useFormPreferences();
+  const useUnifiedSelector = useHostFeature(serverId, "agentProfileSwitchRoute");
   const { supportsLaunch } = useAgentProfiles(serverId);
   const selectedProfileId = useSessionStore(
     (state) => state.sessions[serverId]?.agents.get(agentId)?.profile?.id,
   );
   const selectedProfileName = useSessionStore(
     (state) => state.sessions[serverId]?.agents.get(agentId)?.profile?.name,
+  );
+  const isWorkerProfile = useSessionStore((state) =>
+    Boolean(state.sessions[serverId]?.agents.get(agentId)?.createdByAgentId),
   );
   const quotaPausedAt = useSessionStore(
     (state) => state.sessions[serverId]?.agents.get(agentId)?.quotaPausedAt,
@@ -1766,6 +1780,7 @@ export const AgentControls = memo(function AgentControls({
     serverId,
     availableProviders: profileProviders,
     target: profileTarget,
+    useAccountOrderForSwitch: useUnifiedSelector,
   });
   const handleEditAgentProfiles = useEditAgentProfilesNavigation(serverId, agentProfiles !== null);
   const presetPicker = activePresetPicker({
@@ -1893,64 +1908,141 @@ export const AgentControls = memo(function AgentControls({
     [refreshSnapshot],
   );
 
-  if (!agent) {
-    return null;
-  }
+  const selectAccountOverride = useCallback(
+    (provider: string | null) => {
+      if (provider) {
+        agentProfiles?.requestAccountSwitch?.(
+          provider,
+          modelSelection.activeModelId ?? undefined,
+          modelSelection.selectedThinkingId ?? undefined,
+        );
+      } else if (selectedProfileId) {
+        agentProfiles?.applyProfile(selectedProfileId);
+      }
+    },
+    [
+      agentProfiles,
+      modelSelection.activeModelId,
+      modelSelection.selectedThinkingId,
+      selectedProfileId,
+    ],
+  );
+
+  const saveSeed = useMemo<AgentProfileSeed | undefined>(() => {
+    if (!agent || selectedProfileId) return undefined;
+    return {
+      provider: agent.provider,
+      modelId: modelSelection.activeModelId ?? undefined,
+      thinkingOptionId: modelSelection.selectedThinkingId ?? undefined,
+      modeId: agent.currentModeId ?? undefined,
+    };
+  }, [agent, modelSelection.activeModelId, modelSelection.selectedThinkingId, selectedProfileId]);
+
+  if (!agent) return null;
+  const renderUnified = () => {
+    return (
+      <UnifiedComposerSelector
+        serverId={serverId}
+        activeAgentId={agentId}
+        existingConversation
+        profiles={presetPicker}
+        selectedProfileId={selectedProfileId}
+        selectedProfileName={selectedProfileName}
+        isProtectedProfile={isWorkerProfile}
+        quotaPaused={Boolean(quotaPausedAt)}
+        currentProvider={agent.provider}
+        currentModelId={modelSelection.activeModelId}
+        currentModelLabel={modelSelection.displayModel}
+        modelOptions={modelOptions}
+        modelSelectorProviders={agentModelSelectorProviders}
+        isModelLoading={snapshotIsLoading || selectedProviderIsLoading}
+        onSelectModel={handleSelectModel}
+        onModelSelectorOpen={handleModelSelectorOpen}
+        thinkingOptions={visibleThinkingOptions(thinkingOptions)}
+        selectedThinkingOptionId={modelSelection.selectedThinkingId}
+        displayThinkingLabel={modelSelection.displayThinking}
+        onSelectThinkingOption={handleSelectThinkingOption}
+        modeOptions={modeControl?.modeOptions}
+        selectedModeId={modeControl?.selectedModeId ?? agent.currentModeId}
+        onSelectMode={modeControl?.onSelectMode}
+        features={agent.features}
+        onSetFeature={handleSetFeature}
+        onSelectAccountOverride={
+          agentProfiles?.requestAccountSwitch ? selectAccountOverride : undefined
+        }
+        onEditProfiles={handleEditAgentProfiles}
+        onOpenAccountOrder={openAccountOrderSettings}
+        onSaveOwnSettings={profileEditor.openCreateFromModel}
+        saveOwnSettingsSeed={saveSeed}
+        openRequested={pickerRequested}
+        onOpenRequestHandled={clearProfilePickerRequest}
+        onDropdownClose={onDropdownClose}
+        disabled={!client}
+        isCompactLayout={isCompactLayout}
+      />
+    );
+  };
+  const renderPreset = (picker: NonNullable<typeof presetPicker>) => (
+    <PresetControls
+      serverId={serverId}
+      profiles={picker}
+      existingConversation
+      selectedProfileId={selectedProfileId}
+      selectedProfileName={selectedProfileName}
+      activeProfileId={selectedProfileId}
+      quotaPausedAt={quotaPausedAt}
+      openRequested={pickerRequested}
+      onOpenRequestHandled={clearProfilePickerRequest}
+      currentProvider={agent.provider}
+      currentModel={modelSelection.activeModelId}
+      currentModeId={agent.currentModeId}
+      currentThinkingOptionId={modelSelection.selectedThinkingId}
+      currentModelIsDefault={settingDefaults.modelIsDefault}
+      currentThinkingIsDefault={settingDefaults.reasoningIsDefault}
+      threadSettings={threadProfileSettings(agent, snapshotSelectedEntry)}
+      onEdit={handleEditAgentProfiles}
+      onSaveOwnSettings={profileEditor.openCreateFromModel}
+      disabled={!client}
+    />
+  );
+  const renderOriginal = () => (
+    <ControlledAgentControls
+      provider={agent.provider}
+      modelSelectorProviders={agentModelSelectorProviders}
+      modelOptions={modelOptions}
+      selectedModelId={modelSelection.activeModelId ?? undefined}
+      onSelectModel={handleSelectModel}
+      agentProfiles={agentProfiles}
+      onApplyAgentProfile={agentProfiles?.applyProfile}
+      onEditAgentProfiles={handleEditAgentProfiles}
+      onCreateAgentProfile={profileActions.create}
+      onEditAgentProfile={profileActions.edit}
+      thinkingOptions={visibleThinkingOptions(thinkingOptions)}
+      selectedThinkingOptionId={modelSelection.selectedThinkingId ?? undefined}
+      onSelectThinkingOption={handleSelectThinkingOption}
+      features={agent.features}
+      onSetFeature={handleSetFeature}
+      isModelLoading={snapshotIsLoading || selectedProviderIsLoading}
+      onModelSelectorOpen={handleModelSelectorOpen}
+      onRetryModelProvider={handleRetryModelProvider}
+      isRetryingModelProvider={snapshotIsRefreshing}
+      onDropdownClose={onDropdownClose}
+      disabled={!client}
+      modeControl={modeControl}
+      modelSelectorServerId={serverId}
+      isCompactLayout={isCompactLayout}
+    />
+  );
+  let controls: ReactElement;
+  if (useUnifiedSelector) controls = renderUnified();
+  else if (presetPicker) controls = renderPreset(presetPicker);
+  else controls = renderOriginal();
 
   return (
     <>
       {commandCenterRegistration}
       <AgentProfileOverlays editor={profileEditor} picker={agentProfiles} />
-      {presetPicker ? (
-        <PresetControls
-          serverId={serverId}
-          profiles={presetPicker}
-          existingConversation
-          selectedProfileId={selectedProfileId}
-          selectedProfileName={selectedProfileName}
-          activeProfileId={selectedProfileId}
-          quotaPausedAt={quotaPausedAt}
-          openRequested={pickerRequested}
-          onOpenRequestHandled={clearProfilePickerRequest}
-          currentProvider={agent.provider}
-          currentModel={modelSelection.activeModelId}
-          currentModeId={agent.currentModeId}
-          currentThinkingOptionId={modelSelection.selectedThinkingId}
-          currentModelIsDefault={settingDefaults.modelIsDefault}
-          currentThinkingIsDefault={settingDefaults.reasoningIsDefault}
-          threadSettings={threadProfileSettings(agent, snapshotSelectedEntry)}
-          onEdit={handleEditAgentProfiles}
-          onSaveOwnSettings={profileEditor.openCreateFromModel}
-          disabled={!client}
-        />
-      ) : (
-        <ControlledAgentControls
-          provider={agent.provider}
-          modelSelectorProviders={agentModelSelectorProviders}
-          modelOptions={modelOptions}
-          selectedModelId={modelSelection.activeModelId ?? undefined}
-          onSelectModel={handleSelectModel}
-          agentProfiles={agentProfiles}
-          onApplyAgentProfile={agentProfiles?.applyProfile}
-          onEditAgentProfiles={handleEditAgentProfiles}
-          onCreateAgentProfile={profileActions.create}
-          onEditAgentProfile={profileActions.edit}
-          thinkingOptions={visibleThinkingOptions(thinkingOptions)}
-          selectedThinkingOptionId={modelSelection.selectedThinkingId ?? undefined}
-          onSelectThinkingOption={handleSelectThinkingOption}
-          features={agent.features}
-          onSetFeature={handleSetFeature}
-          isModelLoading={snapshotIsLoading || selectedProviderIsLoading}
-          onModelSelectorOpen={handleModelSelectorOpen}
-          onRetryModelProvider={handleRetryModelProvider}
-          isRetryingModelProvider={snapshotIsRefreshing}
-          onDropdownClose={onDropdownClose}
-          disabled={!client}
-          modeControl={modeControl}
-          modelSelectorServerId={serverId}
-          isCompactLayout={isCompactLayout}
-        />
-      )}
+      {controls}
     </>
   );
 });
@@ -1986,6 +2078,12 @@ export function DraftAgentControls({
   modelSelectorServerId = null,
   isCompactLayout,
 }: DraftAgentControlsProps) {
+  const useUnifiedSelector = useHostFeature(modelSelectorServerId, "agentProfileSwitchRoute");
+  const manualServer = useRef<string | null | undefined>(undefined);
+  const [profileFallback, setProfileFallback] = useState<{
+    serverId: string | null;
+    profileId: string;
+  } | null>(null);
   const { supportsLaunch, profiles: savedProfiles } = useAgentProfiles(modelSelectorServerId);
   const { config: profileConfig } = useDaemonConfig(modelSelectorServerId);
   const mappedThinkingOptions = useMemo<AgentControlOption[]>(() => {
@@ -2066,6 +2164,15 @@ export function DraftAgentControls({
     reason: StandingReason;
     seen: boolean;
   } | null>(null);
+  const selectManualSetting = useCallback(() => {
+    manualServer.current = modelSelectorServerId;
+    setStanding(null);
+    setProfileFallback(null);
+  }, [modelSelectorServerId]);
+  const keepManualSetting = useCallback(
+    () => useUnifiedSelector && manualServer.current === modelSelectorServerId,
+    [useUnifiedSelector, modelSelectorServerId],
+  );
   const rememberedAccount = rememberedAccountFor(lastUsed, newThreadSetting);
   const currentStanding = useCallback(
     () => standingAccount({ rememberedAccount, offered: profileProviders }),
@@ -2100,19 +2207,45 @@ export function DraftAgentControls({
     // Also when a choice is recorded: the draft may already be on that account (the last-used
     // account fills it in before the start effect applies the remembered profile there).
   }, [modelSelectorServerId, selectedProvider, standing?.key]);
+  const lastProfileId = lastUsedProfileFor(lastUsed, newThreadSetting);
+  const libraryAliases = libraryStart?.aliases;
+  const waitingForProfileAliases = Boolean(lastProfileId && libraryLoading);
+  const draftRows = presetPicker?.rows;
+  const rememberedStart = useMemo(
+    () =>
+      draftStartProfile({
+        useUnifiedSelector,
+        lastProfileId,
+        rows: draftRows,
+        profiles: savedProfiles,
+        libraryLoading,
+        aliases: libraryAliases,
+      }),
+    [useUnifiedSelector, lastProfileId, draftRows, savedProfiles, libraryLoading, libraryAliases],
+  );
+  const showDraftFallback = useCallback(() => {
+    if (rememberedStart.fallbackId) {
+      setProfileFallback({
+        serverId: modelSelectorServerId,
+        profileId: rememberedStart.fallbackId,
+      });
+    }
+  }, [modelSelectorServerId, rememberedStart.fallbackId]);
   // Nothing used yet on this device: the first account in the owner's order, on its defaults.
   useEffect(() => {
+    if (keepManualSetting()) return;
     if (!presetPicker?.applyAccountDefaults || selectedProvider || selectedProfileId) return;
-    if (isModelLoading || settingsLoading || lastUsedLoading) return;
+    if (isModelLoading || settingsLoading || lastUsedLoading || waitingForProfileAliases) return;
     const start = newThreadStartFor(accountOrder, {
-      lastUsedProfileId: lastUsedProfileFor(lastUsed, newThreadSetting),
-      availableProfileIds: presetPicker.rows.map((row) => row.id),
+      lastUsedProfileId: rememberedStart.id,
+      availableProfileIds: rememberedStart.availableIds,
       availableProviders: profileProviders,
     });
     if (start.kind !== "profile" && start.kind !== "first-account") return;
     const key = `${modelSelectorServerId}:${start.kind}:${start.kind === "profile" ? start.profileId : start.provider}`;
     if (appliedDefaultRef.current === key) return;
     appliedDefaultRef.current = key;
+    showDraftFallback();
     if (start.kind === "profile") {
       // The remembered pay-per-use account, when the remembered profile can run there.
       const choice = currentStanding();
@@ -2132,6 +2265,7 @@ export function DraftAgentControls({
     isModelLoading,
     lastUsed,
     lastUsedLoading,
+    waitingForProfileAliases,
     newThreadSetting,
     modelSelectorServerId,
     presetPicker,
@@ -2144,8 +2278,12 @@ export function DraftAgentControls({
     currentStanding,
     fitsAccount,
     noteStanding,
+    rememberedStart,
+    keepManualSetting,
+    showDraftFallback,
   ]);
   useEffect(() => {
+    if (keepManualSetting()) return;
     if (!presetPicker || selectedProfileId || isModelLoading || settingsLoading) return;
     if (lastUsedLoading) return;
     // The owner chose this account (an account press, perhaps on its own defaults because no
@@ -2156,10 +2294,7 @@ export function DraftAgentControls({
     // A first session started on the first account's own defaults (option C); a profile here
     // would replace them. Once the owner changes account, that account's default applies.
     if (firstAccountStartRef.current === `${modelSelectorServerId}:${selectedProvider}`) return;
-    const remembered = rememberedProfileId(
-      lastUsedProfileFor(lastUsed, newThreadSetting),
-      presetPicker.rows,
-    );
+    const remembered = rememberedProfileId(rememberedStart.id, presetPicker.rows);
     // The remembered pay-per-use account: the remembered profile runs there when it fits, else
     // the library's default profile for that account, or the first that fits. Wait while the
     // shared library query is still in flight before falling back to the first fitting profile.
@@ -2184,6 +2319,7 @@ export function DraftAgentControls({
     const key = `${modelSelectorServerId}:${start.target.id}`;
     if (appliedDefaultRef.current === key) return;
     appliedDefaultRef.current = key;
+    showDraftFallback();
     presetPicker.applyProfile(start.target.id, {
       provider: start.target.provider,
       ...(start.pin ? { chosenByOwner: true } : {}),
@@ -2209,6 +2345,9 @@ export function DraftAgentControls({
     noteStanding,
     libraryStart,
     libraryLoading,
+    keepManualSetting,
+    rememberedStart.id,
+    showDraftFallback,
   ]);
   // Any press in the menu replaces a standing choice with the owner's press.
   const menuPicker = useMemo(
@@ -2217,6 +2356,7 @@ export function DraftAgentControls({
         ...presetPicker,
         applyProfile: (...args: Parameters<typeof presetPicker.applyProfile>) => {
           setStanding(null);
+          setProfileFallback(null);
           presetPicker.applyProfile(...args);
         },
         ...(presetPicker.applyAccountDefaults
@@ -2253,51 +2393,169 @@ export function DraftAgentControls({
     [selectedProvider, providerDefinitions, modeOptions, selectedMode, onSelectMode, disabled],
   );
 
+  const saveSeed = useMemo<AgentProfileSeed | undefined>(() => {
+    if (!selectedProvider || selectedProfileId) return undefined;
+    return {
+      provider: selectedProvider,
+      modelId: selectedModel || undefined,
+      thinkingOptionId: effectiveSelectedThinkingOption,
+      modeId: selectedMode || undefined,
+    };
+  }, [
+    selectedProvider,
+    selectedProfileId,
+    selectedModel,
+    effectiveSelectedThinkingOption,
+    selectedMode,
+  ]);
+  const selectManualModel = useCallback(
+    (model: string) => {
+      selectManualSetting();
+      onSelectModel(model);
+    },
+    [selectManualSetting, onSelectModel],
+  );
+  const selectManualProviderAndModel = useCallback(
+    (provider: string, model: string) => {
+      selectManualSetting();
+      onSelectProviderAndModel(provider, model);
+    },
+    [selectManualSetting, onSelectProviderAndModel],
+  );
+  const selectManualThinking = useCallback(
+    (option: string) => {
+      selectManualSetting();
+      onSelectThinkingOption(option);
+    },
+    [selectManualSetting, onSelectThinkingOption],
+  );
+  const selectManualMode = useCallback(
+    (mode: string) => {
+      selectManualSetting();
+      onSelectMode(mode);
+    },
+    [selectManualSetting, onSelectMode],
+  );
+  const setManualFeature = useCallback(
+    (feature: string, value: unknown) => {
+      selectManualSetting();
+      onSetFeature?.(feature, value);
+    },
+    [selectManualSetting, onSetFeature],
+  );
+  const selectManualAccount = useCallback(
+    (provider: string | null) => {
+      if (!presetPicker) return;
+      selectManualSetting();
+      if (provider) presetPicker.applyAccountDefaults?.(provider, { chosenByOwner: true });
+      else if (selectedProfileId) presetPicker.applyProfile(selectedProfileId);
+    },
+    [selectManualSetting, presetPicker, selectedProfileId],
+  );
+  const useCurrentAccountDefaults = useCallback(() => {
+    if (!selectedProvider) return;
+    selectManualSetting();
+    presetPicker?.applyAccountDefaults?.(selectedProvider, { chosenByOwner: true });
+  }, [selectManualSetting, presetPicker, selectedProvider]);
+  const renderUnified = () => {
+    return (
+      <UnifiedComposerSelector
+        serverId={modelSelectorServerId}
+        profiles={menuPicker ?? presetPicker}
+        onSelectEnvironment={onSelectEnvironment}
+        selectedProfileId={selectedProfileId}
+        currentProvider={selectedProvider}
+        currentModelId={selectedModel}
+        modelOptions={modelOptions}
+        modelSelectorProviders={modelSelectorProviders}
+        isModelLoading={isModelLoading || isAllModelsLoading}
+        onSelectModel={selectManualModel}
+        onSelectProviderAndModel={selectManualProviderAndModel}
+        onModelSelectorOpen={onModelSelectorOpen}
+        thinkingOptions={mappedThinkingOptions}
+        selectedThinkingOptionId={effectiveSelectedThinkingOption}
+        onSelectThinkingOption={selectManualThinking}
+        modeOptions={modeOptions}
+        selectedModeId={selectedMode}
+        onSelectMode={selectManualMode}
+        features={features}
+        onSetFeature={onSetFeature ? setManualFeature : undefined}
+        accountChosenByOwner={accountChosenByOwner}
+        onSelectAccountOverride={
+          presetPicker?.applyAccountDefaults ? selectManualAccount : undefined
+        }
+        onUseAccountDefaults={
+          presetPicker?.applyAccountDefaults && selectedProvider
+            ? useCurrentAccountDefaults
+            : undefined
+        }
+        standingAccountNote={
+          profileFallback && profileFallback.serverId === modelSelectorServerId
+            ? "The last-used profile is unavailable in this environment."
+            : accountNote
+        }
+        onEditProfiles={handleEditAgentProfiles}
+        onOpenAccountOrder={openAccountOrderSettings}
+        onSaveOwnSettings={profileEditor.openCreateFromModel}
+        saveOwnSettingsSeed={saveSeed}
+        onDropdownClose={onDropdownClose}
+        disabled={disabled}
+        isCompactLayout={isCompactLayout}
+      />
+    );
+  };
+  const renderPreset = (picker: NonNullable<typeof presetPicker>) => (
+    <PresetControls
+      inline
+      serverId={modelSelectorServerId}
+      currentProvider={selectedProvider ?? undefined}
+      currentModel={selectedModel}
+      currentThinkingOptionId={effectiveSelectedThinkingOption}
+      profiles={menuPicker ?? picker}
+      accountNote={accountNote}
+      selectedProfileId={selectedProfileId}
+      onEdit={handleEditAgentProfiles}
+      disabled={disabled}
+    />
+  );
+  const renderOriginal = () => (
+    <ControlledAgentControls
+      provider={selectedProvider ?? ""}
+      modelSelectorProviders={modelSelectorProviders}
+      modelOptions={modelOptions}
+      selectedModelId={selectedModel}
+      onSelectModel={onSelectModel}
+      onSelectProviderAndModel={onSelectProviderAndModel}
+      isModelLoading={isAllModelsLoading}
+      agentProfiles={agentProfiles}
+      onApplyAgentProfile={agentProfiles?.applyProfile}
+      onEditAgentProfiles={handleEditAgentProfiles}
+      onCreateAgentProfile={profileActions.create}
+      onEditAgentProfile={profileActions.edit}
+      thinkingOptions={mappedThinkingOptions.length > 0 ? mappedThinkingOptions : undefined}
+      selectedThinkingOptionId={effectiveSelectedThinkingOption}
+      onSelectThinkingOption={onSelectThinkingOption}
+      features={features}
+      onSetFeature={onSetFeature}
+      onDropdownClose={onDropdownClose}
+      onModelSelectorOpen={onModelSelectorOpen}
+      onRetryModelProvider={onRetryModelProvider}
+      isRetryingModelProvider={isRetryingModelProvider}
+      disabled={disabled}
+      modeControl={modeControl}
+      modelSelectorServerId={modelSelectorServerId}
+      isCompactLayout={isCompactLayout}
+    />
+  );
+  let controls: ReactElement;
+  if (useUnifiedSelector) controls = renderUnified();
+  else if (presetPicker) controls = renderPreset(presetPicker);
+  else controls = renderOriginal();
+
   return (
     <>
       <AgentProfileOverlays editor={profileEditor} picker={agentProfiles} />
-      {presetPicker ? (
-        <PresetControls
-          inline
-          serverId={modelSelectorServerId}
-          currentProvider={selectedProvider ?? undefined}
-          currentModel={selectedModel}
-          currentThinkingOptionId={effectiveSelectedThinkingOption}
-          profiles={menuPicker ?? presetPicker}
-          accountNote={accountNote}
-          selectedProfileId={selectedProfileId}
-          onEdit={handleEditAgentProfiles}
-          disabled={disabled}
-        />
-      ) : (
-        <ControlledAgentControls
-          provider={selectedProvider ?? ""}
-          modelSelectorProviders={modelSelectorProviders}
-          modelOptions={modelOptions}
-          selectedModelId={selectedModel}
-          onSelectModel={onSelectModel}
-          onSelectProviderAndModel={onSelectProviderAndModel}
-          isModelLoading={isAllModelsLoading}
-          agentProfiles={agentProfiles}
-          onApplyAgentProfile={agentProfiles?.applyProfile}
-          onEditAgentProfiles={handleEditAgentProfiles}
-          onCreateAgentProfile={profileActions.create}
-          onEditAgentProfile={profileActions.edit}
-          thinkingOptions={mappedThinkingOptions.length > 0 ? mappedThinkingOptions : undefined}
-          selectedThinkingOptionId={effectiveSelectedThinkingOption}
-          onSelectThinkingOption={onSelectThinkingOption}
-          features={features}
-          onSetFeature={onSetFeature}
-          onDropdownClose={onDropdownClose}
-          onModelSelectorOpen={onModelSelectorOpen}
-          onRetryModelProvider={onRetryModelProvider}
-          isRetryingModelProvider={isRetryingModelProvider}
-          disabled={disabled}
-          modeControl={modeControl}
-          modelSelectorServerId={modelSelectorServerId}
-          isCompactLayout={isCompactLayout}
-        />
-      )}
+      {controls}
     </>
   );
 }
@@ -2340,7 +2598,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: "transparent",
     borderRadius: theme.borderRadius.full,
   },
-  modeBadgeHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  modeBadgeHoverable: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   modeBadgePressed: {
     backgroundColor: theme.colors.surface0,
   },
@@ -2379,6 +2637,26 @@ function accountOrderServerId(input: {
 }
 
 /** The remembered last-used profile when a new thread here can still start on it. */
+function draftStartProfile(input: {
+  useUnifiedSelector: boolean;
+  lastProfileId: string | undefined;
+  rows: readonly { id: string; unavailable?: boolean }[] | undefined;
+  profiles: readonly AgentProfile[] | null;
+  libraryLoading: boolean;
+  aliases?: Readonly<Record<string, string>>;
+}) {
+  const { lastProfileId, rows = [], profiles } = input;
+  const profileId = lastProfileId ? (input.aliases?.[lastProfileId] ?? lastProfileId) : undefined;
+  if (!input.useUnifiedSelector) return { id: profileId, availableIds: rows.map(({ id }) => id) };
+  const availableRows = rows.filter(({ unavailable }) => !unavailable);
+  const availableIds = availableRows.map(({ id }) => id);
+  const canonicalId = profiles?.find((profile) => profile.legacyIds?.includes(profileId ?? ""))?.id;
+  const rememberedId = rememberedProfileId(profileId, availableRows);
+  const id =
+    rememberedId ?? (canonicalId && availableIds.includes(canonicalId) ? canonicalId : undefined);
+  return { id, availableIds, fallbackId: !id && !input.libraryLoading ? profileId : undefined };
+}
+
 function rememberedProfileId(
   lastUsedProfileId: string | undefined,
   rows: readonly { id: string }[],

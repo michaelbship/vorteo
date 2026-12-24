@@ -7,9 +7,11 @@ import {
   withProfileModels,
 } from "./agent-profile.js";
 import {
+  isLibraryOnlyProfile,
   migrateToProfileLibrary,
   reconcileProfileLibrary,
   resolveProfileReference,
+  UNIVERSAL_PROFILE_PROVIDER_SCOPE,
 } from "./profile-library-migration.js";
 import {
   accounts,
@@ -312,5 +314,54 @@ describe("reconcileProfileLibrary", () => {
     expect(
       reconcileProfileLibrary(null, { sharedProviderPreferences: perProviderPreferences }),
     ).toEqual(migrateToProfileLibrary({ sharedProviderPreferences: perProviderPreferences }));
+  });
+
+  it("preserves provider-neutral and moved library-only profiles and their default across older-writer reconciles", () => {
+    const stored = migrate().library;
+    // Move Planner wholly off Claude onto Codex, and add a gateway-only universal profile.
+    stored.profiles[0] = withProfileModels(stored.profiles[0], [
+      { provider: "codex", model: "gpt-6.2-sol", modeId: "auto" },
+    ]);
+    const gatewayProfile = withProfileModels(
+      {
+        id: `shared-profile/${UNIVERSAL_PROFILE_PROVIDER_SCOPE}/site-estimator`,
+        name: "Site Estimator",
+        provider: "litellm-account-openrouter",
+      },
+      [{ provider: "litellm-account-openrouter", model: "deepseek-r1" }],
+    );
+    stored.profiles.push(gatewayProfile);
+    stored.defaultProfileId = gatewayProfile.id;
+
+    expect(isLibraryOnlyProfile(stored.profiles[0])).toBe(true);
+    expect(isLibraryOnlyProfile(gatewayProfile)).toBe(true);
+    expect(isLibraryOnlyProfile(stored.profiles[1])).toBe(false);
+
+    // Legacy groups no longer hold Planner (moved off Claude) and never hold `any`.
+    const legacyGroups = structuredClone(perProviderPreferences);
+    legacyGroups.providers.claude.workflows = legacyGroups.providers.claude.workflows.filter(
+      (workflow) => workflow.id !== "planner",
+    );
+    legacyGroups.providers.claude.defaultWorkflowId = "fast-worker";
+
+    const { library } = reconcileProfileLibrary(stored, {
+      agentProfiles: localProfiles,
+      sharedProviderPreferences: legacyGroups,
+      providers: accounts,
+    });
+
+    const moved = library.profiles.find((p) => p.id === "shared-profile/claude/planner");
+    expect(moved && profileModels(moved)).toEqual([
+      { provider: "codex", model: "gpt-6.2-sol", modeId: "auto" },
+    ]);
+    const universal = library.profiles.find((p) => p.id === gatewayProfile.id);
+    expect(universal && profileModels(universal)).toEqual([
+      { provider: "litellm-account-openrouter", model: "deepseek-r1" },
+    ]);
+    // Legacy group default must not clobber a library-only defaultProfileId.
+    expect(library.defaultProfileId).toBe(gatewayProfile.id);
+    expect(library.profiles.filter((p) => p.isDefault).map((p) => p.id)).toEqual([
+      gatewayProfile.id,
+    ]);
   });
 });

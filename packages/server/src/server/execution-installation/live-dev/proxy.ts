@@ -1,9 +1,17 @@
 import type { Request, RequestHandler, Response } from "express";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { connect } from "node:net";
-import type { Duplex } from "node:stream";
+import { pipeline, type Duplex, type Transform } from "node:stream";
+import { createGzip } from "node:zlib";
 import type { Logger } from "pino";
-import { INJECTED_BODY_HTML, prepareWebUiHtml, type ServedInstallation } from "../../web-ui.js";
+import {
+  INJECTED_BODY_HTML,
+  isEncodingAcceptable,
+  prepareWebUiHtml,
+  selectEncoding,
+  zstdCodec,
+  type ServedInstallation,
+} from "../../web-ui.js";
 import {
   injectBeforeBodyEnd,
   liveDevIndicatorHtml,
@@ -24,6 +32,12 @@ const ASSET_TIMEOUT_MS = 180_000;
 /** After a failed page fetch the static page's own assets must not go to Metro either. */
 const FALLBACK_SECONDS = 60;
 export const INTERFACE_COOKIE = "vorteo-interface";
+/**
+ * Non-privileged returning-owner hint cookie. Never grants access; lets the coordinator show the
+ * amber locked-session fallback warning on Lab pages after a browser's owner session expires or
+ * is locked, without exposing Lab state to unauthenticated visitors.
+ */
+export const OWNER_KNOWN_COOKIE = "vorteo-lab-known";
 /** Request headers that never reach Metro, which runs code from the live checkout. */
 const CREDENTIAL_HEADERS = new Set(["cookie", "authorization", "proxy-authorization"]);
 
@@ -68,12 +82,20 @@ function wantsPage(req: Request): boolean {
   return (req.headers.accept ?? "").includes("text/html");
 }
 
-function interfaceCookie(req: Request): string | null {
+function cookieValue(req: Request, name: string): string | null {
   for (const part of req.headers.cookie?.split(";") ?? []) {
     const value = part.trim();
-    if (value.startsWith(`${INTERFACE_COOKIE}=`)) return value.slice(INTERFACE_COOKIE.length + 1);
+    if (value.startsWith(`${name}=`)) return value.slice(name.length + 1);
   }
   return null;
+}
+
+function interfaceCookie(req: Request): string | null {
+  return cookieValue(req, INTERFACE_COOKIE);
+}
+
+function hasKnownOwnerCookie(req: Request): boolean {
+  return cookieValue(req, OWNER_KNOWN_COOKIE) === "1";
 }
 
 function choseSafeInterface(req: Request): boolean {
@@ -84,6 +106,18 @@ function choseSafeInterface(req: Request): boolean {
 /** The live page carries the indicator in its live state. */
 export function injectLiveDevMarker(html: string): string {
   return injectBeforeBodyEnd(html, liveDevIndicatorHtml("live"));
+}
+
+/**
+ * Stamps the live checkout's commit into the page. A tab compares it with the revision its own
+ * bundle carries, which Fast Refresh keeps current, and offers a reload when it has fallen
+ * behind. The indicator element stays as it is: tabs already open match its exact text.
+ */
+export function injectLiveRevision(html: string, head: string | null): string {
+  if (!head || !/^[0-9a-f]{7,64}$/.test(head)) return html;
+  const end = html.indexOf("</head>");
+  if (end < 0) return html;
+  return `${html.slice(0, end)}<meta name="vorteo-live-revision" content="${head}">${html.slice(end)}`;
 }
 
 /** Which indicator a static page shows while the installation is in Live dev mode. */
@@ -110,6 +144,10 @@ export interface LiveDevProxyOptions {
   secureCookies: boolean;
   /** Whether the installation is in Live dev mode, so owner pages carry the indicator. */
   liveMode?: () => boolean;
+  /** Called on authenticated owner page navigations (used for sliding session renewal). */
+  onOwnerPage?: (req: Request, res: Response) => void;
+  /** Whether an unauthenticated request comes from a browser that previously unlocked this Lab. */
+  knownOwner?: (req: Request) => boolean;
   /** The dev server's state, for the indicator on static pages. */
   serverStatus?: () => { state: string; detail: string | null };
   /**
@@ -118,6 +156,8 @@ export interface LiveDevProxyOptions {
    * presents itself as the canonical one on this loopback hop. Absent forwards the request's own.
    */
   upstreamHost?: string;
+  /** The live checkout's commit as last recorded for the app, or null when unknown. */
+  liveRevision?: () => Promise<string | null>;
 }
 
 function fetchPage(port: number, req: Request, upstreamHost?: string): Promise<string | null> {
@@ -155,6 +195,50 @@ function fetchPage(port: number, req: Request, upstreamHost?: string): Promise<s
   });
 }
 
+/**
+ * Metro compresses with single-threaded gzip level 6, which costs about two seconds of CPU on
+ * a cold web bundle. The proxy asks Metro for plain bytes and streams them through a fast
+ * codec instead: zstd level 3 when the browser takes it, otherwise gzip level 1.
+ */
+const LIVE_ZSTD_LEVEL = 3;
+const LIVE_GZIP_LEVEL = 1;
+const COMPRESSIBLE_TYPE =
+  /^\s*(?:text\/|application\/(?:javascript|x-javascript|ecmascript|json|manifest\+json|source-map)|image\/svg\+xml)/i;
+const COMPRESSIBLE_PATH = /\.(?:bundle|map|js|mjs|cjs|css|json|svg|txt|html)$/i;
+
+interface LiveEncoding {
+  name: "zstd" | "gzip";
+  createCompressor: () => Transform;
+}
+
+function isCompressiblePath(rawPath: string): boolean {
+  return COMPRESSIBLE_PATH.test(rawPath);
+}
+
+function liveEncoding(req: Request): LiveEncoding | null {
+  if (req.method !== "GET") return null;
+  const zstd = zstdCodec;
+  const selected = selectEncoding(
+    req.headers["accept-encoding"],
+    zstd ? ["zstd", "gzip", "identity"] : ["gzip", "identity"],
+  );
+  if (selected === "zstd" && zstd)
+    return { name: "zstd", createCompressor: () => zstd.createCompressStream(LIVE_ZSTD_LEVEL) };
+  if (selected === "gzip")
+    return { name: "gzip", createCompressor: () => createGzip({ level: LIVE_GZIP_LEVEL }) };
+  return null;
+}
+
+function isCompressibleAsset(rawPath: string, upstreamRes: IncomingMessage): boolean {
+  if (upstreamRes.statusCode !== 200 || upstreamRes.headers["content-encoding"] !== undefined)
+    return false;
+  if (rawPath.endsWith(".bundle") || rawPath.endsWith(".map")) return true;
+  return COMPRESSIBLE_TYPE.test(upstreamRes.headers["content-type"] ?? "");
+}
+
+/** Failures already destroyed every stream; the browser sees the cut connection. */
+function ignorePipelineEnd(): void {}
+
 function pipeAsset(
   port: number,
   req: Request,
@@ -162,6 +246,10 @@ function pipeAsset(
   next: () => void,
   upstreamHost?: string,
 ): void {
+  const rawPath = requestPath(req);
+  const encoding = isCompressiblePath(rawPath) ? liveEncoding(req) : null;
+  let responded = false;
+  let clientClosed = false;
   const upstream = httpRequest(
     {
       host: "127.0.0.1",
@@ -171,28 +259,93 @@ function pipeAsset(
       headers: {
         host: upstreamHost ?? req.headers.host,
         accept: req.headers.accept ?? "*/*",
-        "accept-encoding": req.headers["accept-encoding"] ?? "identity",
+        // Only override Accept-Encoding to identity on paths the proxy intends to compress.
+        "accept-encoding": encoding ? "identity" : (req.headers["accept-encoding"] ?? "identity"),
       },
     },
     (upstreamRes: IncomingMessage) => {
-      res.status(upstreamRes.statusCode ?? 502);
-      for (const header of ["content-type", "content-encoding", "content-length", "etag"]) {
-        const value = upstreamRes.headers[header];
-        if (value !== undefined) res.setHeader(header, value);
+      responded = true;
+      if (clientClosed || res.destroyed) {
+        upstreamRes.destroy();
+        return;
       }
+      const compressAs =
+        encoding !== null && isCompressibleAsset(rawPath, upstreamRes) ? encoding : null;
       res.setHeader("Cache-Control", "no-store");
       // Sibling *.ts.net hosts count as same-site; they must not embed live bundles.
       res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
-      upstreamRes.pipe(res);
+      res.vary("Accept-Encoding");
+      if (compressAs === null) {
+        const upstreamEncoding =
+          typeof upstreamRes.headers["content-encoding"] === "string"
+            ? upstreamRes.headers["content-encoding"]
+            : undefined;
+        if (!isEncodingAcceptable(req.headers["accept-encoding"], upstreamEncoding)) {
+          upstreamRes.resume();
+          upstream.destroy();
+          res.status(406).end();
+          return;
+        }
+        res.status(upstreamRes.statusCode ?? 502);
+        for (const header of ["content-type", "content-encoding", "content-length", "etag"]) {
+          const value = upstreamRes.headers[header];
+          if (value !== undefined) res.setHeader(header, value);
+        }
+        // pipeline owns IncomingMessage errors after response headers arrive as well as close.
+        pipeline(upstreamRes, res, ignorePipelineEnd);
+        return;
+      }
+      let compressor: Transform;
+      try {
+        compressor = compressAs.createCompressor();
+      } catch {
+        upstreamRes.destroy();
+        if (!res.headersSent && !res.destroyed) res.status(502).end();
+        else res.destroy();
+        return;
+      }
+      res.status(upstreamRes.statusCode ?? 502);
+      // A re-encoded body has another length, and the identity ETag does not name it.
+      const contentType = upstreamRes.headers["content-type"];
+      if (contentType !== undefined) res.setHeader("content-type", contentType);
+      res.setHeader("Content-Encoding", compressAs.name);
+      // pipeline applies backpressure and destroys every stream when any one fails or the
+      // browser goes away, so an abandoned bundle never keeps compressing.
+      pipeline(upstreamRes, compressor, res, ignorePipelineEnd);
     },
   );
   upstream.setTimeout(ASSET_TIMEOUT_MS, () => upstream.destroy());
-  res.on("close", () => upstream.destroy());
+  res.on("close", () => {
+    clientClosed = true;
+    if (!res.writableEnded) upstream.destroy();
+  });
   upstream.on("error", () => {
-    if (!res.headersSent) next();
-    else res.end();
+    if (clientClosed || res.destroyed) return;
+    if (!responded && !res.headersSent) next();
+    else if (!res.writableEnded) res.destroy();
   });
   upstream.end();
+}
+
+function applyStaticIndicator(
+  req: Request,
+  res: Response,
+  options: LiveDevProxyOptions,
+  owner: boolean,
+  port: number | null,
+): void {
+  if (!options.liveMode?.()) return;
+  if (owner) {
+    const server = options.serverStatus?.() ?? null;
+    res.locals[INJECTED_BODY_HTML] = liveDevIndicatorHtml(
+      staticIndicatorState(req, server, port),
+      server?.state === "ready" ? null : server?.detail,
+    );
+    return;
+  }
+  if ((options.knownOwner ?? hasKnownOwnerCookie)(req)) {
+    res.locals[INJECTED_BODY_HTML] = liveDevIndicatorHtml("locked");
+  }
 }
 
 /**
@@ -223,15 +376,11 @@ export function createLiveDevMiddleware(options: LiveDevProxyOptions): RequestHa
     }
     const port = options.port();
     const owner = options.ownerSession(req);
-    // Every owner page in Live dev mode shows the indicator. The static page server injects this
-    // one; a page served live replaces it with the live state.
-    if (owner && wantsPage(req) && options.liveMode?.()) {
-      const server = options.serverStatus?.() ?? null;
-      res.locals[INJECTED_BODY_HTML] = liveDevIndicatorHtml(
-        staticIndicatorState(req, server, port),
-        server?.state === "ready" ? null : server?.detail,
-      );
-    }
+    const isPage = wantsPage(req);
+    if (owner && isPage) options.onOwnerPage?.(req, res);
+    // Every owner page in Live dev mode shows the indicator. Returning owners whose session is
+    // currently locked also see the locked-session fallback warning; visitors never see it.
+    if (isPage) applyStaticIndicator(req, res, options, owner, port);
     if (port === null || choseSafeInterface(req) || !owner) {
       next();
       return;
@@ -240,7 +389,7 @@ export function createLiveDevMiddleware(options: LiveDevProxyOptions): RequestHa
       pipeAsset(port, req, res, next, options.upstreamHost);
       return;
     }
-    if (!wantsPage(req)) {
+    if (!isPage) {
       next();
       return;
     }
@@ -290,8 +439,9 @@ async function servePage(
       return;
     }
     delete res.locals[INJECTED_BODY_HTML];
+    const revision = (await options.liveRevision?.().catch(() => null)) ?? null;
     const result = await prepareWebUiHtml({
-      html: injectLiveDevMarker(html),
+      html: injectLiveDevMarker(injectLiveRevision(html, revision)),
       req,
       label: options.label,
       installation: options.installation(),

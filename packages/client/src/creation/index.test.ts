@@ -222,3 +222,49 @@ test.each([
   });
   f.client.close();
 });
+
+test("rechecks launch support before replaying a creation that the Host did not record", async () => {
+  const refusal = new Error("Launch support changed");
+  const launchGuard = {
+    beforeReplay: () => {
+      throw refusal;
+    },
+  };
+  let requestCount = 0;
+  let deliverSnapshot: (snapshot: CreationSnapshot | null) => void = () => {
+    throw new Error("Creation was not observed");
+  };
+  const client = new CreationClient({
+    ...launchGuard,
+    supports: () => true,
+    requestId: () => "replay-request",
+    request: async () => {
+      requestCount += 1;
+      if (requestCount === 1) {
+        throw Object.assign(new Error("Connection lost"), { code: "DAEMON_CONNECTION_LOST" });
+      }
+      return { agent };
+    },
+    observe: (_kind, _key, next) => {
+      deliverSnapshot = next;
+      return () => {};
+    },
+    legacyAgent: async () => agent,
+    legacyWorkspace: async () => ({ workspace, error: null }),
+  });
+  try {
+    const pending = client.createAgent({
+      idempotencyKey: "replay-intent",
+      config: { provider: "codex", cwd: "/project", profileId: "chat-only" },
+    });
+    await Promise.resolve();
+
+    client.reconnect();
+    deliverSnapshot(null);
+
+    await expect(pending).rejects.toBe(refusal);
+    expect(requestCount).toBe(1);
+  } finally {
+    client.close();
+  }
+});

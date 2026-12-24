@@ -6,7 +6,6 @@ import type {
 } from "@getpaseo/protocol/dev-environment";
 
 export type WizardStep = "inspect" | "migrate" | "dispose" | "done";
-export type NodeProfileChoice = "scoped-user" | "full-user";
 
 export function formatMigrationBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -121,7 +120,7 @@ function buildMigrationReceiptErrors(result: DevMigrationResult): ReceiptNotice[
     notices.push({
       id: "registry-import-error",
       tone: "error",
-      text: `Host startup could not import all staged Dev data (${result.registryImportError}). Reconcile or re-run data migration before removing or converting the Dev container.`,
+      text: `Host startup could not import all staged Dev data (${result.registryImportError}). Reconcile or re-run data migration before removing the Dev container.`,
     });
   }
   if ((result.registryImportSkippedCount ?? 0) > 0) {
@@ -129,13 +128,6 @@ function buildMigrationReceiptErrors(result: DevMigrationResult): ReceiptNotice[
       id: "registry-import-skipped",
       tone: "error",
       text: `Host startup skipped ${result.registryImportSkippedCount} staged item(s) (${summarizeList(result.registryImportSkippedItems)}). Reconcile or leave them out and re-run migration before removing the Dev container.`,
-    });
-  }
-  if (result.registryImportPending) {
-    notices.push({
-      id: "registry-import-pending",
-      tone: "error",
-      text: "Migrated Dev projects, workspaces, conversations, or schedules are staged for Host import. Restart the Host daemon through Installation controls so Host loads them before removing or converting the Dev container.",
     });
   }
   if ((result.conflictsCount ?? 0) > 0) {
@@ -221,6 +213,17 @@ export function initialStepFor(status: DevEnvironmentStatus | null): WizardStep 
   if (status.state === "removing") return "dispose";
   if (status.migration?.stage === "migrated") return "dispose";
   return "inspect";
+}
+
+/**
+ * The legacy Dev container's serverId once its lifecycle record suppresses participation
+ * (`ignored`, `removing`, `removed`, or `converted`), matching the server's projection.
+ */
+export function retiredDevEnvironmentId(status: DevEnvironmentStatus | null): string | null {
+  if (!status?.environmentId) return null;
+  if (status.state === "active" || status.state === "not-installed") return null;
+  const trimmed = status.environmentId.trim();
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 /**

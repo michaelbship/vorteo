@@ -157,7 +157,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: 4,
   },
   chipHoverable: hoverStyle(
-    { backgroundColor: theme.colors.surface2 },
+    { backgroundColor: theme.colors.interactionHighlight },
     isWeb ? { cursor: "pointer" as unknown as undefined } : undefined,
   ),
   chipLabel: {

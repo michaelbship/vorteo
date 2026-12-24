@@ -1663,6 +1663,51 @@ describe("stream reducer canonical tool calls", () => {
     );
   });
 
+  it("keeps one compaction divider when messages interrupt a compaction", () => {
+    const at = (second: number) => new Date(`2025-01-01T10:50:0${second}Z`);
+    const message = (text: string): AgentStreamEventPayload => ({
+      type: "timeline",
+      provider: "claude",
+      item: { type: "user_message", text },
+    });
+    const canceled: AgentStreamEventPayload = {
+      type: "turn_canceled",
+      provider: "claude",
+      reason: "interrupted",
+    };
+    const interrupted = hydrateStreamState([
+      { event: message("first"), timestamp: at(0) },
+      { event: compactionTimeline("loading"), timestamp: at(1) },
+      { event: canceled, timestamp: at(2) },
+      { event: message("second"), timestamp: at(3) },
+      { event: compactionTimeline("loading"), timestamp: at(4) },
+      // Without a turn event in between, the newer attempt still retires the older marker.
+      { event: message("third"), timestamp: at(5) },
+      { event: compactionTimeline("loading"), timestamp: at(6) },
+    ]);
+    expect(interrupted.map((item) => item.kind)).toEqual([
+      "user_message",
+      "user_message",
+      "user_message",
+      "compaction",
+    ]);
+
+    const finished = reduceStreamUpdate(
+      interrupted,
+      compactionTimeline("completed", "auto"),
+      at(7),
+    );
+    expect(finished.at(-1)).toMatchObject({ kind: "compaction", status: "completed" });
+    expect(finished.filter((item) => item.kind === "compaction")).toHaveLength(1);
+
+    // Stopping the agent mid-compaction leaves nothing to resolve the marker later.
+    expect(reduceStreamUpdate(interrupted, canceled, at(7)).map((item) => item.kind)).toEqual([
+      "user_message",
+      "user_message",
+      "user_message",
+    ]);
+  });
+
   it("renders Claude TodoWrite as todo_list and suppresses tool call badge", () => {
     const state = hydrateStreamState([
       {

@@ -6,7 +6,7 @@ import { SettingsStatusLine } from "@/components/settings/settings-status-line";
 import { useAgentActionReceipts, useInstallationUpgradeStatus } from "./use-installation-upgrades";
 import { upgradesStillOpen } from "./installation-upgrades-model";
 import type { AgentActionReceipt } from "@getpaseo/protocol/installation-upgrades";
-import { systemHealthItems } from "@/screens/settings/system/health-model";
+import { systemAttentionSummary, systemHealthItems } from "@/screens/settings/system/health-model";
 import { useHealthExtrasCount } from "@/screens/settings/system/health-extras";
 import {
   requestSettingsJump,
@@ -14,7 +14,7 @@ import {
   SYSTEM_HEALTH_TARGET,
 } from "@/screens/settings/settings-jump";
 import { usePanelOwnerAccess } from "./panel-owner-access";
-import { OwnerLockBadge } from "@/components/settings/owner-lock";
+import { OwnerLockBadge, OwnerUnlockDialog } from "@/components/settings/owner-lock";
 import type { CustomDomainStatus } from "@getpaseo/protocol/custom-domain";
 import type { LiveDevStatus } from "@getpaseo/protocol/live-dev";
 import { useToast } from "@/contexts/toast-api-context";
@@ -97,7 +97,7 @@ import {
   type ReactNode,
 } from "react";
 import { Pressable, Text, View } from "react-native";
-import { CheckSquare, Square, Info, Copy, TriangleAlert } from "lucide-react-native";
+import { CheckSquare, CircleDot, Square, Info, Copy, TriangleAlert } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { isWeb } from "@/constants/platform";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -182,6 +182,7 @@ function getInstallationPanel(registryLoaded: boolean): InstallationPanelModel |
       openRequested:
         typeof window !== "undefined" &&
         new URL(window.location.href).searchParams.get("installation") === "1",
+      deferAdminQueries: true,
     });
   }
   return panelModel;
@@ -368,8 +369,16 @@ export function InstallationSessionHost() {
 
 function InstallationSession({ model }: { model: InstallationPanelModel }) {
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
+  const [labUnlockOpen, setLabUnlockOpen] = useState(false);
+  const openLabUnlock = useCallback(() => setLabUnlockOpen(true), []);
+  const closeLabUnlock = useCallback(() => setLabUnlockOpen(false), []);
   const router = useRouter();
   const pathname = usePathname();
+  const inSettings = pathname === "/settings" || pathname.startsWith("/settings/");
+  useEffect(() => {
+    if (!inSettings) return;
+    return model.retainAdminQueries();
+  }, [inSettings, model]);
   useEffect(() => {
     // Maintenance progress reads the model from this light registry, not the panel (#720).
     const installation = readExecutionInstallation();
@@ -384,7 +393,7 @@ function InstallationSession({ model }: { model: InstallationPanelModel }) {
     void getClaimedRecoveryPanel()?.refresh();
     return startPolling(
       () => {
-        void model.refresh();
+        void model.pollRefresh();
         void getBootstrapPanel()?.refresh(true);
         void getPreclaimRecoveryPanel()?.refresh(true);
         void getClaimedRecoveryPanel()?.refresh(true);
@@ -395,11 +404,26 @@ function InstallationSession({ model }: { model: InstallationPanelModel }) {
   useEffect(() => {
     if (!state.initialized || state.busy || !state.visible) return;
     model.close();
-    const inSettings = pathname === "/settings" || pathname.startsWith("/settings/");
     if (!inSettings) router.replace(state.unlocked ? "/settings/general" : "/welcome");
-  }, [model, pathname, router, state.busy, state.initialized, state.visible, state.unlocked]);
-  return state.unlocked && state.liveDev?.mode === "live" && !isDemoSession() ? (
-    <LabPageStatus ready={state.liveDev.server.state === "ready"} />
+  }, [inSettings, model, router, state.busy, state.initialized, state.visible, state.unlocked]);
+  const isLab = state.liveDev?.mode === "live" || state.liveDevFallbackMode === "live";
+  const showLabStatus =
+    !isDemoSession() && isLab && (state.unlocked || (state.initialized && !state.visible));
+  const installation = readExecutionInstallation();
+  const httpsOrigin =
+    installation?.origin.startsWith("https://") === true ? installation.origin : null;
+  return showLabStatus ? (
+    <>
+      <LabPageStatus
+        ready={state.liveDev?.server.state === "ready"}
+        locked={!state.unlocked}
+        serverState={state.liveDev?.server.state ?? null}
+        serverDetail={state.liveDev?.server.detail ?? null}
+        httpsOrigin={httpsOrigin}
+        onUnlock={openLabUnlock}
+      />
+      <OwnerUnlockDialog visible={labUnlockOpen} onClose={closeLabUnlock} />
+    </>
   ) : null;
 }
 
@@ -694,7 +718,8 @@ function AgentActionHistory({ receipts }: { receipts: AgentActionReceipt[] }) {
   );
 }
 
-function InstallationPanel(_props: { model: InstallationPanelModel; requestId: string | null }) {
+function InstallationPanel({ model }: { model: InstallationPanelModel; requestId: string | null }) {
+  useEffect(() => model.retainAdminQueries(), [model]);
   return (
     <SettingsSection title="Installation" testID="installation-panel">
       <View style={settingsStyles.card} testID="installation-card">
@@ -725,13 +750,16 @@ export function InstallationSystemAdvanced() {
   return model ? <InstallationSystemAdvancedBody model={model} /> : null;
 }
 function InstallationSystemAdvancedBody({ model }: { model: InstallationPanelModel }) {
+  useEffect(() => model.retainAdminQueries(), [model]);
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
   return state.unlocked ? (
-    <>
-      <DaemonAutomationControl model={model} state={state} />
-      <CustomDomainCard model={model} state={state} />
-      <DeliveryModeCard state={state} />
-    </>
+    <SettingsSection title="Automation and domain" testID="installation-system-more">
+      <View style={settingsStyles.card}>
+        <DaemonAutomationControl model={model} state={state} />
+        <CustomDomainCard model={model} state={state} />
+        <DeliveryModeCard state={state} />
+      </View>
+    </SettingsSection>
   ) : null;
 }
 
@@ -1088,6 +1116,7 @@ function InstallationSystemDetailsBody({
   requestId: string | null;
   target: "host" | "container-daemon";
 }) {
+  useEffect(() => model.retainAdminQueries(), [model]);
   const controlSize = useVortonTouch() ? "md" : "sm";
   const snapshot = useSyncExternalStore(model.subscribe, model.getState, model.getState);
   const state = useMemo(
@@ -2907,12 +2936,20 @@ function RestartActionButton({
 }: ComponentProps<typeof Button> & { disabledReason: string | null }) {
   const touch = useVortonTouch();
   const style = useMemo(() => [styles.reviewControl(touch), props.style], [props.style, touch]);
-  if (!disabledReason) return <Button {...props} style={style} />;
+  const textStyle = useMemo(() => [styles.reviewControlText, props.textStyle], [props.textStyle]);
+  if (!disabledReason) return <Button {...props} style={style} textStyle={textStyle} />;
   // A separate hit target avoids browsers suppressing taps on a disabled descendant.
   return (
     <Tooltip enabledOnMobile>
       <View style={styles.disabledAction}>
-        <Button {...props} style={style} disabled accessible={false} focusable={false} />
+        <Button
+          {...props}
+          style={style}
+          textStyle={textStyle}
+          disabled
+          accessible={false}
+          focusable={false}
+        />
         <TooltipTrigger
           style={StyleSheet.absoluteFillObject}
           accessibilityRole="button"
@@ -3337,7 +3374,7 @@ function RestartActivity({ job }: { job: RestartJob }) {
         <>
           <Text style={styles.text}>
             {job.impact.error ||
-              `${job.impact.agents.length} active tasks · ${job.impact.pendingStarts} starting`}
+              `${job.impact.agents.length} active threads · ${job.impact.pendingStarts} starting`}
           </Text>
           {!job.impact.error && job.impact.agents.length > 0 ? (
             <RestartHolders agents={job.impact.agents} />
@@ -3371,6 +3408,10 @@ export function useRestartsAwaitingApproval(): number {
 
 /** The warning icon of the "System needs attention" sidebar button. */
 const SYSTEM_ATTENTION_ICON = <TaskCardIcon kind="systemAttention" size={14} />;
+const ThemedCircleDot = withUnistyles(CircleDot, (theme) => ({
+  color: theme.colors.foregroundMuted,
+}));
+const CALM_SYSTEM_ICON = <ThemedCircleDot size={14} testID="system-attention-calm-icon" />;
 
 export function InstallationRestartBanner({
   placement = "sidebar",
@@ -3390,7 +3431,11 @@ export function InstallationRestartBanner({
   );
 }
 
-/** "System needs attention" in the wide sidebar: one button, with its count, to System health. */
+/**
+ * The System button in the wide sidebar: one button, with its count, to System health. "System"
+ * with a calm mark while only decisions wait; "System needs attention" with the warning icon when
+ * something is a fault.
+ */
 function SystemAttentionButton({
   model,
   onBeforeNavigate,
@@ -3399,7 +3444,7 @@ function SystemAttentionButton({
   onBeforeNavigate?: () => void;
 }) {
   const open = useOpenSystemHealth(onBeforeNavigate);
-  const { count, label } = useSystemAttention(model);
+  const { count, fault, title, label } = useSystemAttention(model);
   const badge = useMemo(
     () => (
       <CountBadge
@@ -3414,8 +3459,8 @@ function SystemAttentionButton({
   if (!count) return null;
   return (
     <SidebarSectionButton
-      icon={SYSTEM_ATTENTION_ICON}
-      title="System needs attention"
+      icon={fault ? SYSTEM_ATTENTION_ICON : CALM_SYSTEM_ICON}
+      title={title}
       count={badge}
       accessibilityLabel={label}
       accessibilityHint="Opens the System health list"
@@ -3437,8 +3482,8 @@ export function useSystemAttention(model: InstallationPanelModel | null) {
   const upgrades = useInstallationUpgradeStatus(client);
   const extras = useHealthExtrasCount();
   const items = systemHealthItems(state, upgradesStillOpen(upgrades.data), upgrades.data);
-  const count = items.length + extras;
-  return { items, count, label: `System needs attention (${count})`, locked: !state?.unlocked };
+  const { count, fault, title, label } = systemAttentionSummary(items, extras);
+  return { items, count, fault, title, label, locked: !state?.unlocked };
 }
 
 /** Opens the System health list: an open settings page jumps there, else it is navigated to. */
@@ -3461,7 +3506,7 @@ function SystemAttentionNoticeBody({
   onBeforeNavigate?: () => void;
 }) {
   const open = useOpenSystemHealth(onBeforeNavigate);
-  const { count, label } = useSystemAttention(model);
+  const { count, fault, label } = useSystemAttention(model);
   if (!count) return null;
   return (
     <Tooltip delayDuration={300}>
@@ -3469,7 +3514,7 @@ function SystemAttentionNoticeBody({
         <Button
           variant="ghost"
           onPress={open}
-          leftIcon={TriangleAlert}
+          leftIcon={fault ? TriangleAlert : CircleDot}
           accessibilityLabel={label}
           testID="installation-restart-banner"
         />
@@ -3485,8 +3530,12 @@ const styles = StyleSheet.create((theme) => ({
   systemNoticeText: { fontSize: theme.fontSize.sm, color: theme.colors.foregroundMuted },
   reviewControl: (touch: boolean) => ({
     minHeight: touch ? CONTROL_HEIGHTS.md.xs : CONTROL_HEIGHTS.md.md,
+    maxWidth: "100%",
+    height: "auto",
+    paddingVertical: theme.spacing[2],
   }),
-  disabledAction: { position: "relative", alignSelf: "flex-start" },
+  reviewControlText: { flexShrink: 1, textAlign: "center" },
+  disabledAction: { position: "relative", alignSelf: "flex-start", maxWidth: "100%" },
   unlockRow: {
     flexDirection: "row",
     flexWrap: "wrap",

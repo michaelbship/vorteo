@@ -7,6 +7,7 @@ import { SyncedLoader } from "@/components/synced-loader";
 import { StatusRing } from "@/components/status-ring";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { attendPage } from "@/test/page-attention";
 
 import { PaneProvider, type PaneContextValue } from "@/panels/pane-context";
 import { getModifiedWorkspaceKeys, useSetPanelModified } from "@/panels/panel-instance-attributes";
@@ -57,6 +58,7 @@ it("pauses animations in a collapsed sidebar disclosure and resumes on re-openin
   try {
     await page.viewport(800, 600);
     renderDisclosure(true);
+    attendPage();
     await expect.poll(getActiveAnimations).toEqual([1, 9, 1]);
 
     renderDisclosure(false);

@@ -1,5 +1,4 @@
 import { resolveProviderType, sharedProfileId } from "@getpaseo/protocol/provider-preferences";
-import { installationProviderReference } from "@getpaseo/protocol/installation-settings";
 import type { ProviderOverrides } from "@getpaseo/protocol/provider-config";
 import type { AgentProfileValue } from "../internal/profile-form-model";
 import type { AgentProfile, ProviderPreferences } from "@getpaseo/protocol/messages";
@@ -50,7 +49,6 @@ export function editSharedProfile(
   providerType: string,
   value: AgentProfileValue,
   providers: ProviderOverrides = {},
-  installation = false,
 ): AgentProfile {
   const { thinkingOptionId, ...workflowValue } = value;
   const original = group.workflows.find((item) => item.id === id);
@@ -58,6 +56,7 @@ export function editSharedProfile(
     ...original,
     ...workflowValue,
     skillPolicy: value.skillPolicy,
+    nodeAccess: value.nodeAccess,
     workerProfileIds: value.workerProfileIds ?? original?.workerProfileIds,
     workerAccount: value.workerAccount,
     id,
@@ -73,15 +72,24 @@ export function editSharedProfile(
     const account = decodeURIComponent(workerParts[1]);
     if (providers[account]) {
       const type = resolveProviderType(account, providers);
+      // The shared worker identity only: a profile names no account for its helpers.
       workflow.workerProfileId = sharedProfileId(type, decodeURIComponent(workerParts[2]));
-      workflow.workerAccount = installation
-        ? installationProviderReference(account, providers)
-        : account;
     }
   }
+  pruneInheritedWorkflowFields(workflow, original, group.defaults);
+  applyWorkflowReasoning(workflow, thinkingOptionId, group.defaults.thinkingOptionId);
+  return workflow;
+}
+
+function pruneInheritedWorkflowFields(
+  workflow: AgentProfile,
+  original: AgentProfile | undefined,
+  defaults: ProviderPreferences["defaults"],
+): void {
   for (const key of [
     "instructions",
     "skillPolicy",
+    "nodeAccess",
     "workerProfileId",
     "workerProfileIds",
     "workerAccount",
@@ -92,14 +100,13 @@ export function editSharedProfile(
   ] as const) {
     if (
       original?.[key] === undefined &&
-      JSON.stringify(workflow[key]) === JSON.stringify(group.defaults[key])
+      JSON.stringify(workflow[key]) === JSON.stringify(defaults[key])
     )
       delete workflow[key];
   }
-  if (workflow.model === group.defaults.model) delete workflow.model;
-  if (workflow.modeId === group.defaults.modeId) delete workflow.modeId;
-  applyWorkflowReasoning(workflow, thinkingOptionId, group.defaults.thinkingOptionId);
-  return workflow;
+  if (workflow.nodeAccess === undefined) delete workflow.nodeAccess;
+  if (workflow.model === defaults.model) delete workflow.model;
+  if (workflow.modeId === defaults.modeId) delete workflow.modeId;
 }
 
 /** An empty reasoning choice follows the model default, even over a provider default level. */

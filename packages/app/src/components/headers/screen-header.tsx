@@ -12,6 +12,7 @@ import { WindowChromeSafeArea } from "@/utils/desktop-window";
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
 import { MaintenancePhoneBar } from "@/execution-installation/maintenance-status";
 import { useSidebarSpacing } from "@/styles/sidebar-spacing";
+import { useIsDockedChrome } from "@/appearance/shape";
 
 interface ScreenHeaderProps {
   left?: ReactNode;
@@ -37,6 +38,7 @@ export function ScreenHeader({
   const { theme } = useUnistyles();
   const insets = useSafeAreaInsets();
   const isMobile = useIsCompactFormFactor();
+  const docked = useIsDockedChrome();
 
   // The row already provides the touch target; Vorton needs only the system safe area.
   const topPadding = 0;
@@ -58,7 +60,10 @@ export function ScreenHeader({
 
   const HeaderBackground = View;
   return (
-    <HeaderBackground style={styles.header} testID="screen-header">
+    <HeaderBackground
+      style={[styles.header, docked && !isMobile && styles.dockedHeader]}
+      testID="screen-header"
+    >
       <View style={innerStyle}>
         <WindowChromeSafeArea
           placement="inline"
@@ -79,6 +84,10 @@ export function ScreenHeader({
 const styles = StyleSheet.create((theme) => ({
   header: {
     backgroundColor: theme.colors.surface0,
+  },
+  // A docked page header takes the sidebar tone, like the tab row.
+  dockedHeader: {
+    backgroundColor: theme.colors.depthWorkspace,
   },
   inner: {},
   row: {

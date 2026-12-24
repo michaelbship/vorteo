@@ -87,6 +87,7 @@ const providers: ProviderUsage[] = [
       {
         id: "weekly_model_opus",
         label: "Weekly · Opus",
+        claudeModelFamily: "opus",
         usedPct: 64,
         remainingPct: 36,
         resetsAt: at(43 * 60),
@@ -127,7 +128,7 @@ const surface: React.CSSProperties = {
   boxSizing: "border-box",
 };
 
-async function render(width: number) {
+async function render(width: number, usage: ProviderUsageView = view) {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   await page.viewport(width, 1000);
@@ -140,17 +141,56 @@ async function render(width: number) {
       <QueryClientProvider client={cache!}>
         <div style={surface}>
           <QuotaAccountList
-            accounts={quotaAccounts(view, now)}
+            accounts={quotaAccounts(usage, now)}
             serverId={null}
-            view={view}
+            view={usage}
             now={now}
           />
-          <QuotaFooter view={view} onOpenUsage={vi.fn()} />
+          <QuotaFooter view={usage} />
         </div>
       </QueryClientProvider>,
     );
   });
 }
+
+test("the header uses the main Google allowance while expanded rows show both pools", async () => {
+  const providerId = "antigravity-account-example";
+  const windows = [
+    { id: "session", label: "5-hour", remainingPct: 99, resetsAt: at(60) },
+    { id: "weekly", label: "Weekly", remainingPct: 3, resetsAt: at(4000) },
+  ];
+  const google: ProviderUsage = {
+    providerId,
+    displayName: "Example",
+    status: "available",
+    planLabel: null,
+    fetchedAt,
+    windows: [
+      ...windows.map((row) => ({ ...row, antigravityModelGroup: "gemini" as const })),
+      ...windows.map((row) => ({
+        label: row.label,
+        id: "other-" + row.id,
+        remainingPct: 0,
+        resetsAt: row.id === "session" ? null : at(9000),
+        antigravityModelGroup: "third_party" as const,
+      })),
+    ],
+  };
+  await render(390, {
+    kind: "ready",
+    isRefreshing: false,
+    payload: { requestId: "usage", fetchedAt, providers: [google] },
+  });
+  const header = page.getByTestId("global-quota-toggle-" + providerId);
+  expect(header.element().textContent).toContain("3%");
+  expect(page.getByTestId("global-quota-" + providerId + "-out").query()).toBeNull();
+  for (const row of google.windows) {
+    const meter = page
+      .getByTestId("global-quota-window-" + providerId + "-" + row.id)
+      .getByRole("progressbar");
+    await expect.element(meter).toHaveAttribute("aria-valuenow", String(row.remainingPct));
+  }
+});
 
 for (const width of [390]) {
   test(`quota accounts show runway lanes that expand into every window at ${width}px`, async () => {
@@ -159,11 +199,12 @@ for (const width of [390]) {
     await expect.element(page.getByTestId("global-quota-best")).toBeVisible();
     expect(page.getByTestId("global-quota-best").element().textContent).toContain("Claude 1");
     expect(page.getByTestId("global-quota-best-then").element().textContent).toContain("Codex 2");
+    await expect.element(page.getByTestId("global-quota-best-model-opus")).toBeVisible();
+    expect(page.getByTestId("global-quota-best-quiet").query()).toBeNull();
 
-    // Every account is one lane with its marks named beneath it until opened.
+    // Every account is one line with its lane until opened.
     for (const id of ["codex-2", "codex-3", "claude-1"]) {
       await expect.element(page.getByTestId(`global-quota-lane-${id}`)).toBeVisible();
-      await expect.element(page.getByTestId(`global-quota-summary-${id}`)).toBeVisible();
     }
     // The session burns out at the daemon's pace, then the weekly window carries on, low.
     expect(
@@ -171,20 +212,21 @@ for (const width of [390]) {
     ).toMatch(
       /nearly out until .+, then out of quota until .+, then running low until .+, then plan capacity$/,
     );
-    expect(page.getByTestId("global-quota-value-codex-2").element().textContent).toBe("6% left");
-    // Every mark is named beneath the lane, in order.
-    await expect
-      .element(page.getByTestId("global-quota-summary-codex-2"))
-      .toHaveTextContent(/runs out .+back .+Weekly resets /);
+    // Graduated multi-limit glyphs split 5-hour burst (6%) and 7-day weekly (29%) on codex-2,
+    // while keeping healthy accounts like Claude 1 quiet ("52% left").
+    expect(page.getByTestId("global-quota-codex-2-burst").element().textContent).toBe("6%");
+    expect(page.getByTestId("global-quota-codex-2-weekly").element().textContent).toBe("29%");
+    expect(page.getByTestId("global-quota-claude-1-quiet").element().textContent).toBe("52% left");
+    // The row's button says what the lane draws, in order.
+    expect(
+      page.getByTestId("global-quota-toggle-codex-2").element().getAttribute("aria-label"),
+    ).toMatch(/6% left · runs out .+ · back /);
     expect(page.getByTestId("global-quota-window-codex-2-weekly").query()).toBeNull();
     expect(container!.querySelectorAll('[role="progressbar"]').length).toBe(0);
 
     // A disconnected account keeps its Reconnect control visible while collapsed.
     const signIn = page.getByTestId("global-quota-account-codex-3");
     expect(signIn.element().textContent).toContain("Reconnect");
-    await expect
-      .element(page.getByTestId("global-quota-summary-codex-3"))
-      .toHaveTextContent("Account disconnected");
 
     // Opening an account shows one bar per window with absolute resets and the pace warning.
     await page.getByTestId("global-quota-toggle-codex-2").click();
@@ -211,7 +253,7 @@ for (const width of [390]) {
     expect(
       page.getByTestId("global-quota-lane-claude-4").element().getAttribute("aria-label"),
     ).toMatch(/out of quota until .+, then unknown$/);
-    expect(page.getByTestId("global-quota-value-claude-4").element().textContent).toBe("Out");
+    await expect.element(page.getByTestId("global-quota-claude-4-out")).toHaveTextContent(/^Out$/);
     await page.getByTestId("global-quota-toggle-claude-4").click();
     await expect
       .element(page.getByTestId("global-quota-observed-claude-4"))
@@ -228,7 +270,9 @@ for (const width of [390]) {
     await page.getByTestId("global-quota-key-toggle").click();
     await expect.element(page.getByTestId("global-quota-key")).toBeVisible();
     expect(page.getByTestId("global-quota-key").element().textContent).toContain("Times in ");
-    expect(page.getByTestId("global-quota-freshness").element().textContent).toBe("Live · 2m ago");
+    expect(page.getByTestId("global-quota-freshness").element().textContent).toBe(
+      "Live · oldest reading 2m ago",
+    );
 
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
     await page.screenshot({ path: `.vitest-screenshots/global-quota-card-${width}.png` });

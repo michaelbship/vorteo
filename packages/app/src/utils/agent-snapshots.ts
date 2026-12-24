@@ -53,6 +53,19 @@ function historyLookupField(agent: Pick<Agent, "historyLookup">) {
   return agent.historyLookup ? { historyLookup: agent.historyLookup } : {};
 }
 
+/** Brought in from a folder outside Vorteo, when the host reports it. */
+/** A thread brought in from a folder never rewinds files, held or lifted: never offer it. */
+function rewindableCapabilities(
+  snapshot: Pick<AgentSnapshotPayload, "capabilities" | "importHold">,
+): AgentSnapshotPayload["capabilities"] {
+  if (!snapshot.importHold) return snapshot.capabilities;
+  return { ...snapshot.capabilities, supportsRewindFiles: false };
+}
+
+function importHoldField(agent: { importHold?: Agent["importHold"] }) {
+  return agent.importHold ? { importHold: agent.importHold } : {};
+}
+
 /** The daemon-recorded creator, when the host reports one. */
 function creatorField(agent: {
   createdByAgentId?: string | null;
@@ -107,13 +120,36 @@ function projectOptionalModelFields(
   };
 }
 
+function projectBadgeCountFields(
+  agent: Pick<Agent, "queuedMessageCount" | "activeProviderSubagentCount">,
+): Pick<AgentSnapshotPayload, "queuedMessageCount" | "activeProviderSubagentCount"> {
+  return {
+    ...(agent.queuedMessageCount !== undefined
+      ? { queuedMessageCount: agent.queuedMessageCount }
+      : {}),
+    ...(agent.activeProviderSubagentCount !== undefined
+      ? { activeProviderSubagentCount: agent.activeProviderSubagentCount }
+      : {}),
+  };
+}
+
+function projectAgentQuestionFields(
+  agent: Pick<Agent, "questions" | "triageQuestions">,
+): Pick<AgentSnapshotPayload, "questions" | "triageQuestions"> {
+  return {
+    questions: agent.questions,
+    ...(agent.triageQuestions?.length ? { triageQuestions: agent.triageQuestions } : {}),
+  };
+}
+
 export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
   return {
     id: agent.id,
     tasks: agent.tasks,
     journal: agent.journal,
-    questions: agent.questions,
+    ...projectAgentQuestionFields(agent),
     backgroundWork: agent.backgroundWork,
+    ...projectBadgeCountFields(agent),
     ...(agent.goalState ? { goalState: agent.goalState } : {}),
     provider: agent.provider,
     providerUnavailable: agent.providerUnavailable,
@@ -126,6 +162,8 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     updatedAt: agent.updatedAt.toISOString(),
     lastUserMessageAt: agent.lastUserMessageAt?.toISOString() ?? null,
     status: agent.status,
+    rewind: agent.rewind,
+    rewindNotice: agent.rewindNotice,
     ...projectActiveTurn(agent),
     capabilities: agent.capabilities,
     currentModeId: agent.currentModeId,
@@ -138,6 +176,7 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     ...(agent.profile ? { profile: agent.profile } : {}),
     ...(agent.quotaPausedAt ? { quotaPausedAt: agent.quotaPausedAt } : {}),
     ...(agent.usageLimitHold ? { usageLimitHold: agent.usageLimitHold } : {}),
+    ...importHoldField(agent),
     ...(agent.hosted ? { hosted: true } : {}),
     ...projectAgentNodeFields(agent),
     ...creatorField(agent),
@@ -179,17 +218,26 @@ export function normalizeAgentSnapshot(
     tasks: snapshot.tasks,
     journal: snapshot.journal,
     questions: snapshot.questions,
+    triageQuestions: snapshot.triageQuestions,
     backgroundWork: snapshot.backgroundWork,
+    ...(snapshot.queuedMessageCount !== undefined
+      ? { queuedMessageCount: snapshot.queuedMessageCount }
+      : {}),
+    ...(snapshot.activeProviderSubagentCount !== undefined
+      ? { activeProviderSubagentCount: snapshot.activeProviderSubagentCount }
+      : {}),
     goalState: snapshot.goalState,
     provider: snapshot.provider,
     providerUnavailable: snapshot.providerUnavailable,
     status: snapshot.status,
+    rewind: snapshot.rewind,
+    rewindNotice: snapshot.rewindNotice,
     turn,
     createdAt,
     updatedAt,
     lastUserMessageAt,
     lastActivityAt: updatedAt,
-    capabilities: snapshot.capabilities,
+    capabilities: rewindableCapabilities(snapshot),
     currentModeId: snapshot.currentModeId,
     availableModes: snapshot.availableModes ?? [],
     pendingPermissions: snapshot.pendingPermissions ?? [],
@@ -200,6 +248,7 @@ export function normalizeAgentSnapshot(
     profile: snapshot.profile,
     quotaPausedAt: snapshot.quotaPausedAt,
     usageLimitHold: snapshot.usageLimitHold,
+    importHold: snapshot.importHold,
     failedCarrySwitchId: snapshot.failedCarrySwitchId,
     historyLookup: snapshot.historyLookup,
     hosted: snapshot.hosted,
@@ -301,6 +350,7 @@ export function mergeSummaryAgentDetail(existing: Agent | undefined, incoming: A
     ...incoming,
     journal,
     questions,
+    triageQuestions: incoming.triageQuestions,
     tasks,
     isSummary: true,
     summaryRevision: (existing.summaryRevision ?? 0) + 1,

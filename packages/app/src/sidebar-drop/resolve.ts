@@ -7,7 +7,7 @@ export type SidebarDropRowKind =
   | "section"
   | "workspace";
 export type SidebarDragKind = "rootFolder" | "project" | "projectFolder" | "workspace";
-export type SidebarDropSection = "standing" | "factory";
+export type SidebarDropSection = "factory";
 
 /** One visible sidebar row, in display order. */
 export interface SidebarDropRow {
@@ -19,7 +19,7 @@ export interface SidebarDropRow {
   expanded: boolean;
   /** The project a project-scoped row belongs to, or the project row's own key. */
   projectKey: string | null;
-  /** Section rows, and workspaces inside Standing or Factory. */
+  /** Section rows, and workspaces inside Factory. */
   section: SidebarDropSection | null;
 }
 
@@ -79,8 +79,8 @@ function isRootLevel(kind: SidebarDragKind): boolean {
 
 /**
  * The type rules. Projects and root folders live at the top level or in root folders. Workspaces
- * and project folders stay in their project's ordinary list and its folders; Standing and
- * Factory workspaces stay in their section. A workspace enters another project only by an
+ * and project folders stay in their project's ordinary list and its folders; Factory
+ * workspaces stay in their section. A workspace enters another project only by an
  * `into` drop on that project's header.
  */
 function canContain(input: {

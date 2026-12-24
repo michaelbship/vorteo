@@ -8,6 +8,7 @@ import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
 import { recordSidebarChange } from "./changes";
+import { THREAD_FOLDER_STATE_KEYS } from "./thread-folder-sync";
 
 export function readLocalSidebar(): SidebarState {
   const order = useSidebarOrderStore.getState();
@@ -33,24 +34,70 @@ export function readLocalSidebar(): SidebarState {
     itemFolder: folders.itemFolder,
     childOrder: folders.childOrder,
     collapsedFolders: folders.collapsedFolders,
+    ...definedThreadFolderRecords(folders),
   };
+}
+
+function compactTrueFlags(flags: Record<string, boolean>): Record<string, boolean> {
+  const compact: Record<string, boolean> = {};
+  for (const [key, value] of Object.entries(flags)) {
+    if (value) compact[key] = true;
+  }
+  return compact;
+}
+
+type ThreadFolderRecords = Pick<SidebarState, (typeof THREAD_FOLDER_STATE_KEYS)[number]>;
+
+/** Only the records the sidebar's daemon has sent, so a state without them reads as before. */
+function definedThreadFolderRecords(source: ThreadFolderRecords): ThreadFolderRecords {
+  const defined: ThreadFolderRecords = {};
+  for (const key of THREAD_FOLDER_STATE_KEYS) copyDefined(defined, source, key);
+  return defined;
+}
+
+function copyDefined<K extends keyof ThreadFolderRecords>(
+  target: ThreadFolderRecords,
+  source: ThreadFolderRecords,
+  key: K,
+): void {
+  if (source[key] !== undefined) target[key] = source[key];
+}
+
+/** Every record, absent ones as `undefined`, so records the daemon dropped do not linger. */
+function allThreadFolderRecords(source: ThreadFolderRecords) {
+  return {
+    folderPlaces: source.folderPlaces,
+    startingPlaces: source.startingPlaces,
+    folderForward: source.folderForward,
+    treeFolders: source.treeFolders,
+    treeOrder: source.treeOrder,
+    treeCollapsed: source.treeCollapsed,
+    treePinned: source.treePinned,
+    treeArchived: source.treeArchived,
+    treeSpots: source.treeSpots,
+    treeSetup: source.treeSetup,
+    sidebarViewMode: source.sidebarViewMode,
+    appliedEdits: source.appliedEdits,
+  } satisfies Record<(typeof THREAD_FOLDER_STATE_KEYS)[number], unknown>;
 }
 
 /** Hosts without folder support, and states written before folders existed, omit these fields. */
 function withFolderDefaults(state: SidebarState): SidebarState {
   return {
     ...state,
+    collapsedProjects: compactTrueFlags(state.collapsedProjects),
+    collapsedWorkspaceGroups: compactTrueFlags(state.collapsedWorkspaceGroups),
     sidebarFolders: state.sidebarFolders ?? {},
     itemFolder: state.itemFolder ?? {},
     childOrder: state.childOrder ?? {},
-    collapsedFolders: state.collapsedFolders ?? {},
+    collapsedFolders: compactTrueFlags(state.collapsedFolders ?? {}),
   };
 }
 
 export function applyLocalSidebar(remote: SidebarState): void {
   const state = withFolderDefaults(remote);
   // Avoid waking the retained sidebar on every unchanged poll.
-  if (JSON.stringify(readLocalSidebar()) === JSON.stringify(state)) return;
+  if (JSON.stringify(withFolderDefaults(readLocalSidebar())) === JSON.stringify(state)) return;
   useSidebarOrderStore.setState({
     projectOrder: state.projectOrder,
     pinnedWorkspaceOrder: state.pinnedWorkspaceOrder,
@@ -78,6 +125,7 @@ export function applyLocalSidebar(remote: SidebarState): void {
     itemFolder: state.itemFolder,
     childOrder: state.childOrder,
     collapsedFolders: state.collapsedFolders,
+    ...allThreadFolderRecords(state),
   });
 }
 

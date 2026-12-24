@@ -1039,7 +1039,11 @@ function GroupProviderButton({
     [stateNode, serverId, provider.id, provider.label],
   );
   const usageSummary = formatProviderUsageSummary(usage);
-  const description = provider.cliUpdate ? "CLI update needed" : usageSummary;
+  const cliUpdateDescription =
+    provider.cliUpdate?.affectedModels.length === 0 && provider.cliUpdate.latestVersion
+      ? `Update ${provider.cliUpdate.latestVersion} available`
+      : "CLI update needed";
+  const description = provider.cliUpdate ? cliUpdateDescription : usageSummary;
 
   return (
     <ModelBrowserRow
@@ -1670,9 +1674,9 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
   },
   browserModelRow: isWeb ? {} : { marginBottom: theme.spacing[1] },
-  browserRowHovered: hoverStyle({ backgroundColor: theme.colors.surface1 }),
+  browserRowHovered: hoverStyle({ backgroundColor: theme.colors.hoverFillSubtle }),
   browserRowHoveredElevated: hoverStyle({
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.hoverFill,
   }),
   browserRowPressed: {
     backgroundColor: theme.colors.surface1,
@@ -1761,7 +1765,7 @@ const styles = StyleSheet.create((theme) => ({
   rowSpinner: {
     transform: [{ scale: 0.7 }],
   },
-  rowIconButtonHovered: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  rowIconButtonHovered: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   rowIconButtonPressed: {
     backgroundColor: theme.colors.surface1,
   },

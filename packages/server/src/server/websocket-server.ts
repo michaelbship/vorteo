@@ -1,4 +1,11 @@
 import { SidebarStateStore, type SidebarStateChangedSnapshot } from "./sidebar-state/store.js";
+import {
+  AgentArchivedError,
+  isAgentArchivedError,
+  isWorkspaceArchivedError,
+  WorkspaceArchivedError,
+  type WorkspaceLifecycleLock,
+} from "./workspace-lifecycle/lock.js";
 import { cachedPreviewBrokerSupportsRetire } from "./preview-broker-status.js";
 import { dashboardScopedHistoryAvailable } from "./dashboard-scope-history.js";
 import { bootstrapReviewFeatures } from "./execution-installation/coordinator-bootstrap-session.js";
@@ -53,6 +60,8 @@ import type {
   QuestionAskedCallback,
 } from "./agent/agent-manager.js";
 import { isQuotaAdmissionRefusal } from "./agent/agent-manager.js";
+import { HELD_MESSAGE_REFUSAL, ImportHoldError } from "./agent/import-hold.js";
+import { assertQuestionReviewDelivered } from "./agent/questions/escalation.js";
 import { TranscriptTextIndex } from "./agent/transcript-search/transcript-text-index.js";
 import { createTranscriptFileResolver } from "./agent/transcript-search/transcript-file-resolver.js";
 import { isRestartHoldError } from "./agent/restart-hold.js";
@@ -66,6 +75,7 @@ import type { ScheduleService } from "./schedule/service.js";
 import type { ScheduleChangeEvent } from "./schedule/store.js";
 import type { CheckoutDiffManager, CheckoutDiffMetrics } from "./checkout-diff-manager.js";
 import type { DaemonConfigStore, MutableDaemonConfig } from "./daemon-config-store.js";
+import { accountLabel } from "./agent/account-order/owner-send.js";
 import {
   type ServerInfoStatusPayload,
   type ScriptStatusUpdateMessage,
@@ -95,6 +105,11 @@ import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import type { HubExecutionAgents } from "./hub/daemon-executions.js";
 import type { AgentProvider } from "./agent/agent-sdk-types.js";
 import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
+import {
+  createStoredAgentAvailability,
+  type StoredAgentAvailability,
+  type StoredAgentAvailabilityBatch,
+} from "./agent/stored-agent-availability.js";
 import { attachMutableProviderConfigOwner } from "./agent/mutable-provider-config-owner.js";
 import type {
   WorkspaceGitRuntimeSnapshot,
@@ -112,7 +127,12 @@ import {
   type PushNotifications,
   type PushNotificationSender,
 } from "./push/index.js";
-import { clipNotificationText, createWebPush, type WebPush } from "./push/web/index.js";
+import {
+  clipNotificationText,
+  createWebPush,
+  pushTopicFor,
+  type WebPush,
+} from "./push/web/index.js";
 import type { ScriptHealthState } from "./script-health-monitor.js";
 import type { ServiceProxySubsystem } from "./service-proxy.js";
 import type { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
@@ -240,7 +260,10 @@ function ownerCommandLedgerFor(config: WebSocketServerConfig, paseoHome: string)
 interface WebSocketServerConfig {
   /** Loaded by the daemon before any thread is shown; a server built without one starts empty. */
   ownerCommandLedger?: OwnerCommandLedger;
+  workspaceLock?: WorkspaceLifecycleLock;
   maintenanceRestart?: SessionOptions["maintenanceRestart"];
+  /** The Host's `daemon.threadFolders` line. `false` withholds the capability; absent means on. */
+  threadFolders?: boolean;
   coordinatorBootstrap?: SessionOptions["coordinatorBootstrap"];
   allowedOrigins?: Set<string>;
   hostnames?: HostnamesConfig;
@@ -251,6 +274,8 @@ interface WebSocketServerConfig {
   startPaused?: boolean;
   readAccountOrderStatus?: (model?: string) => Promise<AccountOrderStatus>;
   readProfileRouteFacts?: SessionOptions["readProfileRouteFacts"];
+  /** A sign-in started from this daemon finished on the account. */
+  onAccountConnected?: (providerId: string) => void;
 }
 
 type WebSocketRuntimeMetrics = SessionRuntimeMetrics & CheckoutDiffMetrics;
@@ -712,6 +737,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly workspaceAutoName: WorkspaceAutoName;
   private readonly downloadTokenStore: DownloadTokenStore;
   private readonly sidebarState: SidebarStateStore;
+  private readonly workspaceLock: WorkspaceLifecycleLock | undefined;
   private readonly paseoHome: string;
   private readonly connectedHosts: ConnectedHosts;
   readonly executionNodes: ExecutionNodeRegistry;
@@ -748,6 +774,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly workspaceSetupObservation = new WorkspaceSetupObservation();
   private readonly workspaceSetupRuntime: WorkspaceSetupRuntime;
   private readonly providerSnapshotManager: ProviderSnapshotManager;
+  private readonly storedAgentAvailability: StoredAgentAvailability;
   /** Related-workspace suggestions, shared by every connection so its cache is daemon-wide. */
   private workspaceMatchSuggestionsInstance: WorkspaceMatchSuggestions | null = null;
   private onLifecycleIntent!: ((intent: SessionLifecycleIntent) => void) | null;
@@ -757,6 +784,7 @@ export class VoiceAssistantWebSocketServer {
   private serverCapabilities: ServerCapabilities | undefined;
   private readonly coordinatorBootstrap: SessionOptions["coordinatorBootstrap"];
   private readonly maintenanceRestart: SessionOptions["maintenanceRestart"];
+  private readonly threadFoldersConfigured: boolean;
   private readonly readAccountOrderStatus:
     | ((model?: string) => Promise<AccountOrderStatus>)
     | undefined;
@@ -859,8 +887,10 @@ export class VoiceAssistantWebSocketServer {
   ) {
     this.logger = logger.child({ module: "websocket-server" });
     this.workspaceSetupRuntime = workspaceSetupRuntime;
+    this.workspaceLock = wsConfig.workspaceLock;
     this.coordinatorBootstrap = wsConfig.coordinatorBootstrap;
     this.maintenanceRestart = wsConfig.maintenanceRestart;
+    this.threadFoldersConfigured = wsConfig.threadFolders !== false;
     this.readAccountOrderStatus = wsConfig.readAccountOrderStatus;
     this.readProfileRouteFacts = wsConfig.readProfileRouteFacts;
     this.advertiseDaemonStatusRpc = wsConfig.daemonStatusRpc !== false;
@@ -894,6 +924,14 @@ export class VoiceAssistantWebSocketServer {
     agentManager.setOwnerCommandRecords(ownerCommandLedger);
     this.agentMessages = createAgentMessageDelivery({
       dispatch: async (batch) => {
+        // A turn on a signed-out account would only fail, so messages already accepted for it
+        // wait and are tried again. A batch carrying the owner's own command still goes: an
+        // owner send is never held, and one completing is how the account proves it is back.
+        if (batch.ownerCommandIds.length === 0) {
+          // Nothing retries once the daemon is stopping, so the sender gets the refusal now.
+          if (batch.lastAttempt) agentManager.assertAgentAccountSignedIn(batch.recipientId);
+          else if (agentManager.isAgentAccountSignedOut(batch.recipientId)) return "deferred";
+        }
         // Owner messages go first at a turn boundary. Without this, a coordinator with busy
         // children starts a new turn for every child message and its owner queue, which only
         // delivers to an idle thread, can wait for hours. A batch yields once, then goes next.
@@ -933,12 +971,54 @@ export class VoiceAssistantWebSocketServer {
         });
         // Only owner sends follow the account order, so only they are ever held into the queue.
         if (disposition === "queued") throw new Error("An agent message was held unexpectedly.");
+        if (skipped && batch.hasAgentMessages) {
+          const storedTarget = await agentStorage.get(batch.recipientId);
+          if (storedTarget?.archivedAt) {
+            if (storedTarget.workspaceId && workspaceRegistry) {
+              const targetWorkspace = await workspaceRegistry.get(storedTarget.workspaceId);
+              if (!targetWorkspace || targetWorkspace.archivedAt) {
+                throw new WorkspaceArchivedError(storedTarget.workspaceId, batch.recipientId);
+              }
+            }
+            throw new AgentArchivedError(batch.recipientId);
+          }
+        }
+        assertQuestionReviewDelivered(batch, skipped);
         if (disposition === "turn_started" && !skipped)
           await waitForAgentRunStartWithTimeout(agentManager, batch.recipientId);
         return disposition;
       },
-      admit: (recipientId) => agentManager.assertNoQuotaLatch(recipientId),
-      isRefusal: isQuotaAdmissionRefusal,
+      admit: (recipientId, source) => {
+        // A held thread refuses another thread's message before anything is prepared; its owner
+        // sees who sent it and how often, never the message.
+        const held =
+          agentManager.getAgent(recipientId)?.config.importHold ??
+          agentStorage.getLoadedRecord(recipientId)?.config?.importHold;
+        if (held) {
+          if (source.kind === "agent-message") {
+            void agentManager
+              .noteHeldRefusal(recipientId, {
+                kind: "thread",
+                id: source.agentId,
+                from: source.title ?? "",
+              })
+              .catch((error: unknown) => {
+                this.logger.warn(
+                  { err: error, agentId: recipientId },
+                  "A held refusal was not counted",
+                );
+              });
+          }
+          throw new ImportHoldError(HELD_MESSAGE_REFUSAL);
+        }
+        agentManager.assertNoQuotaLatch(recipientId);
+        agentManager.assertAgentAccountSignedIn(recipientId);
+      },
+      isRefusal: (error) =>
+        error instanceof ImportHoldError ||
+        isQuotaAdmissionRefusal(error) ||
+        isWorkspaceArchivedError(error) ||
+        isAgentArchivedError(error),
       onError: (err, batch) =>
         isRestartHoldError(err)
           ? this.logger.info(
@@ -1053,6 +1133,14 @@ export class VoiceAssistantWebSocketServer {
       throw new Error("providerSnapshotManager is required");
     }
     this.providerSnapshotManager = providerSnapshotManager;
+    this.storedAgentAvailability = createStoredAgentAvailability({
+      listEnabledProviderIds: () =>
+        this.providerSnapshotManager.listRegisteredProviderIds({ enabledOnly: true }),
+      listStoredRecords: () => this.agentStorage.list(),
+      isLive: (agentId) => this.agentManager.getAgent(agentId) !== null,
+      publish: (batch) => this.publishStoredAgentAvailability(batch),
+      logger: this.logger,
+    });
     this.serverCapabilities = buildServerCapabilities({
       readiness: this.speech?.getReadiness() ?? null,
     });
@@ -1065,8 +1153,11 @@ export class VoiceAssistantWebSocketServer {
       providerSnapshotManager: this.providerSnapshotManager,
       updateProviderRegistry: (state) => this.agentManager.updateProviderRegistry(state),
     });
+    // Registered after the provider config owner, whose change listener commits the new
+    // providers first, so the refresh reads the providers that are turned on now.
     const unsubscribeChange = this.daemonConfigStore.onChange((config) => {
       this.broadcastDaemonConfigChanged(config);
+      void this.storedAgentAvailability.refresh();
     });
     this.unsubscribeDaemonConfigChange = () => {
       unsubscribeProviderConfig();
@@ -1126,6 +1217,7 @@ export class VoiceAssistantWebSocketServer {
       },
       onConnected: (providerId) => {
         this.providerUsageService.invalidate(providerId);
+        wsConfig.onAccountConnected?.(providerId);
         void this.providerSnapshotManager
           .refreshSettingsSnapshot({ providers: [providerId] })
           .catch((error) => {
@@ -1378,6 +1470,32 @@ export class VoiceAssistantWebSocketServer {
     this.sendMessageToSockets(this.sessions.keys(), message);
   }
 
+  /**
+   * Re-sends stored threads whose provider was turned on or off since the last check, such as
+   * plugin providers that finished registering after clients loaded their threads.
+   */
+  public refreshStoredAgentAvailability(): Promise<void> {
+    return this.storedAgentAvailability.refresh();
+  }
+
+  private async publishStoredAgentAvailability(
+    batch: StoredAgentAvailabilityBatch,
+  ): Promise<ReadonlySet<AgentProvider>> {
+    const failed = new Set<AgentProvider>();
+    await Promise.all(
+      this.listSessions().map(async (session) => {
+        try {
+          for (const provider of await session.emitStoredAgentAvailability(batch))
+            failed.add(provider);
+        } catch (error) {
+          this.logger.warn({ err: error }, "Failed to refresh stored thread availability");
+          for (const record of batch.records) failed.add(record.provider);
+        }
+      }),
+    );
+    return failed;
+  }
+
   public listSessions(): Session[] {
     return Array.from(
       new Set(
@@ -1619,6 +1737,8 @@ export class VoiceAssistantWebSocketServer {
   }
 
   public async close(): Promise<void> {
+    // Before anything else closes: no stored-thread refresh reads storage or sends from here on.
+    this.storedAgentAvailability.close();
     this.prepareForShutdown();
     await this.closeAgentDeliveries();
     await this.connectedHosts.close();
@@ -2187,6 +2307,7 @@ export class VoiceAssistantWebSocketServer {
       principalLabel: admission.principalLabel,
     });
     session.setSourceCredential(ws, admission.credential ?? null);
+    session.setSourceClientType(ws, params.clientType);
 
     const base: SessionConnectionBase = {
       session,
@@ -2205,6 +2326,10 @@ export class VoiceAssistantWebSocketServer {
         : { ...base, lifecycle: "reconnectable", externalDisconnectCleanupTimeout: null };
     session.updateClientCapabilities(clientCapabilities, ws, appVersion);
     return connection;
+  }
+
+  private filesThreadsInFolders(): boolean {
+    return this.supportsSidebarState() && this.threadFoldersConfigured;
   }
 
   private supportsSidebarState(): boolean {
@@ -2228,9 +2353,25 @@ export class VoiceAssistantWebSocketServer {
     return this.workspaceMatchSuggestionsInstance;
   }
 
+  async reconcileSidebarState(): Promise<void> {
+    if (!this.supportsSidebarState()) return;
+    const [projects, workspaces, retiredServerIds] = await Promise.all([
+      this.projectRegistry.list(),
+      this.workspaceRegistry.list(),
+      this.connectedHosts.retiredServerIds(),
+    ]);
+    await this.sidebarState.reconcileWithRegistries({
+      serverId: this.serverId,
+      projects,
+      workspaces,
+      retiredServerIds,
+    });
+  }
+
   private createSocketSession(options: SocketSessionOptions): Session {
     return new Session({
       sidebarState: this.supportsSidebarState() ? this.sidebarState : undefined,
+      workspaceLock: this.workspaceLock,
       coordinatorBootstrap: this.coordinatorBootstrap,
       maintenanceRestart: this.maintenanceRestart,
       connectedHosts: this.connectedHosts,
@@ -2606,6 +2747,8 @@ export class VoiceAssistantWebSocketServer {
     existing.session.setAgentGrants(pending.admission!.agentGrants);
     // Per socket: sockets already on the session keep the kind their own hello proved.
     existing.session.setSourceCredential(ws, pending.admission!.credential ?? null);
+    // The resuming socket's own declared type, not the type of the socket that opened the session.
+    existing.session.setSourceClientType(ws, message.clientType);
     existing.session.setSourceRouted(ws, message.routed === true);
     existing.session.setSourceHostLink(ws, hostLinkOf(ws, message));
     this.assignHostSource(existing, message, pending.admission!.principalId);
@@ -2702,6 +2845,8 @@ export class VoiceAssistantWebSocketServer {
       executionNodesLiveAttach: true,
       // COMPAT(workerNodeSharing): added 2026-12-15, remove gate after 2027-06-15 when all supported Hosts advertise it.
       workerNodeSharing: true,
+      // COMPAT(agentProfileNodeAccess): added 2026-12-19, remove gate after 2027-06-19 when all supported Hosts advertise it.
+      agentProfileNodeAccess: true,
       // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
       executionNodesLiveAttachAllowed: liveAttachAllowed,
       // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
@@ -2715,6 +2860,12 @@ export class VoiceAssistantWebSocketServer {
       // COMPAT(executionNodeUpdate): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
       executionNodeUpdate: true,
     };
+  }
+
+  /** Plugin providers whose own CLI login this socket may start; empty where the gate refuses. */
+  private pluginDeviceLoginProviders(session: Session, socket: WebSocketLike): string[] {
+    if (!session.canRunHostDeviceLogin(socket)) return [];
+    return this.providerSnapshotManager.deviceLoginProviders();
   }
 
   private buildServerInfoStatusPayload(
@@ -2743,6 +2894,8 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(workspaceTitleSuggestions): added in v0.7.2, remove gate after 2027-03-10.
         // Advertise RPC support independently of catalog freshness.
         workspaceTitleSuggestions: true,
+        // COMPAT(agentTitleSuggestions): added 2026-12-19, remove gate after 2027-06-19.
+        agentTitleSuggestions: true,
         ...(leanAvailable ? { factoryLean: true } : {}),
         ...(this.pluginRuntime?.supportsLeanFactorySetup?.() ? { factoryLeanSetup: true } : {}),
         // COMPAT(workspaceMatchSuggestions): added in v26.11, remove gate after 2027-06-30.
@@ -2806,6 +2959,8 @@ export class VoiceAssistantWebSocketServer {
         scheduleConfigurationRevision: true,
         // Policy-aware scheduling fails closed when its execution backend is unavailable.
         scheduleQuotaPolicy: true,
+        // COMPAT(scheduleProfileId): added 2026-12-20, remove gate after 2027-06-20 when all supported Hosts advertise it.
+        scheduleProfileId: true,
         estimatedHourlyQuota: true,
         prepaidQuotaAuthorization: true,
         // COMPAT(providersSnapshotCwd): added in v0.3.2, remove gate after 2027-02-10.
@@ -2853,6 +3008,7 @@ export class VoiceAssistantWebSocketServer {
         pluginGitManagement: true,
         pluginSourceInstallation: true,
         pluginPinnedInstallation: true,
+        pluginBuiltinProviders: true,
         pluginDirectoryBindings: true,
         pluginSourceUpdates: true,
         pluginLogs: true,
@@ -2896,6 +3052,8 @@ export class VoiceAssistantWebSocketServer {
         workspaceTerminals: true,
         // COMPAT(rewind): added in v0.1.X, drop the gate when floor >= v0.1.X.
         rewind: true,
+        // COMPAT(rewindProgress): added 2026-12-19, remove after 2027-06-19 once all supported daemons advertise it.
+        rewindProgress: true,
         // COMPAT(agentTimelinePromptIndex): added in v0.2.X, drop the gate when floor >= v0.2.X.
         agentTimelinePromptIndex: true,
         // COMPAT(agentTimelinePromptIndexAfterSeq): added in v0.11.0, remove gate after 2027-04-29.
@@ -2972,6 +3130,10 @@ export class VoiceAssistantWebSocketServer {
         gatewayKeyDelivery: true,
         providerCredentialRemoval: true,
         providerOrdering: true,
+        // COMPAT(pluginDeviceLogin): added 2026-12-19. Apps without it show the sign-in command.
+        pluginDeviceLogin: this.pluginDeviceLoginProviders(session, socket),
+        // COMPAT(providerLoginOwnerApp): added 2026-12-19. Apps without it see the refusal error.
+        providerLoginAllowed: session.canMutateExecutionNodes(socket),
         providerAccountLogin: Object.values(
           this.providerSnapshotManager.getAgentManagerProviderState().clients,
         ).some((client) => Boolean(client?.openAccountLoginSession)),
@@ -2979,12 +3141,17 @@ export class VoiceAssistantWebSocketServer {
         agentDetach: true,
         guardedWorkerArchive: true,
         finishedWorkerArchive: true,
+        // COMPAT(archiveRefuseIfBusy): added 2026-12-19, remove after 2027-06-19.
+        archiveRefuseIfBusy: true,
+        // COMPAT(bulkWorkerArchive): added 2026-12-19, remove after 2027-06-19.
+        bulkWorkerArchive: true,
         // COMPAT(agentMove): added 2026-12-08; gate moving a thread to another workspace.
         agentMove: true,
         agentGoals: true,
         agentContextBreakdown: true,
         heavyJobStatus: session.getPermissions().includes("daemon.read"),
         usageLimitResume: true,
+        signedOutAccountHold: true,
         // COMPAT(providerUsageForecast): added 2026-12-06, remove gate after 2027-06-06.
         providerUsageForecast: true,
         ...bootstrapReviewFeatures(this.coordinatorBootstrap),
@@ -3009,6 +3176,9 @@ export class VoiceAssistantWebSocketServer {
         agentTaskSnapshots: true,
         // COMPAT(agentBackgroundWork): added December 2026; agent snapshots carry backgroundWork.
         agentBackgroundWork: true,
+        // COMPAT(agentSnapshotBadgeCounts): added 2026-12-15; agent snapshots carry
+        // queuedMessageCount and activeProviderSubagentCount.
+        agentSnapshotBadgeCounts: true,
         agentChecklistMutations: true,
         checklistBlockedStatus: true,
         sidebarState: this.supportsSidebarState(),
@@ -3019,6 +3189,10 @@ export class VoiceAssistantWebSocketServer {
         sidebarFolders: this.supportsSidebarState(),
         // COMPAT(sidebarPlacement): added 2026-11-03; retain until the client floor includes it.
         sidebarPlacement: this.supportsSidebarState(),
+        // COMPAT(threadFolders): added 2026-12-19; retain until the client floor includes it.
+        threadFolders: this.filesThreadsInFolders(),
+        // COMPAT(threadSpots): added 2026-12-22; retain until the client floor includes it.
+        threadSpots: this.filesThreadsInFolders(),
         // COMPAT(scheduleEvents): added 2026-11-30; retain until the client floor includes it.
         scheduleEvents: true,
         checklistReviewStatus: true,
@@ -3029,20 +3203,32 @@ export class VoiceAssistantWebSocketServer {
         agentReplyModel: true,
         // COMPAT(agentDefaultModel): added 2026-12-08; retain until the client floor includes it, after 2027-06-08.
         agentDefaultModel: true,
+        // COMPAT(agentImportHold): added 2026-12-19; retain until the client floor includes it, after 2027-06-19.
+        agentImportHold: true,
+        // COMPAT(hostConversationSources): added 2026-12-19; retain until the client floor includes it, after 2027-06-19.
+        hostConversationSources: true,
+        // COMPAT(heldRefusalNotice): added 2026-12-19; retain until the client floor includes it, after 2027-06-19.
+        heldRefusalNotice: true,
         // COMPAT(agentQuestions): added in v0.11.0-beta.3.vorteo.690; retain until the client floor includes it.
         agentQuestions: true,
         // COMPAT(agentQuestionInputs): added November 2026; retain until the client floor includes it.
         agentQuestionInputs: true,
         // COMPAT(agentQuestionMedia): added December 2026; retain until the client floor includes it.
         agentQuestionMedia: true,
+        // COMPAT(agentQuestionAnswerMedia): added December 2026; retain until the client floor includes it.
+        agentQuestionAnswerMedia: this.agentManager.previews !== null,
         // COMPAT(agentQuestionDismiss): added December 2026; retain until the client floor includes it.
         agentQuestionDismiss: true,
+        // COMPAT(agentQuestionEscalation): added December 2026; retain until the client floor includes it.
+        agentQuestionEscalation: true,
         // COMPAT(agentCreatedBy): added November 2026; retain until the client floor includes it.
         agentCreatedBy: true,
         // COMPAT(previews): added November 2026; retain until the client floor includes it.
         previews: this.agentManager.previews !== null,
         // COMPAT(artifactsV2): added December 2026; retain until the client floor includes it.
         artifactsV2: this.agentManager.previews !== null,
+        // COMPAT(previewsChangedEvents): added December 2026; retain until the client floor includes it.
+        previewsChangedEvents: this.agentManager.previews !== null,
         // COMPAT(previewsGlobalDelete): added December 2026; requires password-authenticated owner authority.
         previewsGlobalDelete: this.agentManager.previews !== null && Boolean(this.passwordHash),
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain advertisement.
@@ -3094,6 +3280,8 @@ export class VoiceAssistantWebSocketServer {
         workspaceScriptManagement: true,
         // COMPAT(projectCustomIcon): added in v0.2.0, remove after 2027-01-20.
         projectCustomIcon: true,
+        // COMPAT(projectColors): added 2026-12-19, remove after 2027-06-19.
+        projectColors: true,
         // COMPAT(fsEntryOps): added in v0.3.0, remove gate after 2027-02-08.
         fsEntryOps: true,
         // COMPAT(fsEntryDuplicate): added in v0.3.0, remove gate after 2027-02-09.
@@ -3129,12 +3317,18 @@ export class VoiceAssistantWebSocketServer {
         agentConfigApply: true,
         // COMPAT(agentProfileSwitch): added in Vorteo 2026-10, remove gate after 2027-04-22.
         agentProfileSwitch: true,
+        // COMPAT(agentProfileSwitchRoute): added 2026-12-19, remove gate after 2027-06-19.
+        agentProfileSwitchRoute: this.readProfileRouteFacts !== undefined,
         // COMPAT(agentProfileSwitchPreview): added 2026-11-17; retain gate through 2027-05-17.
         agentProfileSwitchPreview: true,
         // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05.
         agentProfileSwitchRecordedContext: true,
+        agentProfileSwitchStopTurn: true,
+        agentProfileSwitchAfterTurn: true,
         // COMPAT(agentProfileSwitchFullerRecord): added 2026-12-12.
         agentProfileSwitchFullerRecord: true,
+        // COMPAT(agentProfileApplyUpdates): added 2026-12-19; retain gate through 2027-06-19.
+        agentProfileApplyUpdates: true,
         // COMPAT(agentHistoryLookup): added 2026-12-06; retain the gate through 2027-06-06.
         agentHistoryLookup: true,
         // COMPAT(conversationImport): added 2026-12-07; retain gate through 2027-06-07.
@@ -3378,6 +3572,9 @@ export class VoiceAssistantWebSocketServer {
       { clientId: connection.clientId, totalSessions: this.sessions.size },
       logMessage,
     );
+    // A CLI's own login dies with the connection that started it, after the reconnect grace.
+    // Stopping it never holds up the session's own cleanup; shutdown disposes any still running.
+    void this.providerLoginService.disconnect(connection.session).catch(() => undefined);
     await connection.session.cleanup();
   }
 
@@ -3847,6 +4044,39 @@ export class VoiceAssistantWebSocketServer {
     } catch (err) {
       logger.warn({ err }, "Browser push is off: its key file could not be loaded");
       return null;
+    }
+  }
+
+  /**
+   * Tells every device the owner has that an account signed out, at the highest priority an
+   * ordinary app gets. No device is skipped for having the app open: a dead sign-in stops work
+   * in threads the owner is not looking at. The caller sends this once per sign-out.
+   */
+  async pushAccountSignedOut(params: { provider: string; agentId: string | null }): Promise<void> {
+    const label = accountLabel(this.daemonConfigStore.get(), params.provider);
+    const title = clipNotificationText(`${label} signed out`, 120);
+    const body = "Vorteo stopped sending it work. Sign in again to resume its threads.";
+    const data = {
+      serverId: this.serverId,
+      ...(params.agentId ? { agentId: params.agentId } : {}),
+    };
+    const sends = [this.pushNotificationSender.send({ title, body, data, urgent: true })];
+    if (this.webPush) {
+      const tag = `signed-out:${params.provider}`;
+      sends.push(
+        this.webPush.send(
+          { title, body, tag, data, requireInteraction: true },
+          { skipClientIds: new Set(), topic: pushTopicFor(tag) },
+        ),
+      );
+    }
+    const results = await Promise.allSettled(sends);
+    for (const result of results) {
+      if (result.status === "rejected")
+        this.logger.warn(
+          { err: result.reason, provider: params.provider },
+          "Failed to send the signed-out account notification",
+        );
     }
   }
 

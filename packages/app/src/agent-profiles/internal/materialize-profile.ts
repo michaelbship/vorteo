@@ -1,4 +1,33 @@
 import type { AgentConfigApply, AgentProfile } from "@getpaseo/protocol/messages";
+import { profileModels } from "@getpaseo/protocol/agent-profile";
+import {
+  resolveProviderType,
+  type ProviderAncestry,
+} from "@getpaseo/protocol/provider-preferences";
+import { assertProfileNodeAccessSupported } from "./capabilities";
+
+export function profilePickerAccounts(input: {
+  profile: AgentProfile;
+  available: readonly string[];
+  providers: Readonly<Record<string, ProviderAncestry>>;
+  useAccountOrder?: boolean;
+}): string[] {
+  const { profile, available, providers, useAccountOrder } = input;
+  const shared = profile.id.startsWith("shared-profile/");
+  const primary = available.filter(
+    (account) =>
+      account === profile.provider ||
+      (shared && resolveProviderType(account, providers) === profile.provider),
+  );
+  if (primary.length || !useAccountOrder || !shared) return primary;
+  const fallbacks = profileModels(profile).filter((line) => line.model?.trim());
+  return available.filter((account) =>
+    fallbacks.some(
+      (line) =>
+        line.provider === account || line.provider === resolveProviderType(account, providers),
+    ),
+  );
+}
 
 /**
  * A profile with its blank fields resolved away. Storage keeps every field
@@ -22,9 +51,27 @@ function trimmed(value: string | undefined): string {
   return value?.trim() ?? "";
 }
 
-export function materializeAgentProfile(profile: AgentProfile): MaterializedAgentProfile {
+export function materializeAgentProfile(
+  profile: AgentProfile,
+  draftHost?: { supportsLaunch: boolean; supportsNodeAccess: boolean },
+): MaterializedAgentProfile {
+  const useLegacyDraft = draftHost?.supportsLaunch === false;
+  if (draftHost) {
+    assertProfileNodeAccessSupported(
+      profile,
+      draftHost.supportsLaunch && draftHost.supportsNodeAccess,
+    );
+  }
+  if (
+    useLegacyDraft &&
+    (profile.instructions || profile.workerProfileId || profile.workerProfileIds?.length)
+  ) {
+    throw new Error(
+      "Enable Vorteo Mode on a supported host to launch a preset with instructions or workers.",
+    );
+  }
   return {
-    profileId: profile.id,
+    ...(useLegacyDraft ? {} : { profileId: profile.id }),
     provider: trimmed(profile.provider),
     modelId: trimmed(profile.model),
     modeId: trimmed(profile.modeId),

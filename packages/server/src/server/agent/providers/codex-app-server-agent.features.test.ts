@@ -614,10 +614,13 @@ describe("Codex app-server provider features", () => {
         expect.objectContaining({ id: "chrome", value: false }),
       );
 
+      // Profile registration reads runtime info before the owner can change Chrome access.
+      expect((await session.getRuntimeInfo()).sessionId).toBeNull();
       await session.setFeature?.("chrome", true);
       await session.startTurn("hello");
 
       expect(spawned).toBe(2);
+      expect(servers[1]!.requests().some(({ method }) => method === "thread/resume")).toBe(false);
       expect(await servers[1]!.waitForRequest("thread/start")).toMatchObject({
         config: {
           mcp_servers: {

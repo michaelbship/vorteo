@@ -1,4 +1,10 @@
 import { isProviderSelectable, isProviderDetecting } from "../provider-availability";
+import { queryClient } from "@/data/query-client";
+import {
+  assertProfileNodeAccessSupported,
+  profileRequiresNodeAccessEnforcement,
+} from "./capabilities";
+import { assertDestinationProfileLaunchSupported } from "./draft-node-access-guard";
 import {
   canonicalProfileId,
   resolveProviderType,
@@ -23,6 +29,7 @@ import {
 import { ProfileHandoffModal } from "../handoff-modal";
 import { ProfileSwitchSheet, type ProfileSwitchRequest } from "@/profile-switch/confirm-sheet";
 import { offersStopTurn, switchThreadProfile } from "@/profile-switch/switch-thread";
+import { manualSwitchProfile } from "@/profile-switch/manual-target";
 import { profileSwitchReason } from "@/profile-switch/reason";
 import { switchCarry } from "@/profile-switch/switch-carry";
 import { useHistoryLookupQuestion } from "@/profile-switch/history-lookup-question";
@@ -38,11 +45,13 @@ import { mergeCreateAgentSelectionPreferences } from "@/create-agent-preferences
 import { useFormPreferences } from "@/hooks/use-form-preferences";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useSessionStore } from "@/stores/session-store";
+import { useShallow } from "zustand/react/shallow";
 import { useToast } from "@/contexts/toast-context";
 import { toErrorMessage } from "@/utils/error-messages";
 import { showProviderNoticeToast } from "@/utils/provider-notice-toast";
 import {
   materializeAgentProfile,
+  profilePickerAccounts,
   reconcileMaterializedProfileMode,
   toAgentConfigApply,
   type MaterializedAgentProfile,
@@ -96,6 +105,7 @@ export interface AgentProfilePicker {
   rows: AgentProfilePickerRow[];
   applyDestinationProfile?: (serverId: string, profile: AgentProfile) => void;
   applyProfile: (profileId: string, choices?: ProfileApplyChoices) => void;
+  requestAccountSwitch?: (provider: string, model?: string, thinkingOptionId?: string) => void;
 }
 
 /** Overrides for one apply; `chosenByOwner` marks the owner's own account press. */
@@ -128,9 +138,42 @@ interface PendingHandoff {
   serverId: string;
 }
 
+function pickerProfileChoice(
+  saved: AgentProfile,
+  availableProviders: readonly string[],
+  config: ReturnType<typeof useDaemonConfig>["config"],
+  choices?: ProfileApplyChoices,
+  useAccountOrder?: boolean,
+) {
+  const compatibleAccounts = profilePickerAccounts({
+    profile: saved,
+    available: availableProviders,
+    providers: config?.providers ?? {},
+    useAccountOrder,
+  });
+  const preferred = config?.sharedProviderPreferences?.defaultProvider;
+  const defaultAccount =
+    compatibleAccounts.find((candidate) => candidate === preferred) ?? compatibleAccounts[0];
+  const { chosenByOwner, overrides } = splitOwnerChoice(choices);
+  const provider = overrides.provider ?? defaultAccount;
+  if (!provider || !compatibleAccounts.includes(provider)) return null;
+  return { profile: { ...saved, ...overrides, provider }, chosenByOwner };
+}
+
+function sameAccountFamily(
+  source: string | null,
+  target: string,
+  config: ReturnType<typeof useDaemonConfig>["config"],
+) {
+  if (!source) return false;
+  const providers = config?.providers ?? {};
+  return resolveProviderType(source, providers) === resolveProviderType(target, providers);
+}
+
 export interface UseAgentProfilePickerInput {
   serverId: string | null;
   recovery?: { onRecovered: () => void };
+  useAccountOrderForSwitch?: boolean;
   /**
    * Providers this composer can actually run; pass a stable reference. A profile
    * naming anything else is hidden rather than shown as a row that cannot do
@@ -175,7 +218,13 @@ export function useAgentProfilePicker(
   const { updatePreferences } = useFormPreferences();
   const supportsLaunch = hostSupportsLaunch;
   const supportsSwitch = useHostFeature(serverId, "agentProfileSwitch");
+  const supportsRoute = useHostFeature(serverId, "agentProfileSwitchRoute");
+  const useRoutedSwitch = Boolean(input.useAccountOrderForSwitch && supportsRoute);
+  const canRouteExistingProfile =
+    target.kind === "agent" && useRoutedSwitch && supportsLaunch && supportsSwitch;
+  const supportsNodeAccess = useHostFeature(serverId, "agentProfileNodeAccess");
   const hostCarriesSession = useHostFeature(serverId, "agentProfileSwitchRecordedContext");
+  const supportsAfterTurn = useHostFeature(serverId, "agentProfileSwitchAfterTurn");
   const hostFullerRecord = useHostFeature(serverId, "agentProfileSwitchFullerRecord");
   const client = useSessionStore((state) => state.sessions[serverId ?? ""]?.client ?? null);
   const agentCwd = useSessionStore((state) =>
@@ -208,6 +257,8 @@ export function useAgentProfilePicker(
           reviewedContext: context,
           workspaceId: workspace.id,
           idempotencyKey: handoff.idempotencyKey,
+          destinationServerId: handoff.destinationServerId,
+          queryClient,
         });
         setHandoff(null);
         router.push(
@@ -224,6 +275,7 @@ export function useAgentProfilePicker(
         handoff.source,
         handoff.profile,
         context,
+        { serverId, queryClient },
       );
       setHandoff(null);
       router.push(buildHostAgentDetailRoute(handoff.serverId, successor.id, successor.workspaceId));
@@ -246,7 +298,12 @@ export function useAgentProfilePicker(
         onConfirm: confirmHandoff,
       })
     : null;
-  const [pendingSwitch, setPendingSwitch] = useState<AgentProfile | null>(null);
+  const [pending, setPendingSwitch] = useState<{
+    profile: AgentProfile;
+    routeProfile?: boolean;
+    accountChosenByOwner?: boolean;
+  } | null>(null);
+  const pendingSwitch = pending?.profile ?? null;
   // The daemon refuses to switch a thread with a running turn, so the sheet
   // offers to stop it first. See offersStopTurn for leftover permission requests.
   const switchTargetBusy = useSessionStore((state) =>
@@ -254,15 +311,30 @@ export function useAgentProfilePicker(
       ? offersStopTurn(state.sessions[serverId ?? ""]?.agents.get(target.agentId))
       : false,
   );
-  const switchSourceProvider = useSessionStore((state) =>
-    target.kind === "agent"
-      ? (state.sessions[serverId ?? ""]?.agents.get(target.agentId)?.provider ?? null)
-      : null,
+  const activeSwitchTurn = useSessionStore((state) => {
+    if (!supportsAfterTurn || target.kind !== "agent" || !serverId) return undefined;
+    const session = state.sessions[serverId];
+    const turn =
+      session?.agents.get(target.agentId)?.turn ?? session?.agentDetails.get(target.agentId)?.turn;
+    return turn?.phase === "open" ? (turn.turnId ?? undefined) : undefined;
+  });
+  const { switchSourceProvider, sourceUnavailable } = useSessionStore(
+    useShallow((state) => {
+      if (target.kind !== "agent") return { switchSourceProvider: null, sourceUnavailable: false };
+      const session = state.sessions[serverId ?? ""];
+      const source =
+        session?.agents.get(target.agentId) ?? session?.agentDetails.get(target.agentId);
+      return {
+        switchSourceProvider: source?.provider ?? null,
+        // A thread opened for recovery, or whose account is off, continues from its record.
+        sourceUnavailable: Boolean(recovery) || source?.providerUnavailable === true,
+      };
+    }),
   );
   const historyQuestion = useHistoryLookupQuestion(serverId, target, pendingSwitch, daemonConfig);
   const closeSwitch = useCallback(() => setPendingSwitch(null), []);
   const confirmSwitch = useCallback(
-    async ({ stopTurn, onStage, historyLookups }: ProfileSwitchRequest) => {
+    async ({ stopTurn, afterTurnId, onStage, historyLookups }: ProfileSwitchRequest) => {
       if (target.kind !== "agent" || !pendingSwitch || !serverId) {
         throw new Error("Select a profile for this thread before switching.");
       }
@@ -277,18 +349,29 @@ export function useAgentProfilePicker(
         ];
         return {
           provider: pendingSwitch.provider,
-          profileId: pendingSwitch.id,
+          ...(pendingSwitch.id ? { profileId: pendingSwitch.id } : {}),
+          ...(pending?.routeProfile ? { routeProfile: true } : {}),
+          ...(pending?.accountChosenByOwner ? { accountChosenByOwner: true } : {}),
           model: pendingSwitch.model,
           thinkingOptionId: pendingSwitch.thinkingOptionId,
           reason: profileSwitchReason(items),
           ...(historyLookups !== undefined ? { historyLookups } : {}),
         };
       };
-      await switchThreadProfile(client, agentId, readTarget, { stopTurn, onStage });
+      // A Host without profile Node access would ignore a chat-only profile; refuse instead.
+      if (pendingSwitch.id)
+        await assertDestinationProfileLaunchSupported({
+          serverId,
+          profileId: pendingSwitch.id,
+          queryClient,
+          client,
+          knownProfile: pendingSwitch,
+        });
+      await switchThreadProfile(client, agentId, readTarget, { stopTurn, afterTurnId, onStage });
       setPendingSwitch(null);
       recovery?.onRecovered();
     },
-    [client, pendingSwitch, serverId, target, recovery],
+    [client, pending, pendingSwitch, serverId, target, recovery],
   );
   const createSuccessor = useCallback(
     async (profile: AgentProfile) => {
@@ -297,7 +380,7 @@ export function useAgentProfilePicker(
       setIsApplying(true);
       try {
         const source = await client.fetchAgent(target.agentId);
-        if (!source) throw new Error("Source task not found.");
+        if (!source) throw new Error("Source thread not found.");
         const context = await readProfileHandoff(client, source.agent);
         setHandoff({ source: source.agent, profile, context, serverId });
       } catch (error) {
@@ -310,29 +393,32 @@ export function useAgentProfilePicker(
     [target, client, serverId, toast],
   );
   const startSuccessorInstead = useCallback(() => {
-    if (!pendingSwitch) return;
+    if (!pendingSwitch?.id) return;
     setPendingSwitch(null);
     void createSuccessor(pendingSwitch);
   }, [pendingSwitch, createSuccessor]);
-  let handoffElement: ReactElement | null = handoffModal;
-  if (!handoffElement && pendingSwitch && target.kind === "agent") {
-    handoffElement = createElement(ProfileSwitchSheet, {
+  const switchElement = () => {
+    if (!pendingSwitch || target.kind !== "agent") return null;
+    return createElement(ProfileSwitchSheet, {
       key: `${target.agentId}:${pendingSwitch.id}:${pendingSwitch.provider}`,
       profileName: pendingSwitch.name,
       busy: switchTargetBusy,
+      afterTurnId: recovery ? undefined : activeSwitchTurn,
       carries: switchCarry(
         switchSourceProvider,
         pendingSwitch.provider,
         daemonConfig ? (daemonConfig.providers ?? {}) : null,
         hostCarriesSession,
+        sourceUnavailable,
       ),
       fullerRecord: hostFullerRecord,
       historyQuestion,
       onSwitch: confirmSwitch,
-      onNewTask: recovery ? undefined : startSuccessorInstead,
+      onNewTask: recovery || !pendingSwitch.id ? undefined : startSuccessorInstead,
       onClose: closeSwitch,
     });
-  }
+  };
+  const handoffElement = handoffModal ?? switchElement();
 
   const applyDestinationProfile = useCallback(
     (destinationServerId: string, profile: AgentProfile) => {
@@ -408,10 +494,12 @@ export function useAgentProfilePicker(
     }
     const available = new Set(availableProviders);
     // Keep configured launch rows in place while provider catalogs load or refresh.
-    return supportsLaunch
-      ? profiles
-      : profiles.filter((profile) => available.has(profile.provider));
-  }, [availableProviders, isSupported, profiles, supportsLaunch]);
+    return profiles.filter(
+      (profile) =>
+        (supportsNodeAccess || !profileRequiresNodeAccessEnforcement(profile)) &&
+        (supportsLaunch || available.has(profile.provider)),
+    );
+  }, [availableProviders, isSupported, profiles, supportsLaunch, supportsNodeAccess]);
 
   const formatFeatureCount = useCallback(
     (count: number) =>
@@ -425,12 +513,13 @@ export function useAgentProfilePicker(
     () =>
       applicableProfiles.map((profile) => ({
         id: profile.id,
-        unavailable: !availableProviders.some(
-          (provider) =>
-            provider === profile.provider ||
-            (isSharedWorkflowProfile(profile.id) &&
-              resolveProviderType(provider, daemonConfig?.providers ?? {}) === profile.provider),
-        ),
+        unavailable:
+          profilePickerAccounts({
+            profile,
+            available: availableProviders,
+            providers: daemonConfig?.providers ?? {},
+            useAccountOrder: canRouteExistingProfile,
+          }).length === 0,
         provider: profile.provider,
         modelId: profile.model?.trim() ?? "",
         icon: profile.icon ?? "",
@@ -445,7 +534,14 @@ export function useAgentProfilePicker(
           formatFeatureCount,
         }),
       })),
-    [applicableProfiles, availableProviders, entries, formatFeatureCount, daemonConfig],
+    [
+      applicableProfiles,
+      availableProviders,
+      entries,
+      formatFeatureCount,
+      daemonConfig,
+      canRouteExistingProfile,
+    ],
   );
 
   const persistSelection = useCallback(
@@ -513,46 +609,51 @@ export function useAgentProfilePicker(
     (profileId: string, choices?: ProfileApplyChoices) => {
       const saved = findProfile(profileId);
       if (!saved) return;
-      const compatibleAccounts = availableProviders.filter(
-        (candidate) =>
-          candidate === saved.provider ||
-          (saved.id.startsWith("shared-profile/") &&
-            resolveProviderType(candidate, daemonConfig?.providers ?? {}) === saved.provider),
+      if (target.kind === "agent") {
+        try {
+          assertProfileNodeAccessSupported(saved, supportsNodeAccess);
+        } catch (error) {
+          toast.error(toErrorMessage(error));
+          return;
+        }
+      }
+      const routeProfile = canRouteExistingProfile && isSharedWorkflowProfile(saved.id);
+      const selected = pickerProfileChoice(
+        saved,
+        availableProviders,
+        daemonConfig,
+        choices,
+        routeProfile,
       );
-      const preferred = daemonConfig?.sharedProviderPreferences?.defaultProvider;
-      const defaultAccount =
-        compatibleAccounts.find((candidate) => candidate === preferred) ?? compatibleAccounts[0];
-      const { chosenByOwner, overrides } = splitOwnerChoice(choices);
-      const provider = overrides.provider ?? defaultAccount;
-      if (!provider || !compatibleAccounts.includes(provider)) {
+      if (!selected) {
         toast.error("The selected account is unavailable. Choose another account.");
         return;
       }
-      const profile = { ...saved, ...overrides, provider };
-      const resolved = materializeAgentProfile(profile);
-
+      const { profile, chosenByOwner } = selected;
       if (target.kind === "draft") {
-        if (!supportsLaunch) {
-          if (profile.instructions || profile.workerProfileId || profile.workerProfileIds?.length) {
-            toast.error(
-              "Enable Vorteo Mode on a supported host to launch a preset with instructions or workers.",
-            );
-            return;
-          }
-          delete resolved.profileId;
+        let resolved: MaterializedAgentProfile;
+        try {
+          resolved = materializeAgentProfile(profile, { supportsLaunch, supportsNodeAccess });
+        } catch (error) {
+          toast.error(toErrorMessage(error));
+          return;
         }
         target.controls.applyProfile(withOwnerChoice(resolved, chosenByOwner));
         return;
       }
 
-      if (applyCurrentModel(profile)) return;
+      if (!useRoutedSwitch && applyCurrentModel(profile)) return;
       const action = agentProfileApplyAction({
         target: target.kind,
         supportsLaunch,
         supportsSwitch,
       });
       if (action === "switch") {
-        setPendingSwitch(profile);
+        setPendingSwitch({
+          profile,
+          routeProfile,
+          accountChosenByOwner: routeProfile && chosenByOwner,
+        });
         return;
       }
       if (action === "successor") {
@@ -560,7 +661,10 @@ export function useAgentProfilePicker(
         return;
       }
 
-      const reconciled = reconcileMaterializedProfileMode(resolved, target.availableModeIds);
+      const reconciled = reconcileMaterializedProfileMode(
+        materializeAgentProfile(profile),
+        target.availableModeIds,
+      );
       if (!reconciled) {
         return;
       }
@@ -587,7 +691,54 @@ export function useAgentProfilePicker(
       toast,
       supportsLaunch,
       supportsSwitch,
+      supportsNodeAccess,
+      canRouteExistingProfile,
+      useRoutedSwitch,
       createSuccessor,
+    ],
+  );
+
+  const requestAccountSwitch = useCallback(
+    (provider: string, model?: string, thinkingOptionId?: string) => {
+      if (target.kind !== "agent" || !supportsSwitch || !availableProviders.includes(provider))
+        return;
+      if (provider === switchSourceProvider) return;
+      const sameFamily = sameAccountFamily(switchSourceProvider, provider, daemonConfig);
+      const entry = entries?.find((item) => item.provider === provider);
+      const activeId = useSessionStore
+        .getState()
+        .sessions[serverId ?? ""]?.agents.get(target.agentId)?.profile?.id;
+      const saved = activeId ? findProfile(activeId) : undefined;
+      if (saved && sameFamily && isSharedWorkflowProfile(saved.id)) {
+        if (profileRequiresNodeAccessEnforcement(saved) && !supportsNodeAccess) {
+          toast.error(
+            toErrorMessage(new Error("Update the Host to use this profile's Node access.")),
+          );
+          return;
+        }
+        setPendingSwitch({
+          profile: { ...saved, provider },
+          routeProfile: supportsRoute,
+          accountChosenByOwner: supportsRoute,
+        });
+        return;
+      }
+      setPendingSwitch({
+        profile: manualSwitchProfile({ provider, entry, sameFamily, model, thinkingOptionId }),
+      });
+    },
+    [
+      target,
+      supportsSwitch,
+      supportsRoute,
+      availableProviders,
+      switchSourceProvider,
+      daemonConfig,
+      entries,
+      serverId,
+      findProfile,
+      supportsNodeAccess,
+      toast,
     ],
   );
 
@@ -639,6 +790,10 @@ export function useAgentProfilePicker(
             selectEnvironment:
               target.kind === "draft" ? target.controls.selectEnvironment : undefined,
             applyProfile,
+            requestAccountSwitch:
+              target.kind === "agent" && input.useAccountOrderForSwitch
+                ? requestAccountSwitch
+                : undefined,
             applyAccountDefaults: target.kind === "draft" ? applyAccountDefaults : undefined,
             applyDestinationProfile: recovery ? undefined : applyDestinationProfile,
             isApplying,
@@ -650,6 +805,8 @@ export function useAgentProfilePicker(
         : null,
     [
       applyProfile,
+      input.useAccountOrderForSwitch,
+      requestAccountSwitch,
       applyAccountDefaults,
       applyDestinationProfile,
       recovery,

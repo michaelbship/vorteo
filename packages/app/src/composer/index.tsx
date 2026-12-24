@@ -1,6 +1,8 @@
 import { newThreadConfigurationReady } from "@/agent-profiles/library/new-thread-start";
 import { FLOATING_PANEL_INSET } from "@/styles/floating-panel";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
+import { resolveVoiceUnavailableMessage } from "@/utils/server-info-capabilities";
+import { startRealtimeVoiceIfAvailable } from "./realtime-voice-start";
 import { ComposerSendError } from "@/execution-installation/maintenance-status";
 import type { NativeSessionRefusal } from "@getpaseo/protocol/messages";
 import { NativeSessionBusyNotice } from "./native-session-busy-notice";
@@ -14,6 +16,8 @@ import { LegacyQueueImport } from "@/message-queue/legacy-import";
 
 import { splitComposerAttachmentsForSubmit } from "@/composer/attachments/submit";
 import { useMobileComposerLayout, MOBILE_COMPOSER_MARGIN } from "./mobile-layout";
+import { usePhoneComposerCapsule } from "@/phone-layout/hooks";
+import { PhoneComposerThreadRow } from "@/phone-layout/thread-row";
 import { useVortonTouch } from "@/vorton-touch";
 import { GoalBar } from "@/goals/goal-bar";
 import { GoalDetails } from "@/goals/goal-details";
@@ -78,6 +82,7 @@ import { useImageAttachmentPicker } from "@/hooks/use-image-attachment-picker";
 import {
   selectAgentSentMessages,
   selectAgentTurnPresentation,
+  selectRewindAgent,
   useSessionStore,
 } from "@/stores/session-store";
 import { useFilePicker } from "@/hooks/use-file-picker";
@@ -290,10 +295,15 @@ function buildCancelButtonStyle(
   isCancellingAgent: boolean,
   touch: boolean,
 ): object[] {
-  const disabled = !isConnected || isCancellingAgent ? styles.buttonDisabled : undefined;
-  return [styles.cancelButton, touch ? styles.touchActionButton : undefined, disabled].filter(
-    (value): value is object => Boolean(value),
-  );
+  const isDisabled = !isConnected || isCancellingAgent;
+  const disabled = isDisabled ? styles.buttonDisabled : undefined;
+  const hoverable = isDisabled ? undefined : styles.cancelButtonHoverable;
+  return [
+    styles.cancelButton,
+    touch ? styles.touchActionButton : undefined,
+    hoverable,
+    disabled,
+  ].filter((value): value is object => Boolean(value));
 }
 
 function buildRealtimeVoiceButtonStyle(
@@ -514,20 +524,31 @@ interface AttemptStartRealtimeVoiceArgs {
   hasAgent: boolean;
   serverId: string;
   agentId: string;
+  voiceUnavailableMessage?: string | null;
   toastErrorRef: { current: (message: string) => void };
 }
 
 function attemptStartRealtimeVoice(args: AttemptStartRealtimeVoiceArgs): void {
-  const { voice, isConnected, hasAgent, serverId, agentId, toastErrorRef } = args;
+  const {
+    voice,
+    isConnected,
+    hasAgent,
+    serverId,
+    agentId,
+    voiceUnavailableMessage,
+    toastErrorRef,
+  } = args;
   if (!voice || !isConnected || !hasAgent) return;
   if (voice.isVoiceSwitching) return;
   if (voice.isVoiceModeForAgent(serverId, agentId)) return;
-  void voice.startVoice(serverId, agentId).catch((error) => {
-    console.error("[Composer] Failed to start voice mode", error);
-    const message = resolveErrorMessage(error);
-    if (message && message.trim().length > 0) {
-      toastErrorRef.current(message);
-    }
+  startRealtimeVoiceIfAvailable({
+    voice,
+    serverId,
+    agentId,
+    unavailableMessage: voiceUnavailableMessage,
+    logPrefix: "[Composer] Failed to start voice mode",
+    formatError: resolveErrorMessage,
+    onErrorToast: (message) => toastErrorRef.current(message),
   });
 }
 
@@ -1688,10 +1709,15 @@ function ComposerContentImpl({
   const hasActiveTurn = useSessionStore(
     (state) => selectAgentTurnPresentation(state.sessions[serverId], agentId).isActive,
   );
-  const isCancellingAgent = useSessionStore(
+  // COMPAT(rewindProgress): added 2026-12-19, remove after 2027-06-19 once all supported daemons advertise it.
+  const rewind = useSessionStore(
+    (state) => selectRewindAgent(state.sessions[serverId], agentId)?.rewind,
+  );
+  const cancellingTurn = useSessionStore(
     (state) => selectAgentTurnPresentation(state.sessions[serverId], agentId).isCancelling,
   );
-  const isAgentRunning = hasActiveTurn;
+  const isCancellingAgent = cancellingTurn || Boolean(rewind?.stopping);
+  const isAgentRunning = hasActiveTurn || Boolean(rewind);
 
   const activeSendBehavior = "queue";
   const hasAgent = agentState.status !== null;
@@ -2160,6 +2186,15 @@ function ComposerContentImpl({
 
   const handleCancelAgent = useCallback(() => {
     const targetAgentId = agentIdRef.current;
+    if (rewind) {
+      if (client && !rewind.stopping)
+        void client
+          .cancelAgent(targetAgentId, { rewindId: rewind.id })
+          .catch((error) =>
+            toastErrorRef.current(resolveErrorMessage(error) || t("rewind.errors.failed")),
+          );
+      return;
+    }
     const cancellation = cancelComposerAgent({
       client,
       agentId: targetAgentId,
@@ -2180,13 +2215,20 @@ function ComposerContentImpl({
         getHostRuntimeStore().settleAgentCancellation(serverId, targetAgentId, requestId);
       });
     messageInputRef.current?.focus();
-  }, [client, isAgentRunning, isCancellingAgent, isConnected, serverId]);
+  }, [client, isAgentRunning, isCancellingAgent, isConnected, serverId, rewind, t]);
 
   const focusMessageInputForKeyboardAction = useCallback(() => {
     focusMessageInputWithPlatformStrategy(messageInputRef);
   }, []);
 
   const isVoiceModeForAgent = resolveIsVoiceModeForAgent(voice, serverId, agentId);
+
+  const voiceUnavailableMessage = useSessionStore((state) =>
+    resolveVoiceUnavailableMessage({
+      serverInfo: state.sessions[serverId]?.serverInfo,
+      mode: "voice",
+    }),
+  );
 
   const handleToggleRealtimeVoice = useCallback(() => {
     attemptStartRealtimeVoice({
@@ -2195,9 +2237,10 @@ function ComposerContentImpl({
       hasAgent,
       serverId,
       agentId,
+      voiceUnavailableMessage,
       toastErrorRef,
     });
-  }, [agentId, hasAgent, isConnected, serverId, voice]);
+  }, [agentId, hasAgent, isConnected, serverId, voice, voiceUnavailableMessage]);
 
   const handleQueue = useCallback(
     async (payload: MessagePayload) => {
@@ -2544,7 +2587,8 @@ function ComposerContentImpl({
         : inputWrapperStyle,
     [agentControls, isCompactLayout, inputWrapperStyle],
   );
-  const mobileComposer = useMobileComposerLayout();
+  const capsule = usePhoneComposerCapsule(inputMode, isFullscreen);
+  const mobileComposer = useMobileComposerLayout(capsule);
   const { isActiveComposer } = useComposerKeyboardScope();
   const insets = useSafeAreaInsets();
   const measureNoticeClearance = useFloatingNoticeClearance(
@@ -2610,6 +2654,16 @@ function ComposerContentImpl({
     ],
   );
 
+  const composerAttachmentSlot = useMemo(() => {
+    if (!capsule) return attachmentTray;
+    return (
+      <>
+        <PhoneComposerThreadRow serverId={serverId} agentId={agentId} />
+        {attachmentTray}
+      </>
+    );
+  }, [agentId, attachmentTray, capsule, serverId]);
+
   const autocompleteConfiguration = useMemo(
     () => ({
       setUserInput: replaceUserInput,
@@ -2635,6 +2689,7 @@ function ComposerContentImpl({
   const isSubmitLoadingVisible =
     isProcessing || isSubmitLoading || isUploadingFile || pendingNativeImagePastes > 0;
   const isSubmitDisabled =
+    Boolean(rewind) ||
     configurationRequired ||
     isSubmitLoadingVisible ||
     (waitForForgeAutoAttachOnSubmit && isForgeResolving);
@@ -2857,6 +2912,7 @@ function ComposerContentImpl({
                   disabled={isSubmitLoading}
                   leftContent={agentControls ? null : leftContent}
                   rightContent={rightContent}
+                  rewinding={Boolean(rewind)}
                   activeActionContent={activeActionContent}
                   voiceServerId={serverId}
                   voiceAgentId={agentId}
@@ -2870,7 +2926,7 @@ function ComposerContentImpl({
                   onFocusChange={handleFocusChange}
                   onHeightChange={handleComposerHeightChange}
                   inputWrapperStyle={draftInputWrapperStyle}
-                  attachmentSlot={attachmentTray}
+                  attachmentSlot={composerAttachmentSlot}
                   inputMode={inputMode}
                   readOnly={readOnly}
                   textReplacement={textReplacement}
@@ -3035,9 +3091,10 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
   // `color` tints the icon, which inherits it on web through `iconInheritedColorMapping`.
   iconButtonHoverable: hoverStyle(
-    { backgroundColor: theme.colors.surface2, color: theme.colors.foreground },
+    { backgroundColor: theme.colors.hoverFill, color: theme.colors.foreground },
     { color: theme.colors.foregroundMuted },
   ),
+  cancelButtonHoverable: hoverStyle({ opacity: 0.85 }),
   iconButtonRest: { _web: { color: theme.colors.foregroundMuted } },
   attachmentTray: {
     flexDirection: "row",
@@ -3069,7 +3126,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
     backgroundColor: theme.colors.surface1,
     borderRadius: theme.borderRadius.lg,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.cardBorder,
     gap: theme.spacing[2],
   },
   queueText: {

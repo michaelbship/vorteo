@@ -6,8 +6,11 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -43,6 +46,7 @@ import { InstallationConfigSchema } from "./config.js";
 
 // Host snapshots and upgrades run only on macOS and Linux Hosts; Windows Hosts are #35.
 const posixTest = test.skipIf(process.platform === "win32");
+const macTest = test.runIf(process.platform === "darwin");
 
 let root: string;
 
@@ -139,6 +143,45 @@ posixTest("captures every part with a manifest and leaves caches out", async () 
   expect(existsSync(path.join(stored[4].stored, "workspace"))).toBe(false);
   expect(snapshot.parts[4]).toMatchObject({ source: container, files: 2 });
   expect(service.list()).toEqual([snapshot]);
+});
+
+/** The disk address of a file's first block (F_LOG2PHYS_EXT); an APFS clone shares its source's. */
+function diskAddress(file: string): string {
+  const script =
+    'open(my $f, "<", $ARGV[0]) or die "$!"; my $b = pack("L q q", 0, 1, 0);' +
+    ' fcntl($f, 65, $b) or die "fcntl: $!"; print((unpack("L q q", $b))[2]);';
+  return execFileSync("/usr/bin/perl", ["-e", script, file], { encoding: "utf8" });
+}
+
+// Node's COPYFILE_FICLONE clones only on Linux. On macOS it copied every byte, so each of the
+// five snapshots cost the full size of the Host's state.
+macTest("on APFS a snapshot clones each file instead of copying its data", async () => {
+  const { sources, host } = installation();
+  const model = path.join(host, "models/encoder.onnx");
+  write(model, randomBytes(1 << 20).toString("hex"));
+  chmodSync(model, 0o640);
+  utimesSync(model, new Date("2026-01-02T03:04:05Z"), new Date("2026-01-02T03:04:05Z"));
+  // A clone also carries the source's flags. A locked file's copy must still take its mode,
+  // and its snapshot must still be removable when pruned.
+  const locked = path.join(host, "voices.bin");
+  const voices = randomBytes(1 << 16).toString("hex");
+  write(locked, voices);
+  execFileSync("/usr/bin/chflags", ["uchg", locked]);
+  try {
+    const service = snapshots(sources);
+    const snapshot = await service.take({ reason: "owner" });
+    const stored = service.storedParts(snapshot)[2].stored;
+    const copy = path.join(stored, "models/encoder.onnx");
+    expect(diskAddress(copy)).toBe(diskAddress(model));
+    expect(statSync(copy).mode & 0o7777).toBe(0o640);
+    expect(statSync(copy).mtime).toEqual(statSync(model).mtime);
+    expect(readFileSync(path.join(stored, "voices.bin"), "utf8")).toBe(voices);
+    expect(snapshot.parts[2]).toMatchObject({ kind: "host-home", files: 3 });
+    // What prune does; a locked copy would refuse it.
+    rmSync(path.join(service.root, snapshot.id), { recursive: true, force: true });
+  } finally {
+    execFileSync("/usr/bin/chflags", ["-R", "nouchg", root]);
+  }
 });
 
 posixTest(

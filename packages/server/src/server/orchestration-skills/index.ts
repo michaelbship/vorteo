@@ -30,6 +30,8 @@ export interface OrchestrationSkills {
     selection: AgentSkillSelection;
   }>;
   autoUpdate(): Promise<SkillsSnapshot>;
+  /** Raised by built-in release skill changes, so running threads pick up release updates. */
+  releaseChangeGeneration(): number;
 }
 
 export function createOrchestrationSkills(
@@ -53,6 +55,12 @@ export function createOrchestrationSkills(
         );
     },
   );
+  let releaseGeneration = 1;
+  async function countedRelease<T>(change: Promise<T>): Promise<T> {
+    const result = await change;
+    releaseGeneration += 1;
+    return result;
+  }
   return {
     library: {
       read: (request) => controller.runExclusive(() => library.read(request)),
@@ -60,12 +68,13 @@ export function createOrchestrationSkills(
     },
     getStatus: () => controller.status(),
     previewSelection: (selection) => controller.preview(selection),
-    reconcile: () => controller.update(),
-    uninstall: () => controller.uninstall(),
+    reconcile: () => countedRelease(controller.update()),
+    uninstall: () => countedRelease(controller.uninstall()),
     saveSelection: (selection, confirmedRemovals = []) =>
-      controller.save({ ...selection, confirmedRemovals }),
+      countedRelease(controller.save({ ...selection, confirmedRemovals })),
     importLegacySelectionIfUnset: (selection) => controller.importLegacySelectionIfUnset(selection),
-    autoUpdate: () => controller.autoUpdate(),
+    autoUpdate: () => countedRelease(controller.autoUpdate()),
+    releaseChangeGeneration: () => releaseGeneration,
   };
 }
 

@@ -1,5 +1,5 @@
 import { useFetchQuery } from "@/data/query";
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useRef, useMemo } from "react";
 import { useMutation } from "@tanstack/react-query";
 import type { QueueChangeOperation } from "@getpaseo/protocol/message-queue";
 import { useSessionStore } from "@/stores/session-store";
@@ -100,7 +100,7 @@ export function useMessageQueue(serverId: string, agentId: string) {
   const mutation = useMutation({
     mutationFn: async (action: QueueAction) => {
       if (!enabled || archived)
-        throw new Error("Connect to the host and restore the task to change its queue.");
+        throw new Error("Connect to the host and restore the thread to change its queue.");
       const immediate = action.kind === "send_now";
       if (immediate && (sendingNow.current || !immediateAllowed))
         throw new Error("Wait for the current queue operation before sending another message now.");
@@ -151,7 +151,10 @@ export function useMessageQueue(serverId: string, agentId: string) {
     onError: reportError,
     retry: false,
   });
-  const pending = outbox.data?.records?.filter((record) => record.agentId === agentId) ?? [];
+  const pending = useMemo(
+    () => outbox.data?.records?.filter((record) => record.agentId === agentId) ?? [],
+    [agentId, outbox.data?.records],
+  );
   const canMutate = enabled && !archived && !mutation.isPending && !!queue.data;
   const canSendNow = canMutate && immediateAllowed;
   return {

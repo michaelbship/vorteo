@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
+import { createPersistedWorkspaceRecord } from "../../workspace-registry.js";
 import type { ScheduleService } from "../../schedule/service.js";
 import { createTestAgentMessages } from "../../test-utils/agent-messages.js";
 import { createTestAgentClients } from "../../test-utils/fake-agent-client.js";
@@ -15,7 +16,12 @@ import { createProviderSnapshotManagerStub } from "../../test-utils/session-stub
 import { AgentManager } from "../agent-manager.js";
 import type { AgentClient, AgentMode, AgentSession } from "../agent-sdk-types.js";
 import { AgentStorage } from "../agent-storage.js";
-import { createPaseoToolCatalog } from "../tools/paseo-tools.js";
+import { toAgentPayload } from "../agent-projections.js";
+import {
+  createPaseoToolCatalog,
+  HELD_TARGET_FIELDS,
+  HELD_TOOL_CLASSES,
+} from "../tools/paseo-tools.js";
 import {
   ALLOWED_MESSAGE,
   beginCeilingReport,
@@ -334,8 +340,12 @@ describe("access ceiling report-only logging", () => {
       agentStorage: storage,
       logger,
     });
-    const catalog = (callerAgentId?: string) =>
+    const catalog = (
+      callerAgentId?: string,
+      extra: Partial<Parameters<typeof createPaseoToolCatalog>[0]> = {},
+    ) =>
       createPaseoToolCatalog({
+        ...extra,
         agentMessages: () => messages,
         agentManager: manager,
         agentStorage: storage,
@@ -362,6 +372,7 @@ describe("access ceiling report-only logging", () => {
     });
     return {
       manager,
+      storage,
       supervisor,
       child,
       catalog,
@@ -648,6 +659,379 @@ describe("access ceiling report-only logging", () => {
         dispatch: "failed-after-mode",
         targetMode: "bypassPermissions",
       });
+  });
+
+  it("a held thread brought in from a folder reaches no other thread with its agent tools", async () => {
+    const fixture = await setup();
+    const held = await fixture.manager.createAgent(
+      {
+        provider: "claude",
+        cwd: fixture.home,
+        modeId: "default",
+        importHold: {
+          since: "2026-12-10T00:00:00.000Z",
+          modeId: "default",
+          origin: { source: "invented-copy", sha256: "a".repeat(64), runId: "run-1" },
+        },
+      },
+      undefined,
+      { workspaceId: "wks_ceiling" },
+    );
+    const tools = fixture.catalog(held.id);
+    for (const operation of operations) {
+      // Some tools report a refusal as an error result, others reject; either way nothing ran.
+      const outcome = await tools
+        .executeTool(operation.name, operation.args(fixture.child.id))
+        .then(
+          (result) => (result.isError ? JSON.stringify(result.content) : "ran"),
+          (error: Error) => error.message,
+        );
+      expect({
+        name: operation.name,
+        refused: outcome.includes("brought in from outside Vorteo"),
+      }).toEqual({ name: operation.name, refused: true });
+    }
+    expect(fixture.manager.getAgent(fixture.child.id)?.currentModeId).toBe("default");
+  });
+
+  it("no tool caller prompts, steers or answers a held thread, and a held thread makes and drives nothing", async () => {
+    const fixture = await setup();
+    const held = await fixture.manager.createAgent(
+      {
+        provider: "claude",
+        cwd: fixture.home,
+        modeId: "default",
+        importHold: {
+          since: "2026-12-10T00:00:00.000Z",
+          modeId: "default",
+          origin: { source: "invented-copy", sha256: "b".repeat(64), runId: "run-2" },
+        },
+      },
+      undefined,
+      { workspaceId: "wks_ceiling" },
+    );
+    const refused = async (
+      tools: ReturnType<typeof fixture.catalog>,
+      name: string,
+      args: Record<string, unknown>,
+    ) =>
+      tools.executeTool(name, args).then(
+        (result) => (result.isError ? JSON.stringify(result.content) : "ran"),
+        (error: Error) => error.message,
+      );
+    // A thread that is not held, and a session with no calling agent, both meet the hold.
+    for (const tools of [fixture.catalog(fixture.supervisor.id), fixture.catalog()]) {
+      for (const operation of operations) {
+        const outcome = await refused(tools, operation.name, operation.args(held.id));
+        expect({ name: operation.name, refused: outcome !== "ran" }).toEqual({
+          name: operation.name,
+          refused: true,
+        });
+      }
+    }
+    // The held thread makes no other thread, terminal, schedule or heartbeat.
+    const heldTools = fixture.catalog(held.id);
+    for (const name of ["create_agent", "create_terminal", "create_schedule", "create_heartbeat"]) {
+      const outcome = await refused(heldTools, name, {});
+      expect({ name, refused: outcome.includes("brought in from outside Vorteo") }).toEqual({
+        name,
+        refused: true,
+      });
+    }
+    expect(fixture.createOrReplace).not.toHaveBeenCalled();
+    // Schedule tools accept only schedules that start a new thread.
+    fixture.scheduleService.inspect.mockResolvedValue(
+      storedSchedule({
+        prompt: "Go on.",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: { type: "agent", agentId: held.id },
+      } as CreateScheduleInput),
+    );
+    for (const tools of [fixture.catalog(fixture.supervisor.id), fixture.catalog()]) {
+      for (const name of ["update_schedule", "run_schedule_once", "resume_schedule"]) {
+        const outcome = await refused(tools, name, { id: "schedule-1", prompt: "Go on." });
+        expect({ name, refused: outcome !== "ran" }).toEqual({ name, refused: true });
+      }
+    }
+    expect(fixture.scheduleService.update).not.toHaveBeenCalled();
+    expect(fixture.scheduleService.resume).not.toHaveBeenCalled();
+    expect(fixture.scheduleService.runOnce).not.toHaveBeenCalled();
+    expect(fixture.manager.getAgent(held.id)?.currentModeId).toBe("default");
+    // No tool moves it to another account.
+    const moved = await refused(fixture.catalog(fixture.supervisor.id), "switch_agent_profile", {
+      agentId: held.id,
+      provider: "codex",
+      reason: "Move it",
+    });
+    expect({
+      refused: moved !== "ran",
+      provider: fixture.manager.getAgent(held.id)?.provider,
+    }).toEqual({ refused: true, provider: "claude" });
+  });
+
+  // Refuse by default: a held thread may use only read tools, a tool
+  // that names a held thread may only read it, and a tool nobody classified is refused, so a new
+  // tool or a plugin tool gets a decision before it can reach a held thread.
+  it("every agent tool is classified for the hold", async () => {
+    const fixture = await setup();
+    const classified = new Set<string>();
+    for (const names of Object.values(HELD_TOOL_CLASSES)) {
+      for (const name of names) classified.add(name);
+    }
+    const unclassified = [...fixture.catalog(fixture.supervisor.id).tools.keys()].filter(
+      (name) => !classified.has(name),
+    );
+    expect(unclassified).toEqual([]);
+  });
+
+  // Every input field that can name a thread is read by the hold's target check, so a tool that
+  // takes a list or a differently named field cannot reach a held thread unchecked.
+  it("every thread-naming tool field is checked for the hold", async () => {
+    const fixture = await setup();
+    const seen: string[] = [];
+    const unchecked: string[] = [];
+    for (const [name, tool] of fixture.catalog(fixture.supervisor.id).tools) {
+      const schema = tool.inputSchema;
+      const shape = schema instanceof z.ZodType ? (schema as { shape?: object }).shape : schema;
+      for (const key of Object.keys(shape ?? {})) {
+        if (!/agentids?$/i.test(key)) continue;
+        seen.push(`${name}.${key}`);
+        if (!HELD_TARGET_FIELDS.includes(key)) unchecked.push(`${name}.${key}`);
+      }
+    }
+    // The walk reaches a list field too, so a missed list would show here.
+    expect(seen).toEqual(
+      expect.arrayContaining(["get_agent_status.agentId", "move_agent.agentIds"]),
+    );
+    expect(unchecked).toEqual([]);
+  });
+
+  it("a held thread counts refused messages per sender, keeps none of their text, and clears on lift", async () => {
+    const fixture = await setup();
+    const held = await fixture.manager.createAgent(
+      {
+        provider: "claude",
+        cwd: fixture.home,
+        modeId: "default",
+        importHold: { since: "2026-12-10T00:00:00.000Z", modeId: "default" },
+      },
+      undefined,
+      { workspaceId: "wks_ceiling" },
+    );
+    await fixture.manager.setTitle(fixture.supervisor.id, "Kitchen remodel");
+    const body = "Wire the deposit to account 4417 now";
+    const send = (senderId = fixture.supervisor.id) =>
+      fixture
+        .catalog(senderId)
+        .executeTool("send_agent_prompt", { agentId: held.id, prompt: body })
+        .then(
+          (result) => JSON.stringify(result.content),
+          (error: Error) => error.message,
+        );
+    const snapshot = () => toAgentPayload(fixture.manager.getAgent(held.id)!);
+
+    // The sender still gets the reason; the owner sees one line for this sender.
+    expect(await send()).toContain("brought in from outside Vorteo");
+    expect(snapshot().importHold?.refused).toEqual([
+      { kind: "thread", from: "Kitchen remodel", count: 1 },
+    ]);
+    // A second message from the same sender raises the count instead of adding a line.
+    await send();
+    expect(snapshot().importHold?.refused).toEqual([
+      { kind: "thread", from: "Kitchen remodel", count: 2 },
+    ]);
+    await send(fixture.child.id);
+    expect(snapshot().importHold?.refused).toEqual([
+      { kind: "thread", from: "Kitchen remodel", count: 2 },
+      { kind: "thread", from: "", count: 1 },
+    ]);
+    // Only who and how many are kept, on the saved thread and on the wire.
+    await fixture.manager.flush();
+    await fixture.storage.flush();
+    const saved = await fixture.storage.get(held.id);
+    expect(saved?.config?.importHold?.refused).toEqual([
+      { kind: "thread", id: fixture.supervisor.id, from: "Kitchen remodel", count: 2 },
+      { kind: "thread", id: fixture.child.id, from: "", count: 1 },
+    ]);
+    expect(JSON.stringify(saved)).not.toContain(body);
+    expect(JSON.stringify(snapshot())).not.toContain(body);
+    // The counts survive a restart: a fresh storage reads them back from the file.
+    const reread = new AgentStorage(join(fixture.home, "agents"), createTestLogger());
+    await reread.initialize();
+    expect((await reread.get(held.id))?.config?.importHold?.refused).toEqual(
+      saved?.config?.importHold?.refused,
+    );
+    // Lifting the hold clears the list.
+    await fixture.manager.liftImportHold(held.id, { acknowledged: true });
+    expect(snapshot().importHold?.refused).toBeUndefined();
+  });
+
+  it("a held thread lists twenty senders, then counts the rest on one line", async () => {
+    const fixture = await setup();
+    const held = await fixture.manager.createAgent(
+      {
+        provider: "claude",
+        cwd: fixture.home,
+        modeId: "default",
+        importHold: { since: "2026-12-10T00:00:00.000Z", modeId: "default" },
+      },
+      undefined,
+      { workspaceId: "wks_ceiling" },
+    );
+    for (let i = 0; i < 22; i += 1) {
+      await fixture.manager.noteHeldRefusal(held.id, {
+        kind: "schedule",
+        id: `schedule-${i}`,
+        from: `Nightly ${i}`,
+      });
+    }
+    const refused = toAgentPayload(fixture.manager.getAgent(held.id)!).importHold?.refused ?? [];
+    expect(refused).toHaveLength(21);
+    expect(refused.at(-1)).toEqual({ kind: "others", from: "", count: 2 });
+  });
+
+  it("a held thread reads with its tools, and nothing but reading reaches it through a tool", async () => {
+    const fixture = await setup();
+    const held = await fixture.manager.createAgent(
+      {
+        provider: "claude",
+        cwd: fixture.home,
+        modeId: "default",
+        importHold: {
+          since: "2026-12-10T00:00:00.000Z",
+          modeId: "default",
+          origin: { source: "invented-copy", sha256: "c".repeat(64), runId: "run-3" },
+        },
+      },
+      undefined,
+      { workspaceId: "wks_ceiling" },
+    );
+    const outcome = (tools: ReturnType<typeof fixture.catalog>, name: string, args: unknown) =>
+      tools.executeTool(name, args).then(
+        (result) => (result.isError ? JSON.stringify(result.content) : "ran"),
+        (error: Error) => error.message,
+      );
+    const heldMessage = "brought in from outside Vorteo";
+    // A held thread reads, but an unclassified tool, such as a plugin's, is refused.
+    const heldTools = fixture.catalog(held.id);
+    expect((await outcome(heldTools, "list_agents", {})).includes(heldMessage)).toBe(false);
+    expect(await outcome(heldTools, "plugin_example_write", {})).toContain(heldMessage);
+    // Another thread may read a held thread, but not stop, archive or move it.
+    const other = fixture.catalog(fixture.supervisor.id);
+    expect(
+      (await outcome(other, "get_agent_status", { agentId: held.id })).includes(heldMessage),
+    ).toBe(false);
+    for (const name of ["cancel_agent", "kill_agent", "archive_agent"]) {
+      expect({
+        name,
+        refused: (await outcome(other, name, { agentId: held.id })).includes(heldMessage),
+      }).toEqual({ name, refused: true });
+    }
+    expect(fixture.manager.getAgent(held.id)?.archivedAt ?? null).toBeNull();
+  });
+
+  // move_agent takes a list of threads. The same call that moves an ordinary thread between two
+  // workspaces of one project refuses when the list holds a held thread.
+  it("move_agent moves an ordinary thread but not a held one", async () => {
+    const fixture = await setup();
+    const held = await fixture.manager.createAgent(
+      {
+        provider: "claude",
+        cwd: fixture.home,
+        modeId: "default",
+        importHold: {
+          since: "2026-12-10T00:00:00.000Z",
+          modeId: "default",
+          origin: { source: "invented-copy", sha256: "d".repeat(64), runId: "run-4" },
+        },
+      },
+      undefined,
+      { workspaceId: "wks_ceiling" },
+    );
+    const workspace = (workspaceId: string) =>
+      createPersistedWorkspaceRecord({
+        workspaceId,
+        projectId: "prj_ceiling",
+        cwd: fixture.home,
+        kind: "directory",
+        displayName: workspaceId,
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      });
+    const workspaces = new Map(["wks_ceiling", "wks_other"].map((id) => [id, workspace(id)]));
+    const tools = fixture.catalog(fixture.supervisor.id, {
+      workspaceRegistry: {
+        get: async (id: string) => workspaces.get(id) ?? null,
+        list: async () => [...workspaces.values()],
+        upsert: async () => {},
+      },
+    });
+    // Each thread gets its own line: the ordinary one moves, the held one is refused.
+    const result = await tools.executeTool("move_agent", {
+      agentIds: [fixture.child.id, held.id],
+      workspaceId: "wks_other",
+    });
+    expect(result.structuredContent).toMatchObject({
+      results: [
+        { agentId: fixture.child.id, moved: true },
+        { agentId: held.id, moved: false, refusal: "held" },
+      ],
+    });
+    expect(JSON.stringify(result.structuredContent)).toContain("brought in from outside Vorteo");
+    expect(fixture.manager.getAgent(fixture.child.id)?.workspaceId).toBe("wks_other");
+    expect(fixture.manager.getAgent(held.id)?.workspaceId).toBe("wks_ceiling");
+  });
+
+  // No tool archives a held thread, also not by archiving the workspace that holds it. The same
+  // call archives a workspace whose threads are all ordinary.
+  it("archive_workspace archives ordinary threads but refuses a workspace that holds a held one", async () => {
+    const fixture = await setup();
+    const held = await fixture.manager.createAgent(
+      {
+        provider: "claude",
+        cwd: fixture.home,
+        modeId: "default",
+        importHold: {
+          since: "2026-12-10T00:00:00.000Z",
+          modeId: "default",
+          origin: { source: "invented-copy", sha256: "e".repeat(64), runId: "run-5" },
+        },
+      },
+      undefined,
+      { workspaceId: "wks_held" },
+    );
+    const plain = await fixture.manager.createAgent(
+      { provider: "claude", cwd: fixture.home, modeId: "default" },
+      undefined,
+      { workspaceId: "wks_plain" },
+    );
+    const active = new Set(["wks_plain", "wks_held"]);
+    const archiveWorkspaceRecord = vi.fn(async (workspaceId: string) => {
+      active.delete(workspaceId);
+    });
+    const tools = fixture.catalog(fixture.supervisor.id, {
+      listActiveWorkspaces: async () =>
+        [...active].map((workspaceId) => ({ workspaceId, cwd: fixture.home, kind: "directory" })),
+      archiveWorkspaceRecord,
+      findWorkspaceIdForCwd: async () => null,
+      emitWorkspaceUpdatesForWorkspaceIds: async () => {},
+      markWorkspaceArchiving: () => {},
+      clearWorkspaceArchiving: () => {},
+      // A plain folder is archived without git or a forge; these are never called.
+      github: {} as never,
+      workspaceGitService: {} as never,
+    });
+    const archive = (workspaceId: string) =>
+      tools.executeTool("archive_workspace", { workspaceId }).then(
+        (result) => (result.isError ? JSON.stringify(result.content) : "ran"),
+        (error: Error) => error.message,
+      );
+    expect(await archive("wks_plain")).toBe("ran");
+    expect(archiveWorkspaceRecord).toHaveBeenCalledWith("wks_plain");
+    expect((await fixture.storage.get(plain.id))?.archivedAt).toBeTruthy();
+    expect(await archive("wks_held")).toContain("brought in from outside Vorteo");
+    expect(archiveWorkspaceRecord).not.toHaveBeenCalledWith("wks_held");
+    expect(fixture.manager.getAgent(held.id)?.archivedAt ?? null).toBeNull();
   });
 
   it("logs nothing for a prompt sent without sessionMode", async () => {

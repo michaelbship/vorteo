@@ -1,7 +1,7 @@
-export type StatusLoaderBucket = "needs_input" | "failed" | "running" | "attention" | "done";
+import type { SidebarStatusKeyState } from "./sidebar-agent-state";
 
 export function shouldRenderSyncedStatusLoader(input: {
-  bucket: StatusLoaderBucket | null | undefined;
+  bucket: SidebarStatusKeyState | null | undefined;
 }): boolean {
   return input.bucket === "running";
 }

@@ -99,6 +99,7 @@ const PINNED_GAPS: string[] = [];
 
 // Routes the grant never approves, each on OWNER_ONLY_OPERATIONS.
 const PINNED_EXCLUSIONS = [
+  "/api/installation/owner/bootstrap",
   "/api/installation/owner/connections",
   "/api/installation/owner/dev-environment/change",
   "/api/installation/owner/factory/lean",
@@ -107,9 +108,11 @@ const PINNED_EXCLUSIONS = [
   "/api/installation/owner/instruction-requests/decision",
   "/api/installation/owner/preview-reservations/release",
   "/api/installation/owner/profiles",
+  "/api/installation/owner/profiles/delete",
   "/api/installation/owner/profiles/library",
   "/api/installation/owner/profiles/resolve",
   "/api/installation/owner/profiles/synchronize",
+  "/api/installation/owner/profiles/undo-delete",
   "/api/installation/owner/settings/plugins/resolve",
   "/api/installation/owner/settings/skills/package",
   "/api/installation/owner/settings/skills/prepare",
@@ -124,6 +127,7 @@ const PINNED_EXEMPTIONS = [
   "/api/installation/owner/lock",
   "/api/installation/owner/maintenance-delegation/change",
   "/api/installation/owner/maintenance-permissions/change",
+  "/api/installation/owner/profiles/delete-preview",
   "/api/installation/owner/profiles/read",
   "/api/installation/owner/restarts/impact",
   "/api/installation/owner/session",

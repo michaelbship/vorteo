@@ -1,14 +1,20 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
 import type { Logger } from "pino";
 
 import type { AgentModelDefinition } from "../../agent-sdk-types.js";
 import {
+  type ClaudeAdvertisedModel,
+  getDiscoveredClaudeModelInfo,
+  getObservedClaudeContextWindow,
+  indexDiscoveredClaudeModels,
+} from "./discovery-cache.js";
+import {
   buildThinkingOptions,
   CLAUDE_DEFAULT_THINKING_OPTION_ID,
+  CLAUDE_LEGACY_MODEL_ALIASES,
+  formatClaudeModelLabel,
   getClaudeCustomModelThinkingOptions,
-  getClaudeManifestModels,
   isClaudeEffortLevel,
   normalizeClaudeManifestModelId,
   normalizeClaudeRuntimeModelId as normalizeClaudeManifestRuntimeModelId,
@@ -23,22 +29,36 @@ const CLAUDE_SETTINGS_MODEL_ENV_KEYS = [
   "ANTHROPIC_DEFAULT_HAIKU_MODEL",
 ] as const;
 
-export function getClaudeModels(claudeCodeVersion?: string): AgentModelDefinition[] {
-  return getClaudeManifestModels(claudeCodeVersion);
+function legacyAliasesFor(canonicalId: string): string[] {
+  const aliases: string[] = [];
+  for (const [alias, target] of Object.entries(CLAUDE_LEGACY_MODEL_ALIASES)) {
+    if (target === canonicalId && alias !== canonicalId) {
+      aliases.push(alias);
+    }
+  }
+  return aliases;
 }
 
 export function resolveConfiguredClaudeModel(model: AgentModelDefinition): AgentModelDefinition {
   if (model.thinkingOptions !== undefined) return model;
 
-  const manifestModelId = normalizeClaudeManifestModelId(model.id);
-  const manifestModel = manifestModelId
-    ? getClaudeModels().find((candidate) => candidate.id === manifestModelId)
-    : undefined;
-  if (manifestModel) {
-    return manifestModel.thinkingOptions
-      ? { ...model, thinkingOptions: manifestModel.thinkingOptions }
-      : model;
+  const discovered = getDiscoveredClaudeModelInfo(model.id);
+  if (discovered) {
+    const effortLevels = (discovered.supportedEffortLevels ?? []).filter(isClaudeEffortLevel);
+    if (effortLevels.length > 0) {
+      const defaultThinkingOptionId = effortLevels.includes(CLAUDE_DEFAULT_THINKING_OPTION_ID)
+        ? CLAUDE_DEFAULT_THINKING_OPTION_ID
+        : effortLevels[0];
+      const thinkingOptions = buildThinkingOptions(
+        effortLevels,
+        discovered.supportsThinkingOff === true,
+        defaultThinkingOptionId,
+      );
+      return thinkingOptions ? { ...model, thinkingOptions, defaultThinkingOptionId } : model;
+    }
+    return model;
   }
+
   return { ...model, thinkingOptions: getClaudeCustomModelThinkingOptions() };
 }
 
@@ -49,86 +69,142 @@ export function findClaudeModel(
   if (!normalizedModelId) {
     return undefined;
   }
-  return getClaudeModels().find((model) => model.id === normalizedModelId);
+  const discovered = getDiscoveredClaudeModelInfo(normalizedModelId);
+  const label = discovered?.displayName.trim() || formatClaudeModelLabel(normalizedModelId);
+  const description = discovered?.description.trim() || "Reported by Claude Code";
+  const contextWindowMaxTokens = getClaudeContextWindowMaxTokens(normalizedModelId);
+  return {
+    provider: "claude",
+    id: normalizedModelId,
+    label,
+    description,
+    ...(contextWindowMaxTokens !== undefined ? { contextWindowMaxTokens } : {}),
+  };
 }
 
 export function getClaudeContextWindowMaxTokens(
   modelId: string | null | undefined,
 ): number | undefined {
-  if (modelId?.trim().toLowerCase().endsWith("[1m]")) {
-    return 1_000_000;
+  return getObservedClaudeContextWindow(modelId);
+}
+
+function resolveDefaultDiscoveredModelId(
+  advertisedModels: readonly ClaudeAdvertisedModel[],
+): string | null {
+  for (const advertised of advertisedModels) {
+    if (advertised.value !== "default") continue;
+    const rawDefault = (advertised.resolvedModel ?? "").trim();
+    if (rawDefault) {
+      return normalizeClaudeManifestModelId(rawDefault) ?? rawDefault;
+    }
+    break;
   }
-  return findClaudeModel(modelId)?.contextWindowMaxTokens;
+  return null;
+}
+
+function toDiscoveredModelDefinition(
+  advertised: ClaudeAdvertisedModel,
+  id: string,
+  rawId: string,
+  defaultModelId: string | null,
+): AgentModelDefinition {
+  const aliases = new Set<string>(legacyAliasesFor(id));
+  if (rawId !== id) {
+    aliases.add(rawId);
+  }
+
+  const definition: AgentModelDefinition = {
+    provider: "claude",
+    id,
+    label: advertised.displayName.trim() || formatClaudeModelLabel(id),
+    description: advertised.description.trim() || "Reported by Claude Code",
+  };
+  if (aliases.size > 0) {
+    definition.aliases = [...aliases];
+  }
+  if (defaultModelId && id === defaultModelId) {
+    definition.isDefault = true;
+  }
+
+  const contextWindowMaxTokens = getClaudeContextWindowMaxTokens(id);
+  if (contextWindowMaxTokens !== undefined) {
+    definition.contextWindowMaxTokens = contextWindowMaxTokens;
+  }
+
+  const effortLevels = (advertised.supportedEffortLevels ?? []).filter(isClaudeEffortLevel);
+  if (effortLevels.length > 0) {
+    const defaultThinkingOptionId = effortLevels.includes(CLAUDE_DEFAULT_THINKING_OPTION_ID)
+      ? CLAUDE_DEFAULT_THINKING_OPTION_ID
+      : effortLevels[0];
+    definition.thinkingOptions = buildThinkingOptions(
+      effortLevels,
+      advertised.supportsThinkingOff === true,
+      defaultThinkingOptionId,
+    );
+    definition.defaultThinkingOptionId = defaultThinkingOptionId;
+  }
+  return definition;
 }
 
 /**
- * Build catalog entries for models Claude Code advertises that the curated manifest lacks, so a
- * new release appears as soon as the installed CLI supports it. Curated entries keep priority
- * because they carry context windows, fast mode and disabled thinking, which the CLI does not
- * report or the launcher gates on the manifest.
+ * Build the Claude catalog directly from models advertised by Claude Code's `supportedModels()`,
+ * using the `"default"` pointer row for `isDefault` and preserving SDK capability flags.
  */
 export function getDiscoveredClaudeModels(
-  advertisedModels: readonly ModelInfo[],
+  advertisedModels: readonly ClaudeAdvertisedModel[],
 ): AgentModelDefinition[] {
+  indexDiscoveredClaudeModels(advertisedModels);
+
+  const defaultModelId = resolveDefaultDiscoveredModelId(advertisedModels);
   const definitions: AgentModelDefinition[] = [];
+  const seenIds = new Set<string>();
+
   for (const advertised of advertisedModels) {
-    // "default" is a pointer to another advertised row, labelled for Claude Code's own picker.
     if (advertised.value === "default") continue;
-    const id = (advertised.resolvedModel ?? advertised.value).trim();
-    if (
-      !id ||
-      // Runtime normalization also maps gateway and cloud provider spellings of curated models.
-      normalizeClaudeRuntimeModelId(id) !== null ||
-      definitions.some((model) => model.id === id)
-    ) {
-      continue;
-    }
-    const definition: AgentModelDefinition = {
-      provider: "claude",
-      id,
-      label: advertised.displayName.trim() || id,
-      description: advertised.description.trim() || "Reported by Claude Code",
-    };
-    if (id.toLowerCase().endsWith("[1m]")) {
-      definition.contextWindowMaxTokens = 1_000_000;
-    }
-    // A newer CLI may report effort levels this daemon cannot label or launch.
-    const effortLevels = (advertised.supportedEffortLevels ?? []).filter(isClaudeEffortLevel);
-    if (effortLevels.length > 0) {
-      const defaultThinkingOptionId = effortLevels.includes(CLAUDE_DEFAULT_THINKING_OPTION_ID)
-        ? CLAUDE_DEFAULT_THINKING_OPTION_ID
-        : effortLevels[0];
-      // Disabled thinking and fast mode stay manifest-only: session launch gates them on the
-      // curated manifest, which every client and restart sees the same way.
-      definition.thinkingOptions = buildThinkingOptions(
-        effortLevels,
-        false,
-        defaultThinkingOptionId,
-      );
-      definition.defaultThinkingOptionId = defaultThinkingOptionId;
-    }
+    const rawId = (advertised.resolvedModel ?? advertised.value).trim();
+    if (!rawId) continue;
+
+    const id = normalizeClaudeManifestModelId(rawId) ?? rawId;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    const definition = toDiscoveredModelDefinition(advertised, id, rawId, defaultModelId);
     definitions.push(definition);
+
+    // COMPAT(claudeFable5LegacyCatalogEntry): added in v0.3.0, remove after 2027-02-06 once pre-v0.3.0 apps are outside support.
+    if (id === "claude-fable-5") {
+      definitions.push({
+        ...definition,
+        id: "claude-fable-5[1m]",
+        aliases: undefined,
+        isDefault: undefined,
+        isSelectable: false,
+      });
+    }
   }
+
+  if (definitions.length > 0 && !definitions.some((model) => model.isDefault)) {
+    const firstSelectable = definitions.find((model) => model.isSelectable !== false);
+    if (firstSelectable) {
+      firstSelectable.isDefault = true;
+    }
+  }
+
   return definitions;
 }
 
 export async function getClaudeModelsWithSettings(
   logger: Logger,
   configDir: string,
-  claudeCodeVersion?: string,
-  discoveredModelIds: ReadonlySet<string> = new Set(),
-  advertisedModels: readonly ModelInfo[] = [],
+  advertisedModels: readonly ClaudeAdvertisedModel[] = [],
 ): Promise<AgentModelDefinition[]> {
-  const hardcodedModels = [
-    ...getDiscoveredClaudeModels(advertisedModels),
-    ...getClaudeManifestModels(claudeCodeVersion, discoveredModelIds),
-  ];
+  const discoveredModels = getDiscoveredClaudeModels(advertisedModels);
   const settingsModels = await readClaudeSettingsModels(logger, configDir);
   if (settingsModels.length === 0) {
-    return hardcodedModels;
+    return discoveredModels;
   }
 
-  const models = [...hardcodedModels];
+  const models = [...discoveredModels];
 
   for (const model of settingsModels) {
     const existingIndex = models.findIndex((candidate) => candidate.id === model.id);
@@ -139,10 +215,7 @@ export async function getClaudeModelsWithSettings(
       }
       continue;
     }
-    const manifestModel = getClaudeModels(claudeCodeVersion).find(
-      (candidate) => candidate.id === model.id,
-    );
-    models.push({ ...manifestModel, ...model });
+    models.push(model);
   }
 
   return models;
@@ -229,18 +302,6 @@ const CLAUDE_PLACEHOLDER_MODEL_IDS = new Set(["<synthetic>"]);
 
 /**
  * Resolve a model id observed on a Claude assistant frame, for display.
- *
- * Prefers the manifest-normalized id so equivalent spellings collapse (a dated alias and a
- * gateway prefix are the same model), but falls back to the raw string when the manifest does
- * not know it. The fallback matters: Claude Code is an Anthropic-compatible client, so subagents
- * routinely report models that are not Anthropic's — Z.AI GLM ids via `ANTHROPIC_BASE_URL`
- * (docs/custom-providers.md) among them. Manifest-only resolution would blank the model for
- * exactly those users.
- *
- * A `[1m]` suffix is preserved where it names its own manifest entry. Models such as Fable 5
- * that only have a 1M entry normalize the retired suffixed spelling to the canonical ID.
- *
- * Returns null for placeholders and empty values, meaning "not observed".
  */
 export function resolveObservedClaudeModelId(value: string | null | undefined): string | null {
   const trimmed = typeof value === "string" ? value.trim() : "";

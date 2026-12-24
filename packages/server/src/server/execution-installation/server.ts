@@ -7,6 +7,7 @@ import {
   createDevEnvironmentManagement,
 } from "./dev-environment-management.js";
 import { DevEnvironmentConflict } from "./dev-environment-lifecycle.js";
+import { readDevEnvironmentRecord } from "./dev-environment-state.js";
 import { ClaudeOAuthRecoveryRequestSchema } from "./accounts/claude-oauth-recovery.js";
 import { forwardLeanOwnerAction, leanOwnerSocketPath } from "../factory/lean/owner-ingress.js";
 import { InstallationManagement } from "./management.js";
@@ -114,6 +115,8 @@ import {
 } from "@getpaseo/protocol/plugin-installation";
 import { OwnerSessions, OWNER_SESSION_MAX_AGE } from "./owner-sessions.js";
 import { createLiveDev, LiveDevUnavailable } from "./live-dev/service.js";
+import { OWNER_KNOWN_COOKIE } from "./live-dev/proxy.js";
+import { liveDevIndicatorHtml } from "./live-dev/indicator.js";
 import {
   createCustomDomain,
   CustomDomainConflict,
@@ -166,10 +169,13 @@ import {
   RestartDecisionSchema,
   InstallationProfilesPatchSchema,
   InstallationProfileLibraryPatchSchema,
+  ProfileDeleteRequestSchema,
+  ProfileDeleteConfirmationSchema,
+  ProfileDeleteUndoSchema,
   type InstallationProfilesSnapshot,
 } from "@getpaseo/protocol/execution-installation";
 import { extractHttpBearerToken, isBearerTokenValidAsync } from "../auth.js";
-import { createWebUiMiddleware } from "../web-ui.js";
+import { createWebUiMiddleware, INJECTED_BODY_HTML } from "../web-ui.js";
 import {
   InstallationRestarts,
   RestartRequestError,
@@ -219,7 +225,8 @@ import {
 import type { InstructionRequestEnvironment } from "@getpaseo/protocol/instruction-requests";
 import { InstructionRequestError, InstructionRequests } from "./settings/instruction-requests.js";
 import { HealthDismissalError, HealthDismissalStore } from "./health-dismissals.js";
-import type { HealthDismissalQueue } from "@getpaseo/protocol/health-dismissals";
+import type { HealthDismissal, HealthDismissalQueue } from "@getpaseo/protocol/health-dismissals";
+import type { LiveDevStatus } from "@getpaseo/protocol/live-dev";
 
 import { inspectContainerSource } from "./container-updates.js";
 import { RestartTargetSchema } from "@getpaseo/protocol/execution-installation";
@@ -1256,6 +1263,29 @@ export function createInstallationServer(
       .map((part) => part.trim())
       .find((part) => part.startsWith(`${cookieName(req)}=`))
       ?.slice(cookieName(req).length + 1);
+  const hasKnownOwnerHint = (req: Request): boolean =>
+    req.headers.cookie?.split(";").some((part) => part.trim() === `${OWNER_KNOWN_COOKIE}=1`) ===
+    true;
+  const setKnownOwnerHintCookie = (req: Request, res: Response): void => {
+    if (localOrigin(req) || hasKnownOwnerHint(req)) return;
+    res.cookie(OWNER_KNOWN_COOKIE, "1", {
+      ...cookieOptions(req),
+      maxAge: OWNER_SESSION_MAX_AGE * 1000,
+    });
+  };
+  const renewOwnerCookie = (req: Request, res: Response): string | null => {
+    const token = sessionToken(req);
+    const renewed = sessions.renew(token, sessionOrigin(req));
+    if (!renewed) return null;
+    if (renewed.renewed && token) {
+      res.cookie(cookieName(req), token, {
+        ...cookieOptions(req),
+        maxAge: OWNER_SESSION_MAX_AGE * 1000,
+      });
+    }
+    setKnownOwnerHintCookie(req, res);
+    return renewed.expiresAt;
+  };
   const configuredPasswordFile =
     config.ownerPasswordFile ?? path.resolve(config.stateDir, "../..", "owner-password");
   const configFile = files?.configFile;
@@ -1280,6 +1310,9 @@ export function createInstallationServer(
         .find((part) => part.startsWith(`${publicCookieName}=`))
         ?.slice(publicCookieName.length + 1);
       return Boolean(sessions.expiresAt(token));
+    },
+    onOwnerPage: (req, res) => {
+      renewOwnerCookie(req, res);
     },
     secureCookies,
   });
@@ -1351,6 +1384,7 @@ export function createInstallationServer(
       host === `127.0.0.1:${config.listenPort}` || host === `localhost:${config.listenPort}`;
     const refused = !allowedHosts.has(host) || (isLocalHost && !localOrigin(req));
     if (refused && !isGateRouteRequest(req)) {
+      res.setHeader("Cache-Control", "no-store");
       res.sendStatus(403);
       return;
     }
@@ -2794,10 +2828,14 @@ export function createInstallationServer(
   });
 
   // Public setup metadata contains a recovery path, never credentials or connection secrets.
-  app.get("/api/installation/owner-access", (_req, res) =>
+  app.get("/api/installation/owner-access", (req, res) =>
     res.json({
       sessions: true,
       passwordFile: existsSync(configuredPasswordFile) ? configuredPasswordFile : null,
+      // Opt in because older interfaces strictly parse owner-access metadata.
+      ...(req.query.liveDevFallback === "1" && {
+        liveDevMode: liveDev.isLiveMode() ? "live" : "reliable",
+      }),
     }),
   );
   app.post("/api/installation/owner/session", (req, res) => {
@@ -2817,6 +2855,9 @@ export function createInstallationServer(
   app.use("/api/installation/owner", (req, res, next) => {
     void (async () => {
       try {
+        if (req.path === "/bootstrap" || req.path === "/boot-status/query") {
+          res.setHeader("Cache-Control", "no-store");
+        }
         // Origin checking is independent of bearer authentication. Agent request keys
         // are deliberately not accepted, even on loopback.
         if (!ownerOriginMatches(req)) {
@@ -3116,12 +3157,79 @@ export function createInstallationServer(
     res.json({ installationId: config.public.installationId, connections });
   };
   app.post("/api/installation/owner/connections", sendConnections);
+  app.post("/api/installation/owner/bootstrap", (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    // Match /api/installation/owner/session semantics: only a live origin-bound owner session
+    // cookie authenticates browser bootstrap, never a bearer password without a live cookie.
+    const expiresAt = renewOwnerCookie(req, res);
+    if (expiresAt === null) {
+      res.sendStatus(401);
+      return;
+    }
+    const connections = environments(req).map((environment) => ({
+      kind: environment.kind,
+      serverId: environment.serverId,
+      endpoint: environment.endpoint,
+      useTls: environment.useTls,
+      password: requireEnvironmentDaemon(config, environment.kind).password,
+    }));
+    res.json({
+      sessions: true,
+      passwordFile: existsSync(configuredPasswordFile) ? configuredPasswordFile : null,
+      authenticated: true,
+      expiresAt,
+      installationId: config.public.installationId,
+      connections,
+    });
+  });
+  app.post("/api/installation/owner/boot-status/query", (_req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
+    void (async () => {
+      try {
+        const dismissalStore = await healthDismissals;
+        let liveDevStatus: LiveDevStatus | null = null;
+        let liveDevError: string | undefined;
+        try {
+          liveDevStatus = await liveDev.status();
+        } catch (error) {
+          if (error instanceof LiveDevStateError || error instanceof LiveDevUnavailable) {
+            liveDevError = error.message;
+          } else {
+            logger.error({ err: error }, "Live development status failed");
+            liveDevError = "Live development status is unavailable";
+          }
+        }
+        const dismissals = dismissalStore.list().dismissals;
+        const sessionHostJobs = restarts.listSessionHosts();
+        const needsSessionHostStatus = hasFailedSessionHostInstall(sessionHostJobs, dismissals);
+        const liveSessionHostStatus = needsSessionHostStatus ? await sessionHostStatus(true) : null;
+        const hasAttention = computeBootAttention({
+          dismissals,
+          restarts: restarts.list(),
+          helpers: restarts.listHelpers(),
+          brokers: [...restarts.listBrokerDeployments(), ...restarts.listBrokers()],
+          monitors: restarts.listMonitors(),
+          services: restarts.listServices(),
+          sessionHosts: sessionHostJobs,
+          sessionHostStatus: liveSessionHostStatus,
+          instructionRequests: instructionRequests.ownerView(),
+        });
+        res.json({
+          hasAttention,
+          ...(liveDevError !== undefined ? { liveDevError } : { liveDev: liveDevStatus }),
+        });
+      } catch (error) {
+        next(error);
+      }
+    })();
+  });
   app.post("/api/installation/owner/unlock", (req, res) => {
     sessions.revoke(sessionToken(req), sessionOrigin(req));
     res.cookie(cookieName(req), sessions.create(sessionOrigin(req)), {
       ...cookieOptions(req),
       maxAge: OWNER_SESSION_MAX_AGE * 1000,
     });
+    setKnownOwnerHintCookie(req, res);
     sendConnections(req, res);
   });
   app.post("/api/installation/owner/profiles/query", (_req, res) => res.json(profiles.status()));
@@ -3410,6 +3518,24 @@ export function createInstallationServer(
       res.setHeader("X-Vorteo-Profile-Library", "1");
       return res.json(library ? { ...snapshot, profileLibrary: library } : snapshot);
     }, next);
+  });
+  // COMPAT(profileUnlink): owner-only actions, advertised on the list snapshot.
+  app.post("/api/installation/owner/profiles/delete-preview", (req, res, next) => {
+    const input = ProfileDeleteRequestSchema.parse(req.body);
+    res.setHeader("Cache-Control", "no-store");
+    void profiles.previewDeletion(input).then((impact) => res.json(impact), next);
+  });
+  app.post("/api/installation/owner/profiles/delete", (req, res, next) => {
+    const input = ProfileDeleteConfirmationSchema.parse(req.body);
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Vorteo-Profile-Library", "1");
+    void profiles.deleteProfile(input).then((snapshot) => res.json(snapshot), next);
+  });
+  app.post("/api/installation/owner/profiles/undo-delete", (req, res, next) => {
+    const input = ProfileDeleteUndoSchema.parse(req.body);
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Vorteo-Profile-Library", "1");
+    void profiles.undoDeletion(input).then((snapshot) => res.json(snapshot), next);
   });
   app.post("/api/installation/owner/profiles/synchronize", (_req, res, next) => {
     void profiles.synchronize().then(() => res.json(profiles.status()), next);
@@ -4102,6 +4228,27 @@ export function createInstallationServer(
     config.recoveryOrigin && origin === config.public.origin
       ? { recoveryOrigin: config.recoveryOrigin }
       : {};
+  // Once Dev is retired, `effectiveInstallationConfig` projects `config.public.environments`
+  // to Host-only. Expose the retired container's serverId beside the strict descriptor so every
+  // client browser can drop stale saved profiles even if it missed the pre-retirement window.
+  const retiredEnvironment = (): { retiredEnvironmentId?: string } => {
+    try {
+      const retiredId = readDevEnvironmentRecord(
+        config.stateDir,
+        config.public.installationId,
+      )?.environmentId;
+      if (
+        !retiredId ||
+        config.public.environments.some(
+          (entry) => entry.kind === "host" && entry.serverId === retiredId,
+        )
+      )
+        return {};
+      return { retiredEnvironmentId: retiredId };
+    } catch {
+      return {};
+    }
+  };
   const webUi = (origin: string, local = false) =>
     createWebUiMiddleware({
       enabled: true,
@@ -4117,6 +4264,7 @@ export function createInstallationServer(
         idleRestarts: Boolean(executor.inspect && executor.restartWhenIdle),
         gracefulRestarts: Boolean(executor.holdCurrentTurns && executor.releaseCurrentTurns),
         ...(local ? {} : recoveryLink(origin)),
+        ...retiredEnvironment(),
       }),
     });
   const canonicalWebUi = webUi(config.public.origin);
@@ -4130,6 +4278,7 @@ export function createInstallationServer(
     idleRestarts: Boolean(executor.inspect && executor.restartWhenIdle),
     gracefulRestarts: Boolean(executor.holdCurrentTurns && executor.releaseCurrentTurns),
     ...recoveryLink(origin),
+    ...retiredEnvironment(),
   });
   const liveDevWebUi = liveDev.middleware(liveDevConfigFor(config.public.origin));
   const recoveryWebUi = config.recoveryOrigin ? webUi(config.recoveryOrigin) : canonicalWebUi;
@@ -4142,6 +4291,23 @@ export function createInstallationServer(
   };
   const recoveryLiveWebUi = recoveryLiveDevWebUi();
   const localWebUi = new Map<string, ReturnType<typeof webUi>>();
+  const prepareLocalLabIndicator = (req: Request, res: Response, origin: string) => {
+    if (
+      !liveDev.isLiveMode() ||
+      (req.method !== "GET" && req.method !== "HEAD") ||
+      req.path.startsWith("/api/") ||
+      req.path === "/api" ||
+      /\.[a-z0-9]+$/i.test(req.path) ||
+      !(req.headers.accept ?? "").includes("text/html")
+    ) {
+      return;
+    }
+    if (!sessions.expiresAt(sessionToken(req), origin)) return;
+    renewOwnerCookie(req, res);
+    res.locals[INJECTED_BODY_HTML] = liveDevIndicatorHtml("local", null, {
+      httpsOrigin: config.public.origin,
+    });
+  };
   app.use((req, res, next) => {
     const origin = localOrigin(req);
     if (origin) {
@@ -4150,6 +4316,7 @@ export function createInstallationServer(
         middleware = webUi(origin, true);
         localWebUi.set(origin, middleware);
       }
+      prepareLocalLabIndicator(req, res, origin);
       middleware(req, res, next);
       return;
     }
@@ -4244,5 +4411,192 @@ export function createInstallationServer(
     setOperationalActivitySink: restarts.setOperationalActivitySink.bind(restarts),
     assertRegistrationReadiness: standingRuntime.assertRegistrationReadiness,
     registrationReadiness: standingRuntime.registrationReadiness,
+  });
+}
+
+interface BootAttentionRecord {
+  id: string;
+  status: string;
+  stage?: string;
+  createdAt?: string;
+  target?: string;
+  operation?: string;
+  resolvedBy?: { requestId: string };
+}
+
+interface AttentionQueue {
+  records: readonly BootAttentionRecord[];
+  dismissedIds: ReadonlySet<string>;
+  targetKey: (record: BootAttentionRecord) => string | null;
+}
+
+function recordListHasAttention({ records, dismissedIds, targetKey }: AttentionQueue): boolean {
+  for (const record of records) {
+    if (
+      record.stage === "recovery_required" ||
+      record.status === "pending" ||
+      record.status === "approved" ||
+      record.status === "running"
+    ) {
+      return true;
+    }
+    if (record.status !== "failed") continue;
+    if (record.stage === "recovered" || record.resolvedBy || dismissedIds.has(record.id)) {
+      continue;
+    }
+    const createdAt = record.createdAt ? Date.parse(record.createdAt) : Number.NaN;
+    const key = targetKey(record);
+    const superseded =
+      !Number.isNaN(createdAt) &&
+      key !== null &&
+      records.some((other) => {
+        if (other === record || other.status !== "succeeded") return false;
+        const otherAt = other.createdAt ? Date.parse(other.createdAt) : Number.NaN;
+        return !Number.isNaN(otherAt) && otherAt > createdAt && targetKey(other) === key;
+      });
+    if (!superseded) return true;
+  }
+  return false;
+}
+
+function sessionHostFailureResolved(
+  job: Pick<BootAttentionRecord, "status" | "operation" | "createdAt">,
+  status: SessionHostStatus | null | undefined,
+): boolean {
+  const detail = status?.detail;
+  if (
+    job.status !== "failed" ||
+    job.operation !== "session-host-install" ||
+    !status ||
+    !detail ||
+    !job.createdAt
+  ) {
+    return false;
+  }
+  return (
+    Date.parse(detail.observedAt) > Date.parse(job.createdAt) &&
+    status.installed &&
+    detail.plist === "matching" &&
+    detail.loaded &&
+    detail.pid !== null &&
+    detail.host?.pid === detail.pid
+  );
+}
+
+type DismissalKey = Pick<HealthDismissal, "queue" | "id">;
+
+interface InstructionRequestAttention {
+  status: string;
+  baseRevision: number;
+  stale?: boolean;
+}
+
+export interface BootAttentionInput {
+  dismissals: readonly DismissalKey[];
+  restarts: readonly BootAttentionRecord[];
+  helpers: readonly BootAttentionRecord[];
+  brokers: readonly BootAttentionRecord[];
+  monitors: readonly BootAttentionRecord[];
+  services: readonly BootAttentionRecord[];
+  sessionHosts: readonly BootAttentionRecord[];
+  sessionHostStatus?: SessionHostStatus | null;
+  instructionRequests: {
+    revision: number;
+    requests: readonly InstructionRequestAttention[];
+  };
+}
+
+function hasFailedSessionHostInstall(
+  sessionHosts: readonly BootAttentionRecord[],
+  dismissals: readonly DismissalKey[],
+): boolean {
+  const dismissedIds = new Set(
+    dismissals.filter((entry) => entry.queue === "session-host").map((entry) => entry.id),
+  );
+  return sessionHosts.some(
+    (job) =>
+      job.status === "failed" &&
+      job.operation === "session-host-install" &&
+      !job.resolvedBy &&
+      !dismissedIds.has(job.id),
+  );
+}
+
+export function computeBootAttention(input: BootAttentionInput): boolean {
+  const dismissedByQueue = new Map<string, Set<string>>();
+  for (const entry of input.dismissals) {
+    let set = dismissedByQueue.get(entry.queue);
+    if (!set) {
+      set = new Set();
+      dismissedByQueue.set(entry.queue, set);
+    }
+    set.add(entry.id);
+  }
+  const dismissed = (queue: HealthDismissalQueue): ReadonlySet<string> =>
+    dismissedByQueue.get(queue) ?? new Set();
+  const byTarget = (record: BootAttentionRecord) => record.target ?? null;
+  const byTargetAndOp = (record: BootAttentionRecord) =>
+    record.target && record.operation ? `${record.target}:${record.operation}` : null;
+
+  if (
+    recordListHasAttention({
+      records: input.restarts,
+      dismissedIds: dismissed("restart"),
+      targetKey: byTarget,
+    })
+  )
+    return true;
+  if (
+    recordListHasAttention({
+      records: input.helpers,
+      dismissedIds: dismissed("native-helper"),
+      targetKey: byTarget,
+    })
+  )
+    return true;
+  if (
+    recordListHasAttention({
+      records: input.brokers,
+      dismissedIds: dismissed("preview-broker"),
+      targetKey: byTarget,
+    })
+  )
+    return true;
+  if (
+    recordListHasAttention({
+      records: input.monitors,
+      dismissedIds: dismissed("preview-monitor"),
+      targetKey: byTarget,
+    })
+  )
+    return true;
+  if (
+    recordListHasAttention({
+      records: input.services,
+      dismissedIds: dismissed("maintenance-service"),
+      targetKey: byTarget,
+    })
+  ) {
+    return true;
+  }
+  const unresolvedSessionHosts = input.sessionHosts.filter(
+    (job) => !sessionHostFailureResolved(job, input.sessionHostStatus),
+  );
+  if (
+    recordListHasAttention({
+      records: unresolvedSessionHosts,
+      dismissedIds: dismissed("session-host"),
+      targetKey: byTargetAndOp,
+    })
+  ) {
+    return true;
+  }
+  return input.instructionRequests.requests.some((request) => {
+    if (request.status !== "pending") return false;
+    const stale =
+      typeof request.stale === "boolean"
+        ? request.stale
+        : request.baseRevision !== input.instructionRequests.revision;
+    return !stale;
   });
 }

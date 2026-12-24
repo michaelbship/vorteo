@@ -4,6 +4,8 @@ import { TaskCard, TaskCardHeader, TaskCardAction } from "@/agent-stream/task-ca
 import { X } from "lucide-react-native";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { CardDisclosure } from "@/agent-stream/card-disclosure";
+import { DiffStat } from "@/components/diff-stat";
+import { useVisibleWorkspaceDiffStat } from "@/composer/workspace-diff-stat";
 import { RetainedPanel } from "@/components/retained-panel";
 import { WorkspacePaneContent, type WorkspacePaneContentModel } from "./workspace-pane-content";
 import { WorkspaceTabPresentationResolver } from "./workspace-tab-presentation";
@@ -25,12 +27,20 @@ export interface SupportingViewCardsProps {
   }) => WorkspacePaneContentModel;
 }
 
+export function isDesktopSupportingCardTab(tab: Pick<WorkspaceTabDescriptor, "kind">): boolean {
+  return tab.kind !== "files" && tab.kind !== "changes_tree";
+}
+
 export function SupportingViewCards(props: SupportingViewCardsProps) {
   const state = useMemo(
     () => deriveWorkspacePaneState({ pane: props.pane, tabs: props.uiTabs }),
     [props.pane, props.uiTabs],
   );
-  return state.tabs.map(({ descriptor }) => (
+  const visibleTabs = useMemo(
+    () => state.tabs.filter(({ descriptor }) => isDesktopSupportingCardTab(descriptor)),
+    [state.tabs],
+  );
+  return visibleTabs.map(({ descriptor }) => (
     <SupportingViewCard
       key={descriptor.tabId}
       {...props}
@@ -67,6 +77,13 @@ function SupportingViewCard({
     () => buildPaneContentModel({ paneId: pane.id, tab }),
     [buildPaneContentModel, pane.id, tab],
   );
+  const changesDiffBadge = useMemo(
+    () =>
+      tab.kind === "changes_tree" ? (
+        <ChangesDiffBadge serverId={normalizedServerId} workspaceId={normalizedWorkspaceId} />
+      ) : null,
+    [normalizedServerId, normalizedWorkspaceId, tab.kind],
+  );
   return (
     <WorkspaceTabPresentationResolver
       tab={tab}
@@ -74,12 +91,18 @@ function SupportingViewCard({
       workspaceId={normalizedWorkspaceId}
     >
       {(presentation) => (
-        <TaskCard testID={`supporting-card-${tab.kind}`} bodyVisible={expanded} panelHeight="fill">
+        <TaskCard
+          depth="workspace"
+          testID={`supporting-card-${tab.kind}`}
+          bodyVisible={expanded}
+          panelHeight="fill"
+        >
           <TaskCardHeader>
             <CardDisclosure
               title={presentation.label}
               expanded={expanded}
               onPress={toggle}
+              count={changesDiffBadge}
               testID={`supporting-card-${tab.kind}-toggle`}
               icon={icon}
             />
@@ -101,5 +124,17 @@ function SupportingViewCard({
         </TaskCard>
       )}
     </WorkspaceTabPresentationResolver>
+  );
+}
+
+function ChangesDiffBadge({ serverId, workspaceId }: { serverId: string; workspaceId: string }) {
+  const diffStat = useVisibleWorkspaceDiffStat(serverId, workspaceId);
+  if (!diffStat) return null;
+  return (
+    <DiffStat
+      additions={diffStat.additions}
+      deletions={diffStat.deletions}
+      testID="supporting-card-changes-diff"
+    />
   );
 }

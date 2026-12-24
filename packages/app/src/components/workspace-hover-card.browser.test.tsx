@@ -5,6 +5,7 @@ import { SidebarWidthContext } from "./sidebar/sidebar-width";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 
 const state = vi.hoisted(() => ({
+  emptyArchiveSet: new Set<string>(),
   hosts: [
     { serverId: "srv-host", label: "Host: full account access" },
     { serverId: "srv-dev", label: "Dev container" },
@@ -50,6 +51,12 @@ vi.mock("@/execution-installation/policy", () => ({
 }));
 vi.mock("@/sidebar-folders/actions", () => ({
   useSidebarFoldersSupported: () => false,
+}));
+vi.mock("@/hooks/use-archive-agent", () => ({
+  usePendingArchiveAgentIds: () => state.emptyArchiveSet,
+}));
+vi.mock("@/folders-view/state/thread-checklist-progress", () => ({
+  selectThreadChecklistProgress: () => state.checklistProgress,
 }));
 vi.mock("@/sidebar-folders/store", () => ({
   EMPTY_SIDEBAR_FOLDER_STATE: { folders: {}, order: [] },
@@ -102,6 +109,8 @@ vi.mock("@/subagents/workspace-count", () => ({
 vi.mock("@/components/sidebar/workspace-thread-rows", () => ({
   MIN_FOLDABLE_THREADS: 2,
   useWorkspaceThreadCount: () => state.threadCount,
+  // The hover card's status reads the thread rows too; these cases have none.
+  useWorkspaceThreadRows: () => [],
 }));
 vi.mock("@/task-checklist/workspace-progress", () => ({
   useWorkspaceChecklistProgress: () => state.checklistProgress,
@@ -132,6 +141,16 @@ vi.mock("react-i18next", () => ({
 }));
 
 import { WorkspaceHoverHostRow, WorkspaceHoverIconRows } from "./workspace-hover-icon-rows";
+import { STATUS_EXPLANATION } from "./sidebar/explanations";
+
+const UNFINISHED_THREAD = {
+  agentId: "agent-1",
+  title: "Prepare an architectural implementation plan",
+  state: "unfinished" as const,
+  openQuestions: 2,
+  migratedFromDev: true,
+  isPinned: true,
+};
 
 function makeWorkspace(overrides: Partial<SidebarWorkspaceEntry> = {}): SidebarWorkspaceEntry {
   return {
@@ -331,6 +350,40 @@ describe("WorkspaceHoverCardContent sidebar icon parity", () => {
       expect(
         container.querySelector('[data-testid="hover-card-icon-status-attention"]'),
       ).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("merges thread status explanation, open questions, and Dev migration details into the hover card", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() =>
+        root.render(
+          <WorkspaceHoverIconRows
+            workspace={makeWorkspace({ statusBucket: "done" })}
+            thread={UNFINISHED_THREAD}
+            showPinMarker
+          />,
+        ),
+      );
+
+      const unfinishedRow = container.querySelector(
+        '[data-testid="hover-card-icon-status-unfinished"]',
+      );
+      expect(unfinishedRow?.textContent).toContain(STATUS_EXPLANATION.unfinished);
+      expect(
+        container.querySelector('[data-testid="hover-card-icon-migrated-from-dev"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('[data-testid="hover-card-icon-open-questions"]')?.textContent,
+      ).toBe("2 open questions");
+      expect(container.querySelector('[data-testid="hover-card-icon-pinned"]')?.textContent).toBe(
+        "Pinned",
+      );
     } finally {
       act(() => root.unmount());
       container.remove();

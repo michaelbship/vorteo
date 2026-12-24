@@ -2,6 +2,8 @@ import { defineConfig, devices } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./perf",
+  testIgnore:
+    process.env.PASEO_RUN_COLD_RELOAD === "1" ? [] : ["**/cold-reload-performance.spec.ts"],
   timeout: 120_000,
   expect: { timeout: 30_000 },
   fullyParallel: false,

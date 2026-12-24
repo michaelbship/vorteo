@@ -11,7 +11,11 @@ import { parseArtifactLink } from "@getpaseo/protocol/artifact-link";
 import { useArtifactLinkOpener } from "@/previews/artifact-link-context";
 import { useForgeShorthand } from "@/git/forge-shorthand";
 import { openExternalUrl } from "@/utils/open-external-url";
-import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
+import {
+  AttachmentLightbox,
+  type LightboxImage,
+  type ImageLightboxSource,
+} from "@/components/attachment-lightbox";
 import type { Theme } from "@/styles/theme";
 import { isWeb } from "@/constants/platform";
 import { density, resolveDensity } from "@/styles/density";
@@ -141,7 +145,9 @@ const MarkdownPart = memo(function MarkdownPart({
     if (url !== PENDING_MARKDOWN_IMAGE) setImage({ type: "uri", uri: url });
   });
   const closeImage = useStableEvent(() => setImage(null));
-  const expand = useStableEvent((uri: string) => pressImage({ url: uri }));
+  const expand = useStableEvent((uri: string, gallery: LightboxImage[]) =>
+    setImage({ type: "uri", uri, gallery }),
+  );
   const openOriginal = useStableEvent((url: string) => pressLink({ url, sourceType: "markdown" }));
   const { workspaceRoot, serverId, filePath } = context;
   const galleryContext = useMemo(

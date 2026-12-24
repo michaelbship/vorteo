@@ -1,9 +1,12 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { lstat } from "node:fs/promises";
+import type { IncomingHttpHeaders } from "node:http";
 import https from "node:https";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import tls, { type PeerCertificate } from "node:tls";
+import type { NodeDesktopInfo } from "@getpaseo/protocol/nodes";
+import { extractMultipartBoundary, parseMultipartFormData } from "../computer-use/multipart.js";
 import type { HostNodeIdentity } from "./identity.js";
 import {
   openRootPullSession,
@@ -81,7 +84,43 @@ export interface NodeWireStatus {
     expiringInSeconds?: number;
     warning?: string;
   };
+  desktop?: NodeDesktopInfo;
   observedAt: number;
+}
+
+export interface NodeDesktopContentBlock {
+  type: string;
+  text?: string;
+  mimeType?: string;
+  part?: string;
+  bytes?: number;
+}
+
+export interface NodeDesktopCallWireResponse {
+  isError?: boolean;
+  content: NodeDesktopContentBlock[];
+  structuredContent?: Record<string, unknown>;
+}
+
+export interface NodeDesktopImagePart {
+  part: string;
+  mimeType: string;
+  data: Buffer;
+}
+
+export interface NodeDesktopCallResult {
+  response: NodeDesktopCallWireResponse;
+  images: NodeDesktopImagePart[];
+}
+
+export class NodeDesktopHttpError extends Error {
+  constructor(
+    message: string,
+    public readonly statusCode: number,
+  ) {
+    super(message);
+    this.name = "NodeDesktopHttpError";
+  }
 }
 
 export interface NodeTargetConfig {
@@ -252,7 +291,7 @@ export class NodeMtlsClient {
     body?: Buffer | string,
     contentType = "application/json",
     timeoutMs = 60_000,
-  ): Promise<{ status: number; body: Buffer }> {
+  ): Promise<{ status: number; headers: IncomingHttpHeaders; body: Buffer }> {
     const { host, port } = parseNodeTarget(target.endpoint);
     const payload = toPayloadBuffer(body);
     const agent = new PinnedNodeAgent(
@@ -265,7 +304,10 @@ export class NodeMtlsClient {
 
     return new Promise((resolve, reject) => {
       let settled = false;
-      const finish = (err: Error | null, value?: { status: number; body: Buffer }) => {
+      const finish = (
+        err: Error | null,
+        value?: { status: number; headers: IncomingHttpHeaders; body: Buffer },
+      ) => {
         if (settled) return;
         settled = true;
         agent.destroy();
@@ -296,7 +338,11 @@ export class NodeMtlsClient {
           res.on("data", (c: Buffer) => chunks.push(c));
           res.on("error", (err) => finish(err));
           res.on("end", () => {
-            finish(null, { status: res.statusCode ?? 0, body: Buffer.concat(chunks) });
+            finish(null, {
+              status: res.statusCode ?? 0,
+              headers: res.headers,
+              body: Buffer.concat(chunks),
+            });
           });
         },
       );
@@ -528,5 +574,65 @@ export class NodeMtlsClient {
       await session.abort();
       throw err;
     }
+  }
+
+  async callDesktop(
+    target: NodeTargetConfig,
+    payload: {
+      tool: string;
+      arguments?: Record<string, unknown>;
+      attribution?: Record<string, string | undefined>;
+    },
+    timeoutMs = 65_000,
+  ): Promise<NodeDesktopCallResult> {
+    const res = await this.requestRaw(
+      target,
+      "POST",
+      "/v1/desktop/call",
+      JSON.stringify(payload),
+      "application/json",
+      timeoutMs,
+    );
+
+    if (res.status < 200 || res.status >= 300) {
+      const text = res.body.toString("utf8");
+      let message = `Node returned HTTP ${res.status}`;
+      try {
+        const parsed = text ? (JSON.parse(text) as { error?: unknown }) : null;
+        if (parsed && typeof parsed.error === "string" && parsed.error.trim()) {
+          message = parsed.error.trim();
+        }
+      } catch {
+        if (text.trim()) message = text.trim();
+      }
+      throw new NodeDesktopHttpError(message, res.status);
+    }
+
+    const contentType = String(res.headers["content-type"] ?? "");
+    const boundary = contentType.toLowerCase().includes("multipart/form-data")
+      ? extractMultipartBoundary(contentType)
+      : null;
+
+    if (!boundary) {
+      const parsed = JSON.parse(res.body.toString("utf8")) as NodeDesktopCallWireResponse;
+      return { response: parsed, images: [] };
+    }
+
+    const parts = parseMultipartFormData(res.body, boundary);
+    const resultPart = parts.find((part) => part.name === "result");
+    if (!resultPart) {
+      throw new Error("Node desktop multipart response is missing the result part");
+    }
+    const response = JSON.parse(resultPart.data.toString("utf8")) as NodeDesktopCallWireResponse;
+    const images: NodeDesktopImagePart[] = [];
+    for (const part of parts) {
+      if (part.name === "result") continue;
+      images.push({
+        part: part.name,
+        mimeType: part.contentType || "image/png",
+        data: part.data,
+      });
+    }
+    return { response, images };
   }
 }

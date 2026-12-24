@@ -21,6 +21,8 @@ import {
   DaemonTimeZoneSchema,
   InstallationAccountOrderMovesSchema,
   DaemonPaidUsageSchema,
+  UsageRolloverPatchSchema,
+  UsageRolloverSchema,
   InstallationProjectPolicySchema,
   InstallationResourceBindingsSchema,
 } from "./installation-settings.js";
@@ -210,6 +212,7 @@ import {
   AgentUsageLimitSetResumeResponseSchema,
   ClaudeModelFamilySchema,
   UsageLimitHoldSchema,
+  WorkspaceQuotaHoldSchema,
 } from "./usage-limit.js";
 import {
   CoordinatorBootstrapListRequestSchema,
@@ -489,6 +492,9 @@ export const MutableDaemonConfigSchema = z
     catalogRefreshTimeoutMs: z.number().int().positive().optional(),
     // COMPAT(usageSetting): added in v0.14, remove after 2027-05-01.
     usage: z.object({ enabled: z.boolean() }).optional(),
+    // COMPAT(questionExtraction): added December 2026; absent means off (opt-in). True enables the
+    // model call that looks for questions asked in plain text at the end of a turn.
+    questionExtraction: z.object({ enabled: z.boolean() }).optional(),
     browserTools: MutableBrowserToolsConfigSchema.default({ enabled: false }),
     providers: z.record(z.string(), MutableDaemonProviderConfigSchema).default({}),
     metadataGeneration: MutableMetadataGenerationConfigSchema.default({ providers: [] }),
@@ -534,6 +540,11 @@ export const MutableDaemonConfigSchema = z
     // keyed by this daemon's local account ids. Daemons that know the setting always report the
     // key, so a coordinator projects it only to them. Stored beside config.json, never in it.
     paidUsage: DaemonPaidUsageSchema.optional(),
+    // COMPAT(usageRollover): added 2026-12-19. "When a thread runs out of usage": whether a stopped
+    // thread continues on its profile's next model, and whether it may move onto a pay-per-use
+    // gateway. Daemons that know the setting always report the key; older clients ignore it.
+    // Stored beside config.json, never in it.
+    usageRollover: UsageRolloverSchema.optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
     sharedProviderPreferences: SharedProviderPreferencesSchema.optional(),
     skills: z.object({ selection: AgentSkillSelectionSchema.optional() }).strict().optional(),
@@ -583,6 +594,7 @@ export const MutableDaemonConfigPatchSchema = z
     accountOrderMoves: InstallationAccountOrderMovesSchema.optional(),
     paidUsage: DaemonPaidUsageSchema.optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
+    usageRollover: UsageRolloverPatchSchema.optional(),
     pluginsEnabled: z.boolean().optional(),
     plugins: z.record(PluginIdSchema, PluginSourceSchema).optional(),
     features: SpeechSettingsPatchSchema.optional(),
@@ -701,6 +713,9 @@ const AgentModelDefinitionSchema = z.object({
 export const ProviderCliUpdateSchema = z.object({
   cli: z.string(),
   installedVersion: z.string(),
+  // COMPAT(providerHarnessUpdates): added 2026-12-22; older daemons omit these optional fields and older apps ignore them.
+  latestVersion: z.string().optional(),
+  checkedAt: z.string().optional(),
   affectedModels: z.array(
     z.object({
       id: z.string(),
@@ -1121,6 +1136,7 @@ export const ProfileSwitchTimelineItemSchema = z.object({
   from: ProfileSwitchEndpointSchema,
   to: ProfileSwitchEndpointSchema,
   carriedContextChars: z.number().nonnegative(),
+  goalTransfer: z.enum(["paused", "unavailable", "existing"]).optional(),
   nativeSession: z.boolean().optional(),
   carryAbandoned: z.boolean().optional(),
   // Optional: older daemons and retained markers have no report.
@@ -1278,13 +1294,67 @@ const AgentActiveTurnPayloadSchema = z.object({
   startedAt: z.string().nullable(),
 });
 
+export const AgentRewindModeSchema = z.enum(["conversation", "files", "both"]);
+
+// COMPAT(rewindProgress): added 2026-12-19, remove after 2027-06-19 once all supported daemons advertise it.
+const RunningRewindSchema = z.object({
+  id: z.string(),
+  mode: AgentRewindModeSchema,
+  messageId: z.string(),
+  startedAt: z.number(),
+  stopping: z.boolean().optional(),
+});
+const RewindNoticeSchema = z.object({ id: z.string(), files: z.boolean() });
+
 // COMPAT(workerNodeSharing): added 2026-12-15, remove gate after 2027-06-15 when all supported Hosts advertise it.
 const NodePolicySchema = z.object({ independent: z.boolean(), shareWithWorkers: z.boolean() });
 
-export const AgentSnapshotPayloadSchema = z.object({
+/**
+ * A thread brought in from a folder outside Vorteo's accounts. A named interface, so the many
+ * messages that carry a snapshot refer to it by name (TS7056).
+ */
+export interface AgentImportHoldSnapshot {
+  since: string;
+  liftedAt?: string;
+  /** The named folder it was brought in from, such as "other-computer". */
+  source?: string;
+  /**
+   * Messages refused while the thread is held, one entry per sender: who and how many, never
+   * their text. Cleared when the hold is lifted.
+   */
+  refused?: AgentImportHoldRefusal[];
+}
+
+/**
+ * One sender whose messages a held thread refused. At most 20 senders are listed; refusals from
+ * any further sender come as one last line of kind "others" with an empty `from`.
+ */
+export interface AgentImportHoldRefusal {
+  /** "thread", "schedule", "worker" or "others"; read a kind you do not know as "thread". */
+  kind: string;
+  /** The sending thread's title or the schedule's name, as of the latest refusal. */
+  from: string;
+  count: number;
+}
+
+// COMPAT(heldRefusalNotice): added 2026-12-19, advertised by server_info.features.heldRefusalNotice;
+// older daemons omit refused and older clients ignore it.
+const AgentImportHoldSnapshotSchema: z.ZodType<AgentImportHoldSnapshot> = z.object({
+  since: z.string(),
+  liftedAt: z.string().optional(),
+  source: z.string().optional(),
+  refused: z
+    .array(z.object({ kind: z.string(), from: z.string(), count: z.number().int().min(1) }))
+    .optional(),
+});
+
+const agentSnapshotPayloadShape = {
   journal: z.array(AgentJournalEntrySchema).optional(),
   // COMPAT(agentQuestions): added in v0.11.0-beta.3.vorteo.690; older daemons omit it.
   questions: z.array(AgentQuestionSchema).optional(),
+  // COMPAT(agentQuestionEscalation): added December 2026; open questions currently under quiet
+  // supervisor review (kept out of `questions` so older clients never leak them into Global Open Questions).
+  triageQuestions: z.array(AgentQuestionSchema).optional(),
   tasks: z.array(AgentTaskItemSchema).optional(),
   goalState: AgentGoalStateSchema.optional(),
   // True when the agent's provider session runs in the durable session host, so its turn survives
@@ -1301,6 +1371,10 @@ export const AgentSnapshotPayloadSchema = z.object({
   // server_info.features.agentBackgroundWork. The complete current list, replaced on every change;
   // absent from older daemons and from agents whose provider reports none.
   backgroundWork: z.array(AgentBackgroundWorkItemSchema).optional(),
+  // COMPAT(agentSnapshotBadgeCounts): added 2026-12-15, advertised by
+  // server_info.features.agentSnapshotBadgeCounts; remove legacy RPC fallbacks after 2027-06-15.
+  queuedMessageCount: z.number().int().nonnegative().optional(),
+  activeProviderSubagentCount: z.number().int().nonnegative().optional(),
   id: z.string(),
   profile: z.object({ id: z.string(), name: z.string() }).optional(),
   quotaPausedAt: z.string().optional(),
@@ -1327,6 +1401,11 @@ export const AgentSnapshotPayloadSchema = z.object({
     .optional(),
   // COMPAT(usageLimitResume): added 2026-10-22; older daemons omit it.
   usageLimitHold: UsageLimitHoldSchema.optional(),
+  // COMPAT(agentImportHold): added 2026-12-19, advertised by server_info.features.agentImportHold;
+  // remove the gate after 2027-06-08. Present on a thread brought in from a folder outside
+  // Vorteo's accounts. Until `liftedAt` is set it is held: it keeps asking before it acts and
+  // only the owner can lift that.
+  importHold: AgentImportHoldSnapshotSchema.optional(),
   provider: AgentProviderSchema,
   cwd: z.string(),
   workspaceId: z.string().optional(),
@@ -1344,6 +1423,8 @@ export const AgentSnapshotPayloadSchema = z.object({
   updatedAt: z.string(),
   lastUserMessageAt: z.string().nullable(),
   status: AgentStatusSchema,
+  rewind: RunningRewindSchema.nullable().optional(),
+  rewindNotice: RewindNoticeSchema.nullable().optional(),
   activeTurn: AgentActiveTurnPayloadSchema.nullable().optional(),
   capabilities: AgentCapabilityFlagsSchema,
   currentModeId: z.string().nullable(),
@@ -1372,7 +1453,19 @@ export const AgentSnapshotPayloadSchema = z.object({
   hostExcluded: z.boolean().optional(),
   // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Attached node IDs whose registered certificate fingerprint changed since pinning.
   mismatchedNodeIds: z.array(z.string()).optional(),
-});
+};
+
+/**
+ * A named type, so the many messages that carry a snapshot refer to it by name. Inferred inline,
+ * the session and socket message unions grow past what the compiler writes to a declaration file
+ * (TS7056). The schema itself is unchanged.
+ */
+export interface AgentSnapshotPayloadSchemaType extends z.ZodObject<
+  typeof agentSnapshotPayloadShape
+> {}
+
+export const AgentSnapshotPayloadSchema: AgentSnapshotPayloadSchemaType =
+  z.object(agentSnapshotPayloadShape);
 
 export type AgentSnapshotPayload = z.infer<typeof AgentSnapshotPayloadSchema>;
 
@@ -1459,6 +1552,13 @@ export const ArchiveAgentRequestMessageSchema = z.object({
   agentId: z.string(),
   requestId: z.string(),
   ifFinishedWorkerOf: z.object({ serverId: z.string(), agentId: z.string() }).optional(),
+  // COMPAT(archiveRefuseIfBusy): added 2026-12-19, remove after 2027-06-19. Refuse
+  // (`working` or `subagents`) when the thread or a worker below it is running or starting.
+  refuseIfBusy: z.boolean().optional(),
+  // COMPAT(bulkWorkerArchive): added 2026-12-19, remove after 2027-06-19. With
+  // ifFinishedWorkerOf only: "failed" archives a failed worker, "stopped" a finished or failed
+  // one; the host keeps any that something will wake or that has unfinished work below.
+  workerArchiveMode: z.enum(["failed", "stopped"]).optional(),
 });
 
 export const CloseItemsRequestMessageSchema = z.object({
@@ -1505,6 +1605,21 @@ export const ProjectIconSetRequestSchema = z.object({
   requestId: z.string(),
 });
 
+// COMPAT(projectColors): added 2026-12-19, remove optional gate after 2027-06-19.
+// Plain string colour token so older/newer versions never reject future palette tokens.
+export const ProjectColorSchema = z.object({
+  name: z.string().min(1).max(32).nullable(),
+  chosen: z.boolean(),
+});
+
+export const ProjectColorSetRequestSchema = z.object({
+  type: z.literal("project.color.set.request"),
+  projectId: z.string(),
+  // Null clears manual override and reverts to automatic ring assignment; "neutral" opts into grey.
+  color: z.string().min(1).max(32).nullable(),
+  requestId: z.string(),
+});
+
 export const ProjectRemoveRequestSchema = z.object({
   type: z.literal("project.remove.request"),
   projectId: z.string(),
@@ -1518,12 +1633,40 @@ export const WorkspaceTitleSuggestRequestSchema = z.object({
   requestId: z.string(),
 });
 
+// The account and model that wrote suggested names, shown beside them in Rename.
+// COMPAT(titleSuggestionWriter): added 2026-12-19; older daemons omit it.
+export const TitleSuggestionWriterSchema = z.object({
+  provider: z.string(),
+  model: z.string().nullable(),
+});
+
 export const WorkspaceTitleSuggestResponseSchema = z.object({
   type: z.literal("workspace.title.suggest.response"),
   payload: z.object({
     requestId: z.string(),
     workspaceId: z.string(),
     titles: z.array(z.string().min(1).max(80)).max(3),
+    writer: TitleSuggestionWriterSchema.nullable().optional(),
+    error: z.string().nullable(),
+  }),
+});
+
+// Names suggested for an agent's tab from its first message; the agent counterpart of
+// workspace.title.suggest. Gated by server_info.features.agentTitleSuggestions.
+export const AgentTitleSuggestRequestSchema = z.object({
+  type: z.literal("agent.title.suggest.request"),
+  agentId: z.string(),
+  regenerate: z.boolean().optional(),
+  requestId: z.string(),
+});
+
+export const AgentTitleSuggestResponseSchema = z.object({
+  type: z.literal("agent.title.suggest.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    titles: z.array(z.string().min(1).max(80)).max(3),
+    writer: TitleSuggestionWriterSchema.nullable().optional(),
     error: z.string().nullable(),
   }),
 });
@@ -1649,6 +1792,8 @@ export const ProjectSyncEntrySchema = z.object({
   factory: z.boolean(),
   /** Keys synchronization replaced, so memberships still under them can follow. */
   previousKeys: z.array(z.string()).optional(),
+  // COMPAT(projectColors): added 2026-12-19; older daemons omit color on sync entries.
+  color: ProjectColorSchema.nullable().optional(),
   createdAt: z.string(),
 });
 
@@ -1682,6 +1827,14 @@ export const ProjectSyncChangeSchema = z.discriminatedUnion("kind", [
     projectKey: z.string().min(1).max(2048),
     displayName: z.string().min(1).max(256),
     customName: z.string().min(1).max(256).nullable(),
+    // COMPAT(projectColors): added 2026-12-19; omitted when syncing with older daemons.
+    color: ProjectColorSchema.nullable().optional(),
+  }),
+  /** Synchronize a project's persisted colour across hosts that advertise projectColors. */
+  z.object({
+    kind: z.literal("set_color"),
+    projectId: z.string().min(1),
+    color: ProjectColorSchema.nullable(),
   }),
 ]);
 
@@ -2299,6 +2452,7 @@ export const PluginCatalogGetRequestSchema = z.object({
 
 export const PluginListRequestSchema = z.object({
   type: z.literal("plugin.list.request"),
+  includeBuiltinProviders: z.boolean().optional(),
   requestId: z.string(),
 });
 
@@ -2666,6 +2820,10 @@ export const CreateAgentRequestMessageSchema = z.object({
   internal: z.boolean().optional(),
   // Workspace creation intent, rejected when selecting an existing workspace.
   background: z.boolean().optional(),
+  // COMPAT(threadFolders): added 2026-12-19. When no workspace is named and one must be made,
+  // use the live workspace at the same directory instead. Older daemons ignore it and make one;
+  // send it only when `features.threadFolders` is advertised.
+  reuseDirectoryRecord: z.boolean().optional(),
   // COMPAT(executionNodes): added in 26.12.1302, remove after 2027-06-15 once daemon floor >= 26.12.1302.
   attachedNodeIds: z.array(z.string()).optional(),
   primaryNodeId: z.string().optional(),
@@ -2814,6 +2972,48 @@ export const AgentImportConversationsRequestMessageSchema = z.object({
   newProjects: z.enum(["create", "skip"]).optional(),
 });
 
+// COMPAT(hostConversationSources): added 2026-12-19; gate on
+// server_info.features.hostConversationSources through 2027-06-10. Owner only: lists the Claude
+// Code conversations in a folder the owner named on the Host, such as a copy of another
+// computer's `projects` folder. The folder is only read. The reply names a listing that the
+// import request refers to; the path is never sent again.
+export const AgentImportHostSourceFindRequestMessageSchema = z.object({
+  type: z.literal("agent.import.host_source.find_conversations.request"),
+  requestId: z.string(),
+  /** Absolute path on the Host: a `projects` folder, or a folder holding one or `.claude/projects`. */
+  folder: z.string(),
+});
+
+/** Where the chats of one project in the copy go, chosen by the owner. */
+export const AgentImportHostSourceDestinationSchema = z.object({
+  /** The project folder as the copy names it. Only a label: it is never opened. */
+  sourceCwd: z.string(),
+  /** An absolute folder on the Host. */
+  destination: z.string(),
+  /** The Claude account that continues the chats. */
+  providerId: z.string(),
+});
+
+// COMPAT(hostConversationSources): added 2026-12-19; gate on
+// server_info.features.hostConversationSources through 2027-06-10. Owner only. A dry run changes
+// nothing. A real run copies each chosen conversation into its account, brings it in held in
+// Always Ask, and streams one `.update` per conversation before its response. A conversation
+// whose project has no destination is left out.
+export const AgentImportHostSourceImportRequestMessageSchema = z.object({
+  type: z.literal("agent.import.host_source.import_conversations.request"),
+  requestId: z.string(),
+  listingId: z.string(),
+  dryRun: z.boolean().optional(),
+  conversationIds: z.array(z.string()),
+  destinations: z.array(AgentImportHostSourceDestinationSchema),
+  /**
+   * Which model and level each chat continues on: the receiving account's default (the default),
+   * or each chat's own recorded ones where the account offers them. Speed and mode never come from
+   * the chat.
+   */
+  settings: z.enum(["account_default", "own"]).optional(),
+});
+
 // COMPAT(conversationImportCancel): added 2026-12-07; gate on
 // server_info.features.conversationImportCancel through 2027-06-07. Asks a running batch to stop
 // before its next conversation. The batch still sends its response; conversations it did not
@@ -2833,6 +3033,8 @@ export const RefreshAgentRequestMessageSchema = z.object({
 
 export const CancelAgentRequestMessageSchema = z.object({
   type: z.literal("cancel_agent_request"),
+  rewindId: z.string().min(1).optional(),
+  dismissRewindId: z.string().min(1).optional(),
   agentId: z.string(),
   requestId: z.string().optional(),
 });
@@ -2943,6 +3145,15 @@ export const AgentForkContextRequestMessageSchema = z.object({
   requestId: z.string(),
 });
 
+// COMPAT(agentImportHold): added 2026-12-19; sent only to daemons advertising agentImportHold.
+export const AgentImportLiftHoldRequestMessageSchema = z.object({
+  type: z.literal("agent.import.lift_hold.request"),
+  requestId: z.string(),
+  agentId: z.string(),
+  /** The owner saw and accepted that earlier messages in the thread were not written in Vorteo. */
+  acknowledged: z.boolean(),
+});
+
 export const SetAgentModeRequestMessageSchema = z.object({
   type: z.literal("set_agent_mode_request"),
   agentId: z.string(),
@@ -3034,14 +3245,23 @@ export const AgentConfigApplyResponseMessageSchema = z.object({
 
 /**
  * Moves an idle thread to another account or profile. The daemon starts a new
- * native session with recorded context and keeps the thread's identity, goal,
+ * native session with recorded context and keeps the thread's identity,
  * checklist and journal. Gated on `server_info.features.agentProfileSwitch`.
  */
 export const AgentProfileSwitchRequestMessageSchema = z.object({
   type: z.literal("agent.profile.switch.request"),
+  // COMPAT(agentProfileSwitchStopTurn): added 2026-12-17. Older Hosts cannot hold
+  // queue delivery between cancellation and switching, so gate this on server_info.
+  stopTurn: z.boolean().optional(),
+  // COMPAT(agentProfileSwitchAfterTurn): added 2026-12-17. Only send to supporting Hosts.
+  afterTurnId: z.string().min(1).optional(),
+  cancelAfterTurnId: z.string().min(1).optional(),
   agentId: z.string(),
   provider: z.string(),
   profileId: z.string().optional(),
+  // COMPAT(agentProfileSwitchRoute): added 2026-12-19, remove gate after 2027-06-19.
+  routeProfile: z.boolean().optional(),
+  accountChosenByOwner: z.boolean().optional(),
   model: z.string().nullable().optional(),
   thinkingOptionId: z.string().nullable().optional(),
   reason: z.enum(["manual", "quota"]).optional(),
@@ -3111,6 +3331,60 @@ export const AgentProfileSwitchResponseMessageSchema = z.object({
 });
 
 /**
+ * Inspects or applies updated saved-profile lossless rules (custom instructions, skill selections,
+ * helper caps, quota reserve, and default effort/permissions for the thread's current model) to
+ * one or more existing threads on their next message without popups, model swaps, or losing
+ * conversation history. Node access changes always require recreating the thread and are reported
+ * honestly via `nodeAccessRequiresRecreate`. Gated on `server_info.features.agentProfileApplyUpdates`.
+ */
+export const AgentProfileApplyUpdatesRequestMessageSchema = z.object({
+  type: z.literal("agent.profile.apply_updates.request"),
+  profileId: z.string().optional(),
+  agentIds: z.array(z.string()).optional(),
+  dryRun: z.boolean().optional(),
+  applyInstructions: z.boolean().optional(),
+  applySkills: z.boolean().optional(),
+  applyHelperCaps: z.boolean().optional(),
+  applyQuotaReserve: z.boolean().optional(),
+  applyEffortAndPermissions: z.boolean().optional(),
+  requestId: z.string(),
+});
+
+export const AgentProfileThreadSkillChangeSchema = z.object({
+  change: z.enum(["added", "updated", "removed"]),
+  name: z.string(),
+  version: z.string(),
+});
+export type AgentProfileThreadSkillChange = z.infer<typeof AgentProfileThreadSkillChangeSchema>;
+
+export const AgentProfileThreadUpdateItemSchema = z.object({
+  agentId: z.string(),
+  profileId: z.string(),
+  outcome: z.enum(["updated", "up-to-date", "would-update", "skipped", "error"]),
+  instructionsChanged: z.boolean(),
+  skillsChanged: z.boolean(),
+  skillChanges: z.array(AgentProfileThreadSkillChangeSchema),
+  helperCapsChanged: z.boolean().optional(),
+  quotaReserveChanged: z.boolean().optional(),
+  effortAndPermissionsChanged: z.boolean().optional(),
+  nodeAccessRequiresRecreate: z.boolean(),
+  /** The change is saved but a busy or still-running session only takes it after it restarts. */
+  appliesAfterRestart: z.boolean().optional(),
+  error: z.string().optional(),
+});
+export type AgentProfileThreadUpdateItem = z.infer<typeof AgentProfileThreadUpdateItemSchema>;
+
+export const AgentProfileApplyUpdatesResponseMessageSchema = z.object({
+  type: z.literal("agent.profile.apply_updates.response"),
+  payload: z.object({
+    requestId: z.string(),
+    dryRun: z.boolean(),
+    items: z.array(AgentProfileThreadUpdateItemSchema),
+    error: z.string().nullable().optional(),
+  }),
+});
+
+/**
  * Continues a thread whose native session another program writes in a copy of that session:
  * the provider forks it with its whole history and the thread uses the copy from then on. The
  * other program keeps the original. `expectedSessionId` is the session the refusal named; a
@@ -3175,8 +3449,6 @@ export const AgentHistoryLookupDisableResponseMessageSchema = z.object({
   payload: AgentActionResponsePayloadSchema,
 });
 
-export const AgentRewindModeSchema = z.enum(["conversation", "files", "both"]);
-
 export const AgentRewindRequestMessageSchema = z.object({
   type: z.literal("agent.rewind.request"),
   agentId: z.string(),
@@ -3188,6 +3460,7 @@ export const AgentRewindRequestMessageSchema = z.object({
 export const AgentRewindResponseMessageSchema = z.object({
   type: z.literal("agent.rewind.response"),
   payload: z.object({
+    stopped: z.boolean().optional(),
     requestId: z.string(),
     agentId: z.string(),
     ok: z.boolean(),
@@ -3221,6 +3494,19 @@ export const ProjectIconSetResponseSchema = z.object({
     accepted: z.boolean(),
     error: z.string().nullable(),
   }),
+});
+
+export const ProjectColorSetResponsePayloadSchema = z.object({
+  requestId: z.string(),
+  projectId: z.string(),
+  accepted: z.boolean(),
+  color: ProjectColorSchema.nullable(),
+  error: z.string().nullable(),
+});
+
+export const ProjectColorSetResponseSchema = z.object({
+  type: z.literal("project.color.set.response"),
+  payload: ProjectColorSetResponsePayloadSchema,
 });
 
 export const ProjectRemoveResponsePayloadSchema = z.object({
@@ -3791,6 +4077,9 @@ export const ArchiveWorkspaceRequestSchema = z.object({
   type: z.literal("archive_workspace_request"),
   workspaceId: z.string(),
   requestId: z.string(),
+  // COMPAT(threadFolders): added 2026-12-20; older daemons ignore it and archive.
+  // Refuse with `record_not_empty` when an unarchived thread is filed in the record.
+  requireEmpty: z.boolean().optional(),
 });
 
 // Create a new workspace record. Unlike open_project, this never deduplicates by
@@ -4415,6 +4704,8 @@ export const SessionEventSubscriptionSchema = z.enum([
   "hub.execution.agent.stream",
   "sidebar.state.changed",
   "schedule.changed",
+  // COMPAT(previewsChangedEvents): added December 2026; request only when the host advertises it.
+  "previews.changed",
 ]);
 export type SessionEventSubscription = z.infer<typeof SessionEventSubscriptionSchema>;
 export const SessionEventsSetSubscriptionRequestSchema = z.object({
@@ -4490,9 +4781,11 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   UpdateAgentRequestMessageSchema,
   ProjectRenameRequestSchema,
   ProjectIconSetRequestSchema,
+  ProjectColorSetRequestSchema,
   ProjectRemoveRequestSchema,
   WorkspaceTitleSuggestRequestSchema,
   WorkspaceMatchSuggestRequestSchema,
+  AgentTitleSuggestRequestSchema,
   WorkspaceTitleSetRequestSchema,
   WorkspaceProjectSetRequestSchema,
   ProjectSyncListRequestSchema,
@@ -4593,6 +4886,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ImportAgentRequestMessageSchema,
   AgentImportFindConversationsRequestMessageSchema,
   AgentImportConversationsRequestMessageSchema,
+  AgentImportHostSourceFindRequestMessageSchema,
+  AgentImportHostSourceImportRequestMessageSchema,
   AgentImportCancelConversationsRequestMessageSchema,
   RefreshAgentRequestMessageSchema,
   CancelAgentRequestMessageSchema,
@@ -4606,6 +4901,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProviderSubagentTimelineRequestMessageSchema,
   SetAgentTimelineSubscriptionRequestMessageSchema,
   AgentForkContextRequestMessageSchema,
+  AgentImportLiftHoldRequestMessageSchema,
   SetAgentModeRequestMessageSchema,
   SetAgentModelRequestMessageSchema,
   SetAgentThinkingRequestMessageSchema,
@@ -4638,6 +4934,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   SetAgentFeatureRequestMessageSchema,
   AgentConfigApplyRequestMessageSchema,
   AgentProfileSwitchRequestMessageSchema,
+  AgentProfileApplyUpdatesRequestMessageSchema,
   AgentDetachRequestMessageSchema,
   AgentNativeSessionContinueInCopyRequestMessageSchema,
   AgentMoveRequestMessageSchema,
@@ -4939,6 +5236,8 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceTitleSuggestions: z.boolean().optional(),
         // COMPAT(workspaceMatchSuggestions): added in v26.11, remove gate after 2027-06-30.
         workspaceMatchSuggestions: z.boolean().optional(),
+        // COMPAT(agentTitleSuggestions): added 2026-12-19, remove gate after 2027-06-19.
+        agentTitleSuggestions: z.boolean().optional(),
         // COMPAT(agentRequestReceipts): added in v0.8.0; remove gate after 2027-03-05.
         agentRequestReceipts: z.boolean().optional(),
         // COMPAT(workspaceRequestReceipts): added in v0.8.0; remove gate after 2027-03-07.
@@ -4965,6 +5264,8 @@ export const ServerInfoStatusPayloadSchema = z
         scheduleConfigurationRevision: z.boolean().optional(),
         // COMPAT(scheduleQuotaPolicy): added in v0.7.2; retain while policy-unaware hosts are supported.
         scheduleQuotaPolicy: z.boolean().optional(),
+        // COMPAT(scheduleProfileId): added 2026-12-20, remove gate after 2027-06-20 when all supported Hosts advertise it.
+        scheduleProfileId: z.boolean().optional(),
         estimatedHourlyQuota: z.boolean().optional(),
         prepaidQuotaAuthorization: z.boolean().optional(),
         connectedHosts: z.boolean().optional(),
@@ -4975,6 +5276,9 @@ export const ServerInfoStatusPayloadSchema = z
         executionNodesLiveAttach: z.boolean().optional(),
         // COMPAT(workerNodeSharing): added 2026-12-15, remove gate after 2027-06-15 when all supported Hosts advertise it.
         workerNodeSharing: z.boolean().optional(),
+        // COMPAT(agentProfileNodeAccess): added 2026-12-19, remove gate after 2027-06-19 when all supported Hosts advertise it.
+        // The daemon applies a profile's optional `nodeAccess` (chat-only, or a starting Node selection) to new threads.
+        agentProfileNodeAccess: z.boolean().optional(),
         // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Per-session indicator of whether this socket may mutate a running thread's nodes.
         executionNodesLiveAttachAllowed: z.boolean().optional(),
         // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Distinguishes passwordless daemons from ineligible sessions when live attach is disallowed.
@@ -5062,6 +5366,8 @@ export const ServerInfoStatusPayloadSchema = z
         pluginSourceInstallation: z.boolean().optional(),
         // COMPAT(pluginPinnedInstallation): added in v131; remove gate after 2027-10-06.
         pluginPinnedInstallation: z.boolean().optional(),
+        // COMPAT(pluginBuiltinProviders): added 2026-12-19, remove gate after 2027-12-19.
+        pluginBuiltinProviders: z.boolean().optional(),
         // COMPAT(pluginDirectoryBindings): added in v131; remove gate after 2027-10-06.
         pluginDirectoryBindings: z.boolean().optional(),
         // COMPAT(pluginSourceUpdates): added in v0.8.0; remove gate after 2027-03-16 once daemon floor supports reviewed updates.
@@ -5105,6 +5411,8 @@ export const ServerInfoStatusPayloadSchema = z
         "terminal-grapheme-widths": z.boolean().optional(),
         // COMPAT(rewind): added in v0.1.X, drop the gate when floor >= v0.1.X.
         rewind: z.boolean().optional(),
+        // COMPAT(rewindProgress): added 2026-12-19, remove after 2027-06-19 once all supported daemons advertise it.
+        rewindProgress: z.boolean().optional(),
         // COMPAT(agentTimelinePromptIndex): added in v0.2.X, drop the gate when floor >= v0.2.X.
         agentTimelinePromptIndex: z.boolean().optional(),
         // COMPAT(agentTimelinePromptIndexAfterSeq): added in v0.11.0, remove gate after 2027-04-29.
@@ -5175,6 +5483,11 @@ export const ServerInfoStatusPayloadSchema = z
         // reports what its move rule sees for each row (usage.account_order.status).
         accountOrderStatus: z.boolean().optional(),
         providerAccountLogin: z.boolean().optional(),
+        /** Default provider ids accepting Host device login over provider.login.*. */
+        pluginDeviceLogin: z.array(z.string()).optional(),
+        // COMPAT(providerLoginOwnerApp): added 2026-12-19. False when this socket is not the
+        // owner's app, so provider.login.* is refused; absent on older daemons.
+        providerLoginAllowed: z.boolean().optional(),
         codexAccountCreation: z.boolean().optional(),
         claudeAccountCreation: z.boolean().optional(),
         // COMPAT(providerGateway): added 2026-12-08, retain until 2027-06-08. The daemon answers
@@ -5209,6 +5522,10 @@ export const ServerInfoStatusPayloadSchema = z
         // judges workers by the shared finish rule (`worker-finish.ts`), released (`closed`) ones
         // included. Without it, clients group workers as main does and use main's plain archive.
         finishedWorkerArchive: z.boolean().optional(),
+        // COMPAT(archiveRefuseIfBusy): added 2026-12-19, remove after 2027-06-19.
+        archiveRefuseIfBusy: z.boolean().optional(),
+        // COMPAT(bulkWorkerArchive): added 2026-12-19, remove after 2027-06-19.
+        bulkWorkerArchive: z.boolean().optional(),
         // COMPAT(agentMove): added 2026-12-08; gate moving a thread to another workspace.
         agentMove: z.boolean().optional(),
         agentGoals: z.boolean().optional(),
@@ -5219,6 +5536,9 @@ export const ServerInfoStatusPayloadSchema = z
         heavyJobStatus: z.boolean().optional(),
         // COMPAT(usageLimitResume): added 2026-10-22; gate the usage-limit resume controls.
         usageLimitResume: z.boolean().optional(),
+        // COMPAT(signedOutAccountHold): added 2026-12-19, remove gate after 2027-06-19; the daemon holds a
+        // signed-out account's threads and marks its usage reading with `signedOutSince`.
+        signedOutAccountHold: z.boolean().optional(),
         // COMPAT(providerUsageForecast): added 2026-12-06, remove gate after 2027-06-06; usage windows may carry `forecast`.
         providerUsageForecast: z.boolean().optional(),
         coordinatorBootstrapReview: z.boolean().optional(),
@@ -5277,6 +5597,10 @@ export const ServerInfoStatusPayloadSchema = z
         sidebarFolders: z.boolean().optional(),
         // COMPAT(sidebarPlacement): added 2026-11-03; gate placeFirst writes until the daemon floor includes them.
         sidebarPlacement: z.boolean().optional(),
+        // COMPAT(threadFolders): added 2026-12-19; gate filing a thread in a folder and the place writes until the daemon floor includes them.
+        threadFolders: z.boolean().optional(),
+        // COMPAT(threadSpots): added 2026-12-22; gate the spots of dragged threads until the daemon floor includes them.
+        threadSpots: z.boolean().optional(),
         // COMPAT(scheduleEvents): added 2026-11-30; remove 15s polling fallback after 2027-05-30 once daemon floor includes schedule push events.
         scheduleEvents: z.boolean().optional(),
         checklistReviewStatus: z.boolean().optional(),
@@ -5288,22 +5612,37 @@ export const ServerInfoStatusPayloadSchema = z
         agentReplyModel: z.boolean().optional(),
         // COMPAT(agentDefaultModel): added 2026-12-08; agent snapshots may carry defaultModelId. Remove the gate after 2027-06-08, once the supported daemon floor includes it.
         agentDefaultModel: z.boolean().optional(),
+        // COMPAT(agentImportHold): added 2026-12-19; remove the gate after 2027-06-19.
+        agentImportHold: z.boolean().optional(),
+        // COMPAT(hostConversationSources): added 2026-12-19; remove the gate after 2027-06-19.
+        hostConversationSources: z.boolean().optional(),
+        // COMPAT(heldRefusalNotice): added 2026-12-19; remove the gate after 2027-06-19.
+        heldRefusalNotice: z.boolean().optional(),
         // COMPAT(agentQuestions): added in v0.11.0-beta.3.vorteo.690; gate the Open questions card until the daemon floor includes it.
         agentQuestions: z.boolean().optional(),
         // COMPAT(agentQuestionInputs): added November 2026; send typed answer fields only when advertised.
         agentQuestionInputs: z.boolean().optional(),
         // COMPAT(agentQuestionMedia): added December 2026; option media thumbnails and gallery routes.
         agentQuestionMedia: z.boolean().optional(),
+        // COMPAT(agentQuestionAnswerMedia): added December 2026; gate photo/image attachments in Open Question answers.
+        agentQuestionAnswerMedia: z.boolean().optional(),
         // COMPAT(agentQuestionDismiss): added December 2026; gate owner delete-without-answering RPC.
         agentQuestionDismiss: z.boolean().optional(),
+        // COMPAT(agentQuestionEscalation): added December 2026; daemon routes child questions through supervisor chain before owner inbox.
+        agentQuestionEscalation: z.boolean().optional(),
         // COMPAT(agentCreatedBy): added November 2026; agent snapshots carry createdByAgentId.
         agentCreatedBy: z.boolean().optional(),
         // COMPAT(agentBackgroundWork): added December 2026; agent snapshots carry backgroundWork.
         agentBackgroundWork: z.boolean().optional(),
+        // COMPAT(agentSnapshotBadgeCounts): added 2026-12-15; agent snapshots carry
+        // queuedMessageCount and activeProviderSubagentCount; remove fallbacks after 2027-06-15.
+        agentSnapshotBadgeCounts: z.boolean().optional(),
         // COMPAT(previews): added November 2026; gate the Artifacts gallery until the daemon floor includes it.
         previews: z.boolean().optional(),
         // COMPAT(artifactsV2): added December 2026; gates removeLineage, bulk clear, and globalLiveUrls requests.
         artifactsV2: z.boolean().optional(),
+        // COMPAT(previewsChangedEvents): added December 2026; gates the previews.changed event subscription.
+        previewsChangedEvents: z.boolean().optional(),
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain wire field.
         projectedSubagentTimeline: z.boolean().optional(),
         wholeTurnTimeline: z.boolean().optional(),
@@ -5376,6 +5715,8 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceScriptManagement: z.boolean().optional(),
         // COMPAT(projectCustomIcon): added in v0.2.0, remove after 2027-01-20.
         projectCustomIcon: z.boolean().optional(),
+        // COMPAT(projectColors): added 2026-12-19, remove after 2027-06-19.
+        projectColors: z.boolean().optional(),
         // COMPAT(fsEntryOps): added in v0.3.0, remove gate after 2027-02-08.
         fsEntryOps: z.boolean().optional(),
         // COMPAT(fsEntryDuplicate): added in v0.3.0, remove gate after 2027-02-09.
@@ -5416,15 +5757,25 @@ export const ServerInfoStatusPayloadSchema = z
         agentConfigApply: z.boolean().optional(),
         // COMPAT(agentProfileSwitch): added in Vorteo 2026-10, remove gate after 2027-04-22.
         agentProfileSwitch: z.boolean().optional(),
+        // COMPAT(agentProfileSwitchRoute): added 2026-12-19, remove gate after 2027-06-19.
+        agentProfileSwitchRoute: z.boolean().optional(),
         // COMPAT(agentProfileSwitchPreview): added 2026-11-17; retain gate through 2027-05-17.
         agentProfileSwitchPreview: z.boolean().optional(),
         // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05.
         agentProfileSwitchRecordedContext: z.boolean().optional(),
+        // COMPAT(agentProfileSwitchStopTurn): added 2026-12-17.
+        agentProfileSwitchStopTurn: z.boolean().optional(),
+        agentProfileSwitchAfterTurn: z.boolean().optional(),
         // COMPAT(agentProfileSwitchFullerRecord): added 2026-12-12. When set, a new session after
         // a switch gets the latest summary and tool activity besides recent messages. Its absence
         // proves nothing: some daemons build that record without advertising it, and older ones
         // copy recent messages only.
         agentProfileSwitchFullerRecord: z.boolean().optional(),
+        // COMPAT(agentProfileApplyUpdates): added 2026-12-19; retain gate through 2027-06-19.
+        // The daemon accepts `agent.profile.apply_updates.request` to inspect (`dryRun`) or apply
+        // updated saved-profile custom instructions and skill policy/library changes to existing
+        // threads (node access changes always require recreate).
+        agentProfileApplyUpdates: z.boolean().optional(),
         // COMPAT(agentHistoryLookup): added 2026-12-06; retain the gate through 2027-06-06. The
         // history tool, the switch's `historyLookups` answer, the snapshot's `historyLookup` and
         // the disable request.
@@ -5828,6 +6179,9 @@ export const WorkspaceDescriptorPayloadSchema = z
     // Identifies the project's stored custom icon; null means automatic.
     // COMPAT(projectCustomIcon): added in v0.2.0, remove after 2027-01-20.
     projectCustomIconRevision: z.string().nullable().optional(),
+    // Persisted project badge colour and whether it was explicitly chosen by the owner.
+    // COMPAT(projectColors): added 2026-12-19, remove after 2027-06-19.
+    projectColor: ProjectColorSchema.nullable().optional(),
     projectRootPath: z.string(),
     workspaceDirectory: z.string().optional(),
     // COMPAT(workspaceSetupObservation): added in v0.12.0, remove optional after 2027-04-19.
@@ -5857,14 +6211,12 @@ export const WorkspaceDescriptorPayloadSchema = z
     background: z.boolean().optional(),
     archivingAt: z.string().nullable().optional().default(null),
     status: WorkspaceStateBucketSchema,
-    // Best-effort workspace status entry timestamp. Old daemons omit the
-    // field; old clients treat missing and null equivalently. The transform
-    // coerces a missing field to `null` so downstream code never has to
-    // handle `undefined`.
-    statusEnteredAt: z
-      .string()
-      .nullish()
-      .transform((value) => value ?? null),
+    // Older daemons omit this timestamp. Missing and explicit null have the same meaning.
+    statusEnteredAt: z.string().nullable().optional().default(null),
+    // COMPAT(workspaceQuotaHold): added 2026-12-19; older daemons omit it and older apps ignore it.
+    // Present when a workspace's highest non-idle activity is an active usage-limit hold so the
+    // app can render the amber clock before agent snapshots hydrate without changing `status`.
+    quotaHold: WorkspaceQuotaHoldSchema.nullable().optional(),
     activityAt: z.string().nullable(),
     createdAt: z.string().optional(),
     lastUserMessageAt: z.string().nullable().optional(),
@@ -6149,6 +6501,155 @@ export const AgentImportConversationsResponseMessageSchema = z.object({
   }),
 });
 
+/**
+ * One conversation in a named folder. `status` is ready, too_large, other_service,
+ * unknown_service, bad_folder_text, in_vorteo or archived_in_vorteo; only ready ones can be chosen.
+ */
+export const AgentImportHostSourceConversationSchema = z.object({
+  id: z.string(),
+  title: z.string().nullable(),
+  /** The project folder the copy names. Only a label. */
+  sourceCwd: z.string(),
+  lastActivityAt: z.string(),
+  sizeBytes: z.number().int().nonnegative(),
+  status: z.string(),
+  /** The existing Vorteo thread when it is already there. */
+  agentId: z.string().optional(),
+  /** The model and reasoning level the chat's last reply recorded. Applied only on request. */
+  recordedModel: z.string().nullable().optional(),
+  recordedLevel: z.string().nullable().optional(),
+  /** The Claude Code version that wrote it, and whether Vorteo measured that version. */
+  claudeCodeVersion: z.string().nullable().optional(),
+  versionTested: z.boolean().optional(),
+});
+
+export const AgentImportHostSourceProjectSchema = z.object({
+  sourceCwd: z.string(),
+  conversations: z.number().int().nonnegative(),
+  /** A Host folder at the very same path, offered as a choice and never applied. */
+  sameFolderOnHost: z.string().nullable(),
+});
+
+export const AgentImportHostSourceAccountSchema = z.object({
+  providerId: z.string(),
+  label: z.string(),
+});
+
+/**
+ * The folder-import payloads are named interfaces so the session message union refers to them by
+ * name; spelled out inline, the union's type grows past what the compiler can write to a
+ * declaration file (TS7056).
+ */
+export interface AgentImportHostSourceFindPayload {
+  requestId: string;
+  listingId: string | null;
+  conversations: z.infer<typeof AgentImportHostSourceConversationSchema>[];
+  projects: z.infer<typeof AgentImportHostSourceProjectSchema>[];
+  accounts: z.infer<typeof AgentImportHostSourceAccountSchema>[];
+  skipped: Record<string, number>;
+  notShown: number;
+  stopped: string | null;
+  signInFiles: boolean;
+  code: string | null;
+  error: string | null;
+}
+
+const AgentImportHostSourceFindPayloadSchema: z.ZodType<AgentImportHostSourceFindPayload> =
+  z.object({
+    requestId: z.string(),
+    /** Names this listing for the import request; valid for 15 minutes. Null on refusal. */
+    listingId: z.string().nullable(),
+    conversations: z.array(AgentImportHostSourceConversationSchema),
+    projects: z.array(AgentImportHostSourceProjectSchema),
+    /** Claude accounts that can continue the conversations. */
+    accounts: z.array(AgentImportHostSourceAccountSchema),
+    /** Entries skipped while reading, by fixed reason, such as "link" or "not-a-conversation". */
+    skipped: z.record(z.string(), z.number().int().nonnegative()),
+    /** Conversations beyond the newest the listing reads; they are not listed. */
+    notShown: z.number().int().nonnegative(),
+    /** Set when a limit or the deadline ended the walk early. */
+    stopped: z.string().nullable(),
+    /** True when sign-in or settings files sit beside the conversations. They were not opened. */
+    signInFiles: z.boolean(),
+    /** A fixed refusal code, such as "owner_only" or "outside_home". */
+    code: z.string().nullable(),
+    error: z.string().nullable(),
+  });
+
+export const AgentImportHostSourceFindResponseMessageSchema = z.object({
+  type: z.literal("agent.import.host_source.find_conversations.response"),
+  payload: AgentImportHostSourceFindPayloadSchema,
+});
+
+/**
+ * `outcome` is will_import (dry run), imported, skipped or failed. `reason` names why one was
+ * skipped or failed, with fixed codes such as no_destination, too_large, in_vorteo or changed.
+ */
+export const AgentImportHostSourceResultSchema = z.object({
+  id: z.string(),
+  title: z.string().nullable(),
+  sourceCwd: z.string(),
+  outcome: z.string(),
+  reason: z.string().optional(),
+  destination: z.string().optional(),
+  providerId: z.string().optional(),
+  agentId: z.string().optional(),
+  placement: AgentImportPlacementPayloadSchema.optional(),
+  /**
+   * What the rebuilt copy leaves out, by kind only, such as "attachment" or "block:thinking":
+   * everything but the conversation's own user and assistant messages.
+   */
+  leftOut: z.record(z.string(), z.number().int().nonnegative()).optional(),
+  /** True only when the daemon re-read the thread it created and every check passed. */
+  verified: z.boolean().optional(),
+  failedChecks: z.array(z.string()).optional(),
+  timelineItems: z.number().int().nonnegative().optional(),
+});
+
+/** A named interface for the same reason as the listing payload: TS7056. */
+export interface AgentImportHostSourceUpdatePayload {
+  requestId: string;
+  item: z.infer<typeof AgentImportHostSourceResultSchema>;
+  completed: number;
+  total: number;
+}
+
+const AgentImportHostSourceUpdatePayloadSchema: z.ZodType<AgentImportHostSourceUpdatePayload> =
+  z.object({
+    requestId: z.string(),
+    item: AgentImportHostSourceResultSchema,
+    completed: z.number().int().nonnegative(),
+    total: z.number().int().nonnegative(),
+  });
+
+export const AgentImportHostSourceUpdateMessageSchema = z.object({
+  type: z.literal("agent.import.host_source.import_conversations.update"),
+  payload: AgentImportHostSourceUpdatePayloadSchema,
+});
+
+/** A named interface for the same reason as the listing payload: TS7056. */
+export interface AgentImportHostSourceImportPayload {
+  requestId: string;
+  dryRun: boolean;
+  items: z.infer<typeof AgentImportHostSourceResultSchema>[];
+  code: string | null;
+  error: string | null;
+}
+
+const AgentImportHostSourceImportPayloadSchema: z.ZodType<AgentImportHostSourceImportPayload> =
+  z.object({
+    requestId: z.string(),
+    dryRun: z.boolean(),
+    items: z.array(AgentImportHostSourceResultSchema),
+    code: z.string().nullable(),
+    error: z.string().nullable(),
+  });
+
+export const AgentImportHostSourceImportResponseMessageSchema = z.object({
+  type: z.literal("agent.import.host_source.import_conversations.response"),
+  payload: AgentImportHostSourceImportPayloadSchema,
+});
+
 // COMPAT(workspaceProjects): added in v0.1.97, drop the optional gate when floor >= v0.1.97.
 // A project parent that has zero active workspaces. The sidebar renders the
 // project row with a new-workspace child so projects persist after their last
@@ -6161,6 +6662,8 @@ export const WorkspaceProjectDescriptorPayloadSchema = z.object({
   projectCustomName: z.string().nullable().optional(),
   // COMPAT(projectCustomIcon): added in v0.2.0, remove after 2027-01-20.
   projectCustomIconRevision: z.string().nullable().optional(),
+  // COMPAT(projectColors): added 2026-12-19, remove after 2027-06-19.
+  projectColor: ProjectColorSchema.nullable().optional(),
   // Fingerprints the effective icon, including automatic discovery and the
   // absence of an icon. Clients may persist icon results against this value.
   // COMPAT(projectIconCache): added in v0.2.7, remove optional after 2027-02-12.
@@ -6648,6 +7151,9 @@ export const ArchiveWorkspaceResponseMessageSchema = z.object({
     workspaceId: z.string(),
     archivedAt: z.string().nullable(),
     error: z.string().nullable(),
+    // COMPAT(threadFolders): added 2026-12-20; older daemons never send it.
+    // Unknown codes from newer daemons degrade to null; clients fall back to `error`.
+    errorCode: z.enum(["record_not_empty"]).nullish().catch(null),
   }),
 });
 
@@ -6895,6 +7401,18 @@ export const AgentForkContextResponseMessageSchema = z.object({
     itemCount: z.number().int().nonnegative(),
     boundaryMessageId: z.string().nullable(),
     boundaryCursor: AgentTimelineCursorSchema.nullable().optional(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const AgentImportLiftHoldResponseMessageSchema = z.object({
+  type: z.literal("agent.import.lift_hold.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    lifted: z.boolean(),
+    /** A fixed refusal code, such as "owner_only" or "needs_acknowledgement". */
+    code: z.string().nullable(),
     error: z.string().nullable(),
   }),
 });
@@ -8491,6 +9009,10 @@ export const ProviderUsageSchema = z.object({
   authRecovery: z
     .object({ instructions: z.string(), method: z.literal("device_code").optional() })
     .optional(),
+  // COMPAT(signedOutAccountHold): added 2026-12-19. When the daemon began holding this account's
+  // queues, schedules and worker launches because its sign-in died. Omitted while nothing is held,
+  // including after a single refused usage check, and by daemons that predate the hold.
+  signedOutSince: z.string().optional(),
   // No credentials exist for this account, so it cannot start agents until someone signs in.
   // Omitted when credentials exist or the daemon predates the field.
   credentialsMissing: z.boolean().optional(),
@@ -8915,6 +9437,8 @@ export const PluginNpmInstallationSchema = z.object({
 });
 
 export const PluginListItemSchema = z.object({
+  // Set only by the daemon for loaded built-ins, never from a plugin manifest.
+  builtin: z.literal(true).optional(),
   providers: z.array(z.object({ id: AgentProviderSchema, label: z.string() })).optional(),
   id: PluginIdSchema,
   name: z.string().optional(),
@@ -9214,6 +9738,9 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   FetchAgentHistoryResponseMessageSchema,
   FetchRecentProviderSessionsResponseMessageSchema,
   AgentImportFindConversationsResponseMessageSchema,
+  AgentImportHostSourceFindResponseMessageSchema,
+  AgentImportHostSourceUpdateMessageSchema,
+  AgentImportHostSourceImportResponseMessageSchema,
   AgentImportConversationsUpdateMessageSchema,
   AgentImportConversationsResponseMessageSchema,
   AgentImportCancelConversationsResponseMessageSchema,
@@ -9245,6 +9772,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   SetAgentTimelineSubscriptionResponseMessageSchema,
   AgentAttentionRequiredMessageSchema,
   AgentForkContextResponseMessageSchema,
+  AgentImportLiftHoldResponseMessageSchema,
   CancelAgentResponseMessageSchema,
   ClearAgentAttentionResponseMessageSchema,
   WorkspaceCreateResponseSchema,
@@ -9313,6 +9841,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   SetAgentFeatureResponseMessageSchema,
   AgentConfigApplyResponseMessageSchema,
   AgentProfileSwitchResponseMessageSchema,
+  AgentProfileApplyUpdatesResponseMessageSchema,
   AgentDetachResponseMessageSchema,
   AgentNativeSessionContinueInCopyResponseMessageSchema,
   AgentMoveResponseMessageSchema,
@@ -9321,9 +9850,11 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   UpdateAgentResponseMessageSchema,
   ProjectRenameResponseSchema,
   ProjectIconSetResponseSchema,
+  ProjectColorSetResponseSchema,
   ProjectRemoveResponseSchema,
   WorkspaceTitleSuggestResponseSchema,
   WorkspaceMatchSuggestResponseSchema,
+  AgentTitleSuggestResponseSchema,
   WorkspaceTitleSetResponseSchema,
   WorkspaceProjectSetResponseSchema,
   ProjectSyncListResponseSchema,
@@ -9500,6 +10031,30 @@ export type FetchRecentProviderSessionsResponseMessage = z.infer<
 >;
 export type AgentImportConversationPayload = z.infer<typeof AgentImportConversationPayloadSchema>;
 export type AgentImportPlacementPayload = z.infer<typeof AgentImportPlacementPayloadSchema>;
+export type AgentImportHostSourceConversation = z.infer<
+  typeof AgentImportHostSourceConversationSchema
+>;
+export type AgentImportHostSourceProject = z.infer<typeof AgentImportHostSourceProjectSchema>;
+export type AgentImportHostSourceAccount = z.infer<typeof AgentImportHostSourceAccountSchema>;
+export type AgentImportHostSourceDestination = z.infer<
+  typeof AgentImportHostSourceDestinationSchema
+>;
+export type AgentImportHostSourceResult = z.infer<typeof AgentImportHostSourceResultSchema>;
+export type AgentImportHostSourceFindRequestMessage = z.infer<
+  typeof AgentImportHostSourceFindRequestMessageSchema
+>;
+export type AgentImportHostSourceFindResponseMessage = z.infer<
+  typeof AgentImportHostSourceFindResponseMessageSchema
+>;
+export type AgentImportHostSourceImportRequestMessage = z.infer<
+  typeof AgentImportHostSourceImportRequestMessageSchema
+>;
+export type AgentImportHostSourceImportResponseMessage = z.infer<
+  typeof AgentImportHostSourceImportResponseMessageSchema
+>;
+export type AgentImportHostSourceUpdateMessage = z.infer<
+  typeof AgentImportHostSourceUpdateMessageSchema
+>;
 export type AgentImportConversationResultPayload = z.infer<
   typeof AgentImportConversationResultPayloadSchema
 >;
@@ -9575,6 +10130,9 @@ export type AgentConfigApplyResponseMessage = z.infer<typeof AgentConfigApplyRes
 export type AgentProfileSwitchResponseMessage = z.infer<
   typeof AgentProfileSwitchResponseMessageSchema
 >;
+export type AgentProfileApplyUpdatesResponseMessage = z.infer<
+  typeof AgentProfileApplyUpdatesResponseMessageSchema
+>;
 export type AgentDetachResponseMessage = z.infer<typeof AgentDetachResponseMessageSchema>;
 export type AgentNativeSessionContinueInCopyResponseMessage = z.infer<
   typeof AgentNativeSessionContinueInCopyResponseMessageSchema
@@ -9587,6 +10145,8 @@ export type AgentRewindResponseMessage = z.infer<typeof AgentRewindResponseMessa
 export type UpdateAgentResponseMessage = z.infer<typeof UpdateAgentResponseMessageSchema>;
 export type ProjectRenameResponse = z.infer<typeof ProjectRenameResponseSchema>;
 export type ProjectIconSetResponse = z.infer<typeof ProjectIconSetResponseSchema>;
+export type ProjectColor = z.infer<typeof ProjectColorSchema>;
+export type ProjectColorSetResponse = z.infer<typeof ProjectColorSetResponseSchema>;
 export type ProjectRemoveResponse = z.infer<typeof ProjectRemoveResponseSchema>;
 export type WorkspaceTitleSetResponse = z.infer<typeof WorkspaceTitleSetResponseSchema>;
 export type WorkspaceTitleSetResponsePayload = z.infer<
@@ -9719,6 +10279,9 @@ export type ProjectSuggestion = z.infer<typeof ProjectSuggestionSchema>;
 export type ProjectSuggestionsResponse = z.infer<typeof ProjectSuggestionsResponseSchema>;
 export type FetchAgentRequestMessage = z.infer<typeof FetchAgentRequestMessageSchema>;
 export type AgentForkContextRequestMessage = z.infer<typeof AgentForkContextRequestMessageSchema>;
+export type AgentImportLiftHoldRequestMessage = z.infer<
+  typeof AgentImportLiftHoldRequestMessageSchema
+>;
 export type SendAgentMessageRequest = z.infer<typeof SendAgentMessageRequestSchema>;
 export type WaitForFinishRequest = z.infer<typeof WaitForFinishRequestSchema>;
 export type DictationStreamStartMessage = z.infer<typeof DictationStreamStartMessageSchema>;
@@ -9778,6 +10341,7 @@ export type UpdateAgentRequestMessage = z.infer<typeof UpdateAgentRequestMessage
 export type ProjectIconSource = z.infer<typeof ProjectIconSourceSchema>;
 export type ProjectRenameRequest = z.infer<typeof ProjectRenameRequestSchema>;
 export type ProjectIconSetRequest = z.infer<typeof ProjectIconSetRequestSchema>;
+export type ProjectColorSetRequest = z.infer<typeof ProjectColorSetRequestSchema>;
 export type ProjectRemoveRequest = z.infer<typeof ProjectRemoveRequestSchema>;
 export type WorkspaceTitleSetRequest = z.infer<typeof WorkspaceTitleSetRequestSchema>;
 export type WorkspacePinSetRequest = z.infer<typeof WorkspacePinSetRequestSchema>;
@@ -9790,6 +10354,9 @@ export type SetAgentFeatureRequestMessage = z.infer<typeof SetAgentFeatureReques
 export type AgentConfigApplyRequestMessage = z.infer<typeof AgentConfigApplyRequestMessageSchema>;
 export type AgentProfileSwitchRequestMessage = z.infer<
   typeof AgentProfileSwitchRequestMessageSchema
+>;
+export type AgentProfileApplyUpdatesRequestMessage = z.infer<
+  typeof AgentProfileApplyUpdatesRequestMessageSchema
 >;
 export type AgentDetachRequestMessage = z.infer<typeof AgentDetachRequestMessageSchema>;
 export type AgentNativeSessionContinueInCopyRequestMessage = z.infer<

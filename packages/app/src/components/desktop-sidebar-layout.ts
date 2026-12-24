@@ -82,6 +82,31 @@ export function resolveDesktopSidebarWidth(input: {
   });
 }
 
+/**
+ * Whether the desktop sidebar shows the rail. A saved collapse does; so does an expansion whose
+ * resolved width leaves no room past the snap width, as in a narrow window, where the expanded
+ * toolbar could not fit its fixed controls. One decision for the panel and its buttons.
+ */
+export function resolveDesktopSidebarCompact(input: {
+  savedCompact: boolean;
+  expandedWidth: number;
+}): boolean {
+  return input.savedCompact || input.expandedWidth <= SIDEBAR_COMPACT_SNAP_WIDTH;
+}
+
+/** Whether expanding the sidebar would leave it room past the snap width in this window. */
+export function desktopSidebarHasRoomToExpand(input: {
+  requestedWidth: number;
+  viewportWidth: number;
+  narrow?: boolean;
+  hasTopLeftWindowControls?: boolean;
+}): boolean {
+  return !resolveDesktopSidebarCompact({
+    savedCompact: false,
+    expandedWidth: resolveDesktopSidebarWidth(input),
+  });
+}
+
 export function resolveDesktopAppContentMinimum(input: {
   isSettingsRoute: boolean;
   explorerVisible?: boolean;
@@ -110,4 +135,25 @@ export function canDesktopAppSidebarShare(input: {
       SIDEBAR_OUTER_GAP * 2 >=
     input.contentMinimumWidth
   );
+}
+
+/** The parts of the expanded desktop sidebar, top to bottom. */
+export type DesktopSidebarPart = "toolbar" | "homePanel" | "list" | "footer";
+
+/**
+ * How the desktop sidebar groups its parts into panels. A floating frame draws one panel. A docked
+ * frame draws two boxes on an expanded sidebar: the toolbar above the list and the footer. The
+ * parts and their order are the same either way, and the collapsed rail is one panel in both.
+ * With Home links as icons, the Home panel follows the toolbar, in the upper box when docked;
+ * the rail has no room for it.
+ */
+export function resolveDesktopSidebarPanels(input: {
+  docked: boolean;
+  compact: boolean;
+  homePanel?: boolean;
+}): DesktopSidebarPart[][] {
+  if (input.compact) return [["toolbar", "list", "footer"]];
+  const top: DesktopSidebarPart[] = input.homePanel ? ["toolbar", "homePanel"] : ["toolbar"];
+  if (!input.docked) return [[...top, "list", "footer"]];
+  return [top, ["list", "footer"]];
 }

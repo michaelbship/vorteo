@@ -11,13 +11,21 @@ import {
 } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import {
+  AttachmentLightbox,
+  type ImageLightboxSource,
+  type LightboxImage,
+} from "@/components/attachment-lightbox";
+import type { StreamLayoutItem } from "@/agent-stream/layout";
+import { imageRuns } from "./image-runs";
+import { PublishedImages } from "./published-images";
 import { Button } from "@/components/ui/button";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { useReportActionError } from "@/hooks/use-action-error";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useSessionStore } from "@/stores/session-store";
 import { ArtifactLinkContext } from "./artifact-link-context";
-import { groupByLineage, type PreviewLineage } from "./model";
+import { thumbnailUrl, groupByLineage, requireArtifactVersion, type PreviewLineage } from "./model";
 import { kindLabel, PreviewThumb } from "./parts";
 import { useArtifactReview } from "./use-artifact-review";
 import {
@@ -26,6 +34,7 @@ import {
   usePreviewsHttpBase,
   usePreviewsSupported,
 } from "./use-previews";
+import { SNAPSHOT_FRAME_AVAILABLE } from "./snapshot-frame";
 import { PreviewZoom } from "./zoom";
 
 /** What the conversation's tiles read: the thread's gallery and stable ways to open a version. */
@@ -33,11 +42,33 @@ interface ThreadArtifacts {
   gallery: PreviewGallery | undefined;
   httpBase: string | null;
   canAct: boolean;
-  openInBrowser: (version: PreviewVersion) => void;
-  enlarge: (versionId: string) => void;
+  openLink: (versionId: string) => void;
+  expand: (uri: string, gallery: LightboxImage[]) => void;
+  openOriginal: (source: string) => void;
+  enlarge: (version: PreviewVersion) => void;
 }
 
 const ThreadArtifactsContext = createContext<ThreadArtifacts | null>(null);
+
+const Runs = createContext<ReturnType<typeof imageRuns> | null>(null);
+
+export function ImageRunsProvider({
+  history,
+  live,
+  children,
+}: {
+  history: StreamLayoutItem[];
+  live: StreamLayoutItem[];
+  children: ReactNode;
+}) {
+  const artifacts = useContext(ThreadArtifactsContext);
+  const versions = artifacts?.httpBase ? artifacts.gallery?.versions : undefined;
+  const groups = useMemo(
+    () => (versions ? imageRuns(history, live, versions) : null),
+    [history, live, versions],
+  );
+  return <Runs.Provider value={groups}>{children}</Runs.Provider>;
+}
 
 /** The enlarged artifact, by key, so its versions and ratings follow the live gallery. */
 interface ZoomTarget {
@@ -56,21 +87,31 @@ function lineageOf(gallery: PreviewGallery, target: ZoomTarget): PreviewLineage 
 /**
  * Gives one thread's conversation its artifact tiles and links. It reads the same
  * workspace-scoped gallery the Artifacts card shows, so a tile or link can only open what the
- * card could. With a direct connection, opening goes to the browser viewer at once; without
- * one, it enlarges the artifact in place, which still shows its title and versions.
+ * card could. Direct connections can display saved pages inline and pair a browser on demand.
  */
 export function ArtifactLinkProvider({
   serverId,
   agentId,
+  lazy = false,
   children,
 }: {
   serverId: string | null | undefined;
   agentId: string;
+  /**
+   * For surfaces that list many threads, such as Open questions: no gallery query, review read
+   * or change subscription until the first link is opened.
+   */
+  lazy?: boolean;
   children: ReactNode;
 }) {
   if (!serverId) return children;
   return (
-    <ThreadArtifactsProvider key={`${serverId}:${agentId}`} serverId={serverId} agentId={agentId}>
+    <ThreadArtifactsProvider
+      key={`${serverId}:${agentId}`}
+      serverId={serverId}
+      agentId={agentId}
+      lazy={lazy}
+    >
       {children}
     </ThreadArtifactsProvider>
   );
@@ -79,14 +120,17 @@ export function ArtifactLinkProvider({
 function ThreadArtifactsProvider({
   serverId,
   agentId,
+  lazy,
   children,
 }: {
   serverId: string;
   agentId: string;
+  lazy: boolean;
   children: ReactNode;
 }) {
   const supported = usePreviewsSupported(serverId);
-  const gallery = usePreviewsGallery(serverId, agentId, supported).data;
+  const [activated, setActivated] = useState(!lazy);
+  const { data: gallery, refetch } = usePreviewsGallery(serverId, agentId, supported && activated);
   const agentWorkspaceId = useSessionStore((state) => {
     const session = state.sessions[serverId];
     const agent = session?.agentDetails.get(agentId) ?? session?.agents.get(agentId);
@@ -109,40 +153,75 @@ function ThreadArtifactsProvider({
   const markVersionSeen = useStableEvent((version: PreviewVersion) => {
     if (version.kind !== "url") markSeen(version.id);
   });
-  const openInBrowser = useStableEvent((version: PreviewVersion) => {
-    if (httpBase && actions.canAct) markVersionSeen(version);
-    actions.openInBrowser(version);
+  const openInBrowser = useStableEvent((versionId: string) => {
+    actions.openInBrowser(versionId, markVersionSeen);
   });
   const zoomActions = useMemo(() => ({ ...actions, openInBrowser }), [actions, openInBrowser]);
-  const enlarge = useStableEvent((versionId: string) => {
-    const version = gallery?.versions.find((candidate) => candidate.id === versionId);
-    if (!version) return;
-    markVersionSeen(version);
-    setZoom({ lineage: version.lineage, workspaceId: version.workspaceId, versionId });
+  const [image, setImage] = useState<ImageLightboxSource | null>(null);
+  const closeImage = useCallback(() => setImage(null), []);
+  const imageVersion = useStableEvent(
+    (uri: string) =>
+      httpBase &&
+      gallery?.versions.find((v) => v.kind === "image" && thumbnailUrl(httpBase, v.id) === uri),
+  );
+  const openOriginal = useStableEvent((uri: string) => {
+    const version = imageVersion(uri);
+    if (version) openInBrowser(version.id);
   });
-  // Stable, so messages that render links do not re-render when connection status changes.
-  const openLink = useStableEvent((versionId: string) => {
-    if (!gallery) {
-      reportError(new Error("Artifacts are still loading. Try the link again in a moment."));
+  const expand = useStableEvent((uri: string, images: LightboxImage[]) => {
+    const version = imageVersion(uri);
+    if (version) markVersionSeen(version);
+    setImage({ type: "uri", uri, gallery: images });
+  });
+  const enlarge = useStableEvent((version: PreviewVersion) => {
+    markVersionSeen(version);
+    setZoom({ lineage: version.lineage, workspaceId: version.workspaceId, versionId: version.id });
+  });
+  const openInPlace = useStableEvent((version: PreviewVersion) => {
+    if (version.kind === "image" && version.hasThumbnail && httpBase) {
+      const uri = thumbnailUrl(httpBase, version.id);
+      markVersionSeen(version);
+      setImage({ type: "uri", uri, gallery: [{ uri, fileName: version.entry || version.title }] });
+      return true;
+    }
+    if (!isPage(version)) return false;
+    enlarge(version);
+    return true;
+  });
+  const openLink = useStableEvent(async (versionId: string) => {
+    setActivated(true);
+    const cached = gallery?.versions.find((version) => version.id === versionId);
+    // Live service links are never embedded: they open in the browser like any other link.
+    const embedded = cached && (cached.kind === "image" || isPage(cached));
+    if (httpBase && !embedded) {
+      actions.openInBrowser(versionId, markVersionSeen, openInPlace);
       return;
     }
-    const version = gallery.versions.find((candidate) => candidate.id === versionId);
-    if (!version) {
-      reportError(new Error("This artifact is not in this workspace, or it has been removed."));
+    // Avoid opening a blank browser tab for known pages. Verify the exact version first.
+    if (!supported || !actions.canAct) {
+      if (cached) return enlarge(cached);
+      reportError(new Error("Reconnect to this host to look up the artifact."));
       return;
     }
-    if (httpBase) openInBrowser(version);
-    else enlarge(versionId);
+    try {
+      const { data } = await refetch({ throwOnError: true });
+      if (!data) throw new Error("Could not load the workspace artifacts.");
+      const version = requireArtifactVersion(data, versionId);
+      if (!openInPlace(version)) enlarge(version);
+    } catch (error) {
+      reportError(error);
+    }
   });
   const closeZoom = useCallback(() => setZoom(null), []);
   const value = useMemo<ThreadArtifacts>(
-    () => ({ gallery, httpBase, canAct: actions.canAct, openInBrowser, enlarge }),
-    [actions.canAct, enlarge, gallery, httpBase, openInBrowser],
+    () => ({ gallery, httpBase, canAct: actions.canAct, openLink, enlarge, expand, openOriginal }),
+    [actions.canAct, enlarge, gallery, httpBase, openLink, expand, openOriginal],
   );
   return (
     <ArtifactLinkContext.Provider value={openLink}>
       <ThreadArtifactsContext.Provider value={value}>
         {children}
+        {image && <AttachmentLightbox source={image} onClose={closeImage} />}
         {zoom && zoomLineage ? (
           <PreviewZoom
             serverId={serverId}
@@ -165,15 +244,29 @@ function ThreadArtifactsProvider({
  * or is outside this workspace.
  */
 export function InlineArtifactTile({
+  rowId,
   versionId,
   children,
 }: {
+  rowId: string;
   versionId: string;
   children?: ReactNode;
 }) {
   const artifacts = useContext(ThreadArtifactsContext);
+  const run = useContext(Runs)?.get(rowId);
   const version = artifacts?.gallery?.versions.find((candidate) => candidate.id === versionId);
   if (!artifacts || !version) return children ?? null;
+  if (version.kind === "image" && version.hasThumbnail && artifacts.httpBase) {
+    if (run === null) return null;
+    return (
+      <PublishedImages
+        versions={run ?? [version]}
+        base={artifacts.httpBase}
+        expand={artifacts.expand}
+        openOriginal={artifacts.openOriginal}
+      />
+    );
+  }
   return <ArtifactTileView version={version} artifacts={artifacts} />;
 }
 
@@ -184,9 +277,9 @@ function ArtifactTileView({
   version: PreviewVersion;
   artifacts: ThreadArtifacts;
 }) {
-  const { httpBase, canAct, openInBrowser, enlarge } = artifacts;
-  const open = useCallback(() => openInBrowser(version), [openInBrowser, version]);
-  const enlargeThis = useCallback(() => enlarge(version.id), [enlarge, version.id]);
+  const { httpBase, canAct, openLink, enlarge } = artifacts;
+  const open = useCallback(() => openLink(version.id), [openLink, version.id]);
+  const enlargeThis = useCallback(() => enlarge(version), [enlarge, version]);
   const direct = httpBase !== null;
   return (
     <View style={styles.container} testID={`inline-artifact-${version.id}`}>
@@ -209,23 +302,24 @@ function ArtifactTileView({
           <Button
             variant="default"
             size="sm"
-            leftIcon={ExternalLink}
+            leftIcon={isPage(version) ? Maximize2 : ExternalLink}
             disabled={!direct || !canAct}
             onPress={open}
-            accessibilityHint="Opens the page in your browser, where you can rate and comment"
             testID="inline-artifact-open"
           >
             Open
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            leftIcon={Maximize2}
-            onPress={enlargeThis}
-            testID="inline-artifact-enlarge"
-          >
-            Enlarge
-          </Button>
+          {direct && isPage(version) ? null : (
+            <Button
+              variant="outline"
+              size="sm"
+              leftIcon={Maximize2}
+              onPress={enlargeThis}
+              testID="inline-artifact-enlarge"
+            >
+              Enlarge
+            </Button>
+          )}
         </View>
         {direct ? null : (
           <Text style={styles.note}>
@@ -286,3 +380,7 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
   },
 }));
+
+function isPage(version: PreviewVersion) {
+  return SNAPSHOT_FRAME_AVAILABLE && (version.kind === "web" || version.kind === "deck");
+}

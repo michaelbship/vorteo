@@ -13,13 +13,25 @@ Publish built output, not a project directory. A directory is copied up to 300 M
 
 ## Open an artifact from the conversation
 
-Where an agent publishes, the conversation shows a tile with the thumbnail, title and kind. **Open** opens the browser viewer in one click; **Enlarge** shows it in place with its versions. Publishing also returns a `link` such as `vorteo-artifact:<version id>` and a ready-made `markdown` link, and the agent's instructions ask it to write that link in its reply. The link names the version, never an address: the app looks it up in the thread's own gallery when you click and works out the daemon's address from the connection it has, so the same message opens on the Mac, on a phone and after the daemon moves. A link to a version outside the thread's workspace, or one that was removed, opens nothing and says so.
+On a direct connection, neighboring image publications share a gallery beside the text that explains them. A message, another tool or a new turn starts a new group. When the same image is revised within a group, the gallery shows its newest revision. Earlier versions stay in Artifacts.
+
+Select an image to zoom in place. Swipe at fit size or use the arrows to change images. When zoomed in, drag to pan. **Download** saves the selected file, and **Open in browser** opens it separately. On native devices, use the system share sheet to save or share the image. To see version history and feedback, open the image from Artifacts and choose **Versions and feedback**.
+
+Publishing returns a link such as `vorteo-artifact:<version id>` and a ready-made Markdown link for the reply. Clicking one checks the exact version against the current workspace gallery. Removed versions and versions outside this workspace stay unavailable, even if the tile is still visible.
+
+On a direct web or desktop connection, clicking a saved web page or slide deck opens it in the full window. The page handles its own scrolling and touch gestures. The floating strip has **Open in browser**, **More** and **Close**. Under **More**, choose a corner to move the strip away from page controls. You can also compare versions, rate the page, read comments or remove a version. Opening and closing this panel keeps the current page in place.
+
+Links to a running private service always open in your browser, from the conversation and from Live previews. A managed preview is a whole application with its own sign-in, storage and full-screen layout, and the in-app viewer's sandbox restricts all three. Only saved pages, slide decks and images open inside Vorteo.
+
+`vorteo-artifact:` links also open from an Open question, a checklist task's details and a journal entry. These surfaces load the thread's gallery only when a link is first opened.
 
 Opening the browser viewer needs a direct connection to the daemon. Over a relay the tile says so, and Enlarge and links show what that connection can: the title, kind and versions. An app without this support treats the link as one it cannot open and ignores the click.
 
 ## Previews belong to a workspace
 
 A preview is visible only in the workspace it was published in. The Previews card opens on **This thread**, the previews this thread published; **This workspace** shows every thread's previews in the same workspace. The daemon applies this, not only the card: it sends a card nothing from another workspace, the owner's actions from one workspace cannot reach another's preview, and `get_preview_feedback` returns only the calling agent's workspace. A thread with no workspace sees only its own previews. The same lineage key in two workspaces is two separate entries with their own version numbers. After a daemon restart, saved thread records supply the workspace before the thread has loaded.
+
+An open card updates when any thread in its workspace publishes, rates, or removes a preview. The daemon sends a `previews.changed` notice; an app that uses owned subscriptions receives it after subscribing to that session event while a gallery or live preview list is mounted, only on daemons advertising `previewsChangedEvents`. Older daemons broadcast the notice to clients without owned subscriptions.
 
 ## New versions wait for review
 

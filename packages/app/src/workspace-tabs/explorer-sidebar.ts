@@ -61,7 +61,7 @@ export function revealCompactDetail(workspaceKey: string, target: WorkspaceTabTa
   useWorkspaceLayoutStore.getState().openTab({ workspaceKey, target, intent: "reveal" });
 }
 
-/** Reveals the Explorer sidebar and selects one of its navigation trees. */
+/** Reveals the Explorer view: phone inline/sheet, native dock, or desktop workspace tab. */
 export function openExplorerSidebarView(
   input: ExplorerSidebarInput & { view: ExplorerSidebarView },
 ): void {
@@ -79,6 +79,22 @@ export function openExplorerSidebarView(
   }
   if (!input.workspaceKey) return;
   const store = useWorkspaceLayoutStore.getState();
+  if (input.view === "files") {
+    store.openTab({
+      workspaceKey: input.workspaceKey,
+      target: { kind: "files" },
+      intent: "reveal",
+    });
+    return;
+  }
+  if (input.view === "changes") {
+    store.openTab({
+      workspaceKey: input.workspaceKey,
+      target: { kind: "working_diff" },
+      intent: "reveal",
+    });
+    return;
+  }
   const paneId = store.showExplorerSidebar(input.workspaceKey);
   requestSupportingCard(input.workspaceKey, VIEW_TARGETS[input.view].kind);
   store.openTab({

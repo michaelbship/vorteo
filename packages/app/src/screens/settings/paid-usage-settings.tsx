@@ -71,7 +71,8 @@ export function paidUsageRows(input: {
 }
 
 /**
- * "When a plan runs out", above the Accounts list: one switch for every account. Keep going lets
+ * "Pay to keep going", the first row of the plan card above the Accounts list: one switch for
+ * every account. `embedded` draws it as rows inside that card instead of a card of its own. Keep going lets
  * every account with readable paid usage go past its plan when Vorteo picks it by itself; Wait
  * lets none; Per account shows a choice on each account whose paid usage is readable. An account
  * the owner picks himself for a thread may go past its plan under every choice.
@@ -82,12 +83,14 @@ export function PaidUsageSettings({
   environments,
   busy,
   save,
+  embedded = false,
 }: {
   snapshot: InstallationSettingsSnapshot;
   definitions: readonly InstallationProvider[];
   environments: readonly InstallationEnvironment[];
   busy: boolean;
   save(update: InstallationSettingsUpdate): void;
+  embedded?: boolean;
 }) {
   const paidUsage = snapshot.settings?.paidUsage;
   const hostServerId =
@@ -128,15 +131,18 @@ export function PaidUsageSettings({
   if (!paidUsage) return null;
   const hint = MODE_HINT[paidUsage.mode];
   return (
-    <View style={[settingsStyles.card, styles.card]} testID="settings-paid-usage">
+    <View
+      style={embedded ? undefined : [settingsStyles.card, styles.card]}
+      testID="settings-paid-usage"
+    >
       <View style={styles.block}>
-        <Text style={settingsStyles.rowTitle}>When a plan runs out</Text>
+        <Text style={settingsStyles.rowTitle}>Pay to keep going</Text>
         <SegmentedControl
           size="sm"
           options={MODE_OPTIONS}
           value={paidUsage.mode}
           onValueChange={setMode}
-          accessibilityLabel="When a plan runs out"
+          accessibilityLabel="Pay to keep going"
           testID="settings-paid-usage-mode"
         />
         {hint ? (
@@ -195,7 +201,7 @@ function PaidUsageAccountRow({
         options={options}
         value={row.choice}
         onValueChange={choose}
-        accessibilityLabel={`${name}, when its plan runs out`}
+        accessibilityLabel={`${name}, pay to keep going`}
         testID={`settings-paid-usage-choice-${definition.id}`}
       />
     </View>

@@ -1,5 +1,10 @@
 import { formatAmount } from "./format";
-import type { QuotaAccount, QuotaWindowRow } from "./global-quota";
+import {
+  accountWideWindows,
+  splitWindowRows,
+  type QuotaAccount,
+  type QuotaWindowRow,
+} from "./global-quota";
 import { deriveTone } from "./tone";
 
 export const RUNWAY_HORIZON_MS = 7 * 24 * 60 * 60 * 1000;
@@ -164,10 +169,7 @@ function tidy(value: number): number {
 }
 
 function accountAllowances(account: QuotaAccount, now: number): Allowance[] {
-  const windows = account.windows.filter(
-    (window): window is QuotaWindowRow & { remaining: number } =>
-      !window.separate && window.remaining !== null,
-  );
+  const windows = accountWideWindows(account.windows);
   if (windows.length) return windows.map((window) => windowAllowance(window, now));
   // Accounts that report only a capped balance, such as a monthly plan budget, run on it.
   const capped = account.balances.find(
@@ -335,20 +337,24 @@ function resetChanges(before: Probe, after: Probe): boolean {
 }
 
 /**
- * Local midnights inside the horizon, for the shared day axis. Each day is labeled at its
- * middle so the name sits over the day it names; a partial day at either end may fall outside.
+ * Local midnights on a lane of `horizonMs` whose now sits at `origin`, as fractions of the lane.
+ * Each day is labeled at its middle so the name sits over the day it names; a partial day at
+ * either end may fall outside. A lane that starts before now also gets the day already under
+ * way at its left edge, with `at` at or below zero: it has a name but no line to draw.
  */
-export function dayTicks(now: number, horizonMs = RUNWAY_HORIZON_MS): DayTick[] {
+export function dayTicks(now: number, horizonMs = RUNWAY_HORIZON_MS, origin = 0): DayTick[] {
   const ticks: DayTick[] = [];
   const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
-  const day = new Date(now);
-  day.setHours(24, 0, 0, 0);
-  while (day.getTime() < now + horizonMs) {
+  const begin = now - origin * horizonMs;
+  const day = new Date(begin);
+  // A lane starting at now calls its first, partial day "Now" instead of naming it.
+  day.setHours(origin > 0 ? 0 : 24, 0, 0, 0);
+  while (day.getTime() < begin + horizonMs) {
     const start = day.getTime();
     day.setDate(day.getDate() + 1);
     ticks.push({
-      at: (start - now) / horizonMs,
-      center: ((start + day.getTime()) / 2 - now) / horizonMs,
+      at: (start - begin) / horizonMs,
+      center: ((start + day.getTime()) / 2 - begin) / horizonMs,
       label: weekday.format(start),
     });
   }
@@ -498,11 +504,214 @@ export function runwayValue(account: QuotaAccount, runway: Runway): RunwayValue 
   }
 }
 
+/** A model whose own reported limit is below the account's, named beside the account. */
+export interface ModelChip {
+  family: string;
+  /** "Fable 6% · out ~Tue 7 PM", "Fable out · back Sat 4:00 AM" or "Fable out · back not known". */
+  text: string;
+  /**
+   * The word beside the account's number, with the hour: "Fable 6% · out ~Tue 7 PM",
+   * "Fable back Sat 4:00 AM", or "Fable out" when nothing says when.
+   */
+  short: string;
+  /** Out reads red; low or nearly out amber, as the lanes do. */
+  tone: "default" | "warning" | "danger";
+}
+
+/** A stretch of the week when one or more models cannot be used on this account. */
+export interface ModelGap {
+  /** Fractions of the horizon. */
+  start: number;
+  end: number;
+  /** "Fable", or every model whose stretches overlap, in the shared rule's order. */
+  names: string[];
+  /** "no Fable until Sat 4:00 AM", "no Fable from ~Tue 7 PM to Sat 4:00 AM", "no Fable, back not known". */
+  label: string;
+}
+
+/** A model's own limit as a lane from its window alone, drawn as a thin dashed line. */
+export interface ModelLimitLane {
+  family: string;
+  name: string;
+  runway: Runway;
+}
+
+export interface ModelLimits {
+  chips: ModelChip[];
+  gaps: ModelGap[];
+  models: ModelLimitLane[];
+}
+
+const NO_MODEL_LIMITS: ModelLimits = { chips: [], gaps: [], models: [] };
+
+/**
+ * What one model's own lower limit means for an account. The account's lane and number stay
+ * the reading; each model Claude limits on its own, and only while that limit is below the
+ * account's, gets a header word with its number and a thin dashed line inside the account's lane.
+ * Models bounded only by the account are not named.
+ */
+export function modelLimits(
+  account: QuotaAccount,
+  runway: Runway,
+  now: number,
+  timeZone?: string,
+  horizonMs = RUNWAY_HORIZON_MS,
+): ModelLimits {
+  if (account.disconnected) return NO_MODEL_LIMITS;
+  const windows = splitWindowRows(account.windows).modelLimits;
+  if (windows.length === 0) return NO_MODEL_LIMITS;
+  const models = windows.map((window) => {
+    const family = window.modelFamily!;
+    // The model's lane is its window alone: the account's credits are not known to cover it.
+    const own: QuotaAccount = {
+      ...account,
+      windows: [{ ...window, modelFamily: null }],
+      balances: [],
+      credits: null,
+    };
+    const resetsAt = window.resetsAt ? Date.parse(window.resetsAt) : NaN;
+    return {
+      family,
+      name: family.charAt(0).toUpperCase() + family.slice(1),
+      window,
+      runway: accountRunway(own, now, horizonMs),
+      resetsAt: Number.isFinite(resetsAt) ? resetsAt : null,
+    };
+  });
+  const accountOut = outStretches(runway);
+  const stretches = models
+    .flatMap((model) =>
+      outStretches(model.runway).map((stretch) => {
+        const { start, end } = joinStretches(stretch, accountOut);
+        // Past the week, a stated reset still says when the model returns.
+        return { start, end, names: [model.name], resets: [model.resetsAt] };
+      }),
+    )
+    .sort((left, right) => left.start - right.start);
+  const merged: typeof stretches = [];
+  for (const stretch of stretches) {
+    const last = merged[merged.length - 1];
+    if (last && stretch.start <= last.end + STRETCH_EPSILON) {
+      last.end = Math.max(last.end, stretch.end);
+      last.names = [...new Set([...last.names, ...stretch.names])];
+      last.resets = [...last.resets, ...stretch.resets];
+    } else merged.push({ ...stretch, names: [...stretch.names], resets: [...stretch.resets] });
+  }
+  const order = models.map((model) => model.name);
+  const gaps = merged.map((stretch): ModelGap & { back: string | null } => {
+    const names = order.filter((name) => stretch.names.includes(name));
+    const back = stretchReturn(stretch, now, horizonMs, timeZone);
+    return { start: stretch.start, end: stretch.end, names, label: "", back };
+  });
+  for (const gap of gaps) {
+    const who = joinNames(gap.names);
+    if (gap.start <= 0) {
+      gap.label = gap.back ? `no ${who} until ${gap.back}` : `no ${who}, back not known`;
+    } else {
+      const from = formatShortMoment(
+        new Date(now + gap.start * horizonMs).toISOString(),
+        now,
+        timeZone,
+        { approximate: true },
+      );
+      gap.label = gap.back ? `no ${who} from ~${from} to ${gap.back}` : `no ${who} from ~${from}`;
+    }
+  }
+  const chips = models.map((model): ModelChip => {
+    if (model.runway.state === "out") {
+      const gap = gaps.find((entry) => entry.start <= 0 && entry.names.includes(model.name));
+      const back = gap?.back ? `back ${gap.back}` : "back not known";
+      const short = gap?.back ? `${model.name} back ${gap.back}` : `${model.name} out`;
+      return { family: model.family, text: `${model.name} out · ${back}`, short, tone: "danger" };
+    }
+    const left = Math.round(model.window.remaining);
+    const runsOut = model.runway.events.find((event) => event.kind === "runsOut");
+    const when = runsOut
+      ? formatShortMoment(runsOut.time, now, timeZone, { approximate: true })
+      : null;
+    const text = when ? `${model.name} ${left}% · out ~${when}` : `${model.name} ${left}%`;
+    const tone = deriveTone(100 - left) === "default" ? "default" : "warning";
+    return { family: model.family, text, short: text, tone };
+  });
+  return {
+    chips,
+    gaps: gaps.map(({ back: _back, ...gap }) => gap),
+    models: models.map(({ family, name, runway: lane }) => ({ family, name, runway: lane })),
+  };
+}
+
+/** Stretches closer than this, as a fraction of the week, are one. */
+const STRETCH_EPSILON = 1e-9;
+
+interface Stretch {
+  start: number;
+  end: number;
+}
+
+/**
+ * Where a lane is out, as whole stretches. One that the pace reaches starts at the run-out mark,
+ * where its label says it does, not where the level first rounds to nothing just before.
+ */
+function outStretches(runway: Runway): Stretch[] {
+  const stretches: Stretch[] = [];
+  for (const segment of runway.segments) {
+    if (segment.state !== "out") continue;
+    const last = stretches[stretches.length - 1];
+    if (last && segment.start <= last.end + STRETCH_EPSILON) last.end = segment.end;
+    else stretches.push({ start: segment.start, end: segment.end });
+  }
+  for (const event of runway.events) {
+    if (event.kind !== "runsOut" || event.after !== "out") continue;
+    const stretch = stretches.find((entry) => entry.start <= event.at && event.at < entry.end);
+    if (stretch) stretch.start = event.at;
+  }
+  return stretches;
+}
+
+/** A model's stretch grown by every account stretch it overlaps or touches. */
+function joinStretches(stretch: Stretch, accountOut: readonly Stretch[]): Stretch {
+  const joined = { ...stretch };
+  for (const other of accountOut) {
+    if (
+      other.start <= joined.end + STRETCH_EPSILON &&
+      other.end >= joined.start - STRETCH_EPSILON
+    ) {
+      joined.start = Math.min(joined.start, other.start);
+      joined.end = Math.max(joined.end, other.end);
+    }
+  }
+  return joined;
+}
+
+/**
+ * When a stretch ends, in words, or null when nothing says. Inside the week the end is known.
+ * At the week's edge it is known only when every model in it has a stated reset past the week.
+ */
+function stretchReturn(
+  stretch: Stretch & { resets: (number | null)[] },
+  now: number,
+  horizonMs: number,
+  timeZone?: string,
+): string | null {
+  if (stretch.end < 1 - STRETCH_EPSILON) {
+    return formatShortMoment(new Date(now + stretch.end * horizonMs).toISOString(), now, timeZone);
+  }
+  const resets = stretch.resets;
+  if (resets.some((reset) => reset === null || reset <= now + horizonMs)) return null;
+  return formatDay(new Date(Math.max(...(resets as number[]))).toISOString(), timeZone);
+}
+
+/** "Fable", "Opus or Fable", "Opus, Sonnet or Fable". */
+function joinNames(names: readonly string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`;
+}
+
 /** One label under the lane: where it belongs and what it says. */
 export interface LaneLabel {
   /** Fraction of the horizon the label is anchored to. */
   at: number;
-  parts: { text: string; tone?: "warning" | "muted" }[];
+  parts: { text: string; tone?: "warning" | "danger" | "muted" }[];
 }
 
 /**
@@ -548,92 +757,101 @@ export function runwayLabels(
   });
 }
 
-/** Marks closer than this read as one moment and share a label. */
-const MIN_MARK_GAP = 24;
-/** A label may start this far right of its mark before it stops reading as that mark's. */
-const MAX_LABEL_DRIFT = 80;
-
-/** Where a label goes: its left edge and width in pixels, and the marks it stands for. */
-export interface LaneLabelBox {
-  left: number;
-  width: number;
-  items: number[];
+/**
+ * The nearest thing ahead in a few words, for a row with room to name one: "runs out ~Wed 9 AM",
+ * "back Sun 8:00 AM". Anything after it is in the row's detail.
+ */
+export function runwayNext(
+  account: QuotaAccount,
+  runway: Runway,
+  now: number,
+  timeZone?: string,
+): LaneLabel["parts"][number] | null {
+  return runwayLabels(account, runway, now, timeZone)[0]?.parts[0] ?? null;
 }
 
 /**
- * Places each label under its mark without overlap. A label is centred on its mark and slid
- * inward at the lane's edges. Two that collide first spread apart, the left one ending at its
- * mark and the right one starting at its own. Failing that, the right one moves just past its
- * neighbour when the lane has room, and otherwise the two share one label, joined in order. A
- * label wider than the lane starts at its left edge; the drawing gives a joined one a line per
- * mark instead of truncating it.
+ * Where now sits on the quotas card's lane: the middle, so half the week is recorded behind it
+ * and half is projected ahead. The footer's cells keep now at their left edge.
  */
-export function layoutLaneLabels(
-  items: readonly { x: number; width: number }[],
-  laneWidth: number,
-  { gap = 10, separator = 0 }: { gap?: number; separator?: number } = {},
-): LaneLabelBox[] {
-  type Mode = "centre" | "start" | "end";
-  interface Cluster extends LaneLabelBox {
-    mode: Mode;
+export const LANE_NOW = 0.5;
+
+/** A recorded level behind now. */
+export interface RunwayPastPoint {
+  /** Fraction of the horizon before now, so zero or negative. */
+  at: number;
+  /** Percent left. */
+  level: number;
+}
+
+type Recorded = QuotaWindowRow["history"];
+
+/**
+ * Used percent just before and at `t`. Usage only falls at a reset, so a fall between two
+ * samples is held at the earlier reading and drops at the later one: a step, not a slope.
+ */
+function usedAround(history: Recorded, t: number): { before: number; after: number } | null {
+  if (!history.length || t < history[0]!.at) return null;
+  let index = 0;
+  while (index + 1 < history.length && history[index + 1]!.at <= t) index += 1;
+  const here = history[index]!;
+  if (here.at === t) {
+    const previous = history[index - 1];
+    return {
+      before: previous && here.used < previous.used ? previous.used : here.used,
+      after: here.used,
+    };
   }
-  const place = (cluster: Cluster) => {
-    const marks = cluster.items.map((index) => items[index]!);
-    cluster.width =
-      marks.reduce((sum, mark) => sum + mark.width, 0) + separator * (marks.length - 1);
-    const first = marks[0]!.x;
-    let left = first - cluster.width / 2;
-    if (marks.length > 1) left = first - 2;
-    else if (cluster.mode === "end") left = first - cluster.width + 3;
-    else if (cluster.mode === "start") left = first - 3;
-    cluster.left = Math.max(0, Math.min(laneWidth - cluster.width, left));
-  };
-  const clear = (left: Cluster | undefined, right: Cluster | undefined) =>
-    !left || !right || right.left >= left.left + left.width + gap;
-  const clusters = items
-    .map((_, index): Cluster => ({ left: 0, width: 0, items: [index], mode: "centre" }))
-    .sort((left, right) => items[left.items[0]!]!.x - items[right.items[0]!]!.x);
-  clusters.forEach(place);
-  let index = 1;
-  while (index < clusters.length) {
-    const left = clusters[index - 1]!;
-    const right = clusters[index]!;
-    if (clear(left, right)) {
-      index += 1;
-      continue;
-    }
-    const before = [left.mode, left.left, right.mode, right.left] as const;
-    if (left.items.length === 1) left.mode = "end";
-    if (right.items.length === 1) right.mode = "start";
-    place(left);
-    place(right);
-    if (clear(left, right) && clear(clusters[index - 2], left)) {
-      index += 1;
-      continue;
-    }
-    [left.mode, left.left, right.mode, right.left] = before;
-    // A label with room to its neighbour's right stays whole there rather than joining it,
-    // as long as its own mark is a distinct one and stays near.
-    const pushed = left.left + left.width + gap;
-    const mark = items[right.items[0]!]!.x;
-    const apart = mark - items[left.items[left.items.length - 1]!]!.x >= MIN_MARK_GAP;
-    const near = pushed - mark <= MAX_LABEL_DRIFT;
-    if (right.items.length === 1 && apart && near && pushed + right.width <= laneWidth) {
-      right.left = pushed;
-      index += 1;
-      continue;
-    }
-    clusters.splice(index - 1, 2, {
-      left: 0,
-      width: 0,
-      items: [...left.items, ...right.items],
-      mode: "centre",
-    });
-    place(clusters[index - 1]!);
-    // The joined label is wider, so check it against its left neighbour again.
-    index = Math.max(1, index - 1);
+  const next = history[index + 1];
+  if (!next || next.used < here.used) return { before: here.used, after: here.used };
+  const used = here.used + ((next.used - here.used) * (t - here.at)) / (next.at - here.at);
+  return { before: used, after: used };
+}
+
+/**
+ * What the account had left over the stretch of lane behind now, oldest first, from the usage
+ * the host recorded. Like the projection, the level is the lowest of the windows that stop
+ * ordinary work. It starts where recording does, so a host that has recorded for a day draws a
+ * day, and ends at the present reading so the two halves of the lane meet at now.
+ */
+export function accountPast(
+  account: QuotaAccount,
+  runway: Runway,
+  now: number,
+  horizonMs = RUNWAY_HORIZON_MS,
+  origin = LANE_NOW,
+): RunwayPastPoint[] {
+  const begin = now - origin * horizonMs;
+  const recorded = account.windows
+    .filter((window) => !window.separate && window.history.length > 0)
+    .map((window) => window.history);
+  if (!recorded.length) return [];
+  const times = new Set<number>();
+  for (const history of recorded) {
+    // Recording older than the lane still says what was left where the lane begins.
+    if (history[0]!.at < begin) times.add(begin);
+    for (const point of history) if (point.at >= begin && point.at <= now) times.add(point.at);
   }
-  return clusters.map(({ left, width, items: marks }) => ({ left, width, items: marks }));
+  const points: RunwayPastPoint[] = [];
+  for (const t of [...times].sort((left, right) => left - right)) {
+    let before: number | null = null;
+    let after: number | null = null;
+    for (const history of recorded) {
+      const used = usedAround(history, t);
+      if (!used) continue;
+      before = Math.min(before ?? 100, 100 - used.before);
+      after = Math.min(after ?? 100, 100 - used.after);
+    }
+    if (before === null || after === null) continue;
+    const at = (t - now) / horizonMs;
+    points.push({ at, level: Math.max(0, before) });
+    if (Math.abs(after - before) > 0.5) points.push({ at, level: Math.max(0, after) });
+  }
+  const present = runway.segments[0];
+  if (points.length && present && present.state !== "unknown") {
+    points.push({ at: 0, level: present.from });
+  }
+  return points;
 }
 
 const STATE_TEXT: Record<RunwayState, string> = {

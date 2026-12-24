@@ -3,9 +3,9 @@ import { AgentQuestionSchema } from "@getpaseo/protocol/agent-questions";
 import { AgentGoalStateSchema } from "@getpaseo/protocol/agent-goals";
 import { findMountedWindowStart } from "@/agent-stream/history-window";
 import { z } from "zod";
+import { AgentTaskItemSchema } from "@getpaseo/protocol/task-checklist";
 import {
   AgentStatusSchema,
-  AgentTaskItemSchema,
   CompactionInspectionSchema,
   AgentTimelineItemPayloadSchema,
   WorkspaceGitHubRuntimePayloadSchema,
@@ -13,7 +13,7 @@ import {
   WorkspaceFactoryMembershipSchema,
   ProjectSystemMarkerSchema,
   WorkspaceSystemMembershipSchema,
-} from "@getpaseo/protocol/messages";
+} from "@getpaseo/protocol/validation/embedded";
 import { AgentProviderSchema } from "@getpaseo/protocol/provider-manifest";
 import type { PluginTimelineData } from "@getpaseo/plugin";
 import {
@@ -258,6 +258,7 @@ const StoredAgentSnapshotSchema = z.strictObject({
   tasks: z.array(AgentTaskItemSchema).optional(),
   journal: z.array(AgentJournalEntrySchema).optional(),
   questions: z.array(AgentQuestionSchema).optional(),
+  triageQuestions: z.array(AgentQuestionSchema).optional(),
   goalState: AgentGoalStateSchema.optional(),
   id: z.string(),
   provider: AgentProviderSchema,
@@ -289,6 +290,8 @@ const StoredAgentSnapshotSchema = z.strictObject({
   attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
   attentionTimestamp: IsoDateSchema.nullable().optional(),
   archivedAt: IsoDateSchema.nullable().optional(),
+  queuedMessageCount: z.number().int().nonnegative().optional(),
+  activeProviderSubagentCount: z.number().int().nonnegative().optional(),
 });
 
 const StoredAgentSchema = z.strictObject({
@@ -335,6 +338,11 @@ const WorkspaceGitRuntimeSchema = z
   .nullable()
   .optional();
 
+const StoredProjectColorSchema = z.strictObject({
+  name: z.string().nullable(),
+  chosen: z.boolean(),
+});
+
 const StoredWorkspaceSchema = z.strictObject({
   // Require both keys: a cursor without these values would preserve the wrong sort on reconnect.
   createdAt: IsoDateSchema.nullable(),
@@ -351,6 +359,9 @@ const StoredWorkspaceSchema = z.strictObject({
   projectDisplayName: z.string(),
   projectCustomName: z.string().nullable(),
   projectCustomIconRevision: z.string().nullable(),
+  // Require persisted badge colour so older lossy rows that dropped it invalidate only the
+  // workspace cursor once and refetch daemon colours instead of staying stuck on fallback hashes.
+  projectColor: StoredProjectColorSchema.nullable(),
   projectRootPath: z.string(),
   workspaceDirectory: z.string(),
   worktreeSlug: z.string().optional(),
@@ -382,6 +393,8 @@ const StoredProjectSchema = z.strictObject({
   projectDisplayName: z.string(),
   projectCustomName: z.string().nullable(),
   projectCustomIconRevision: z.string().nullable(),
+  // Require persisted badge colour so older lossy project rows invalidate only the project cursor.
+  projectColor: StoredProjectColorSchema.nullable(),
   projectIconRevision: z.string().optional(),
   projectRootPath: z.string(),
   projectKind: z.enum(["git", "non_git", "directory"]),
@@ -746,6 +759,18 @@ function serializeAgentNodeFields(
   };
 }
 
+function serializeActiveTurnField(turn: Agent["turn"]): {
+  activeTurn?: { turnId: string; startedAt: string | null };
+} {
+  if (turn.phase !== "open" || !turn.turnId) return {};
+  return {
+    activeTurn: {
+      turnId: turn.turnId,
+      startedAt: turn.startedAt?.toISOString() ?? null,
+    },
+  };
+}
+
 function serializeAgent(agent: Agent): StoredAgent {
   const snapshot = {
     id: agent.id,
@@ -759,14 +784,7 @@ function serializeAgent(agent: Agent): StoredAgent {
     updatedAt: agent.updatedAt.toISOString(),
     lastUserMessageAt: agent.lastUserMessageAt?.toISOString() ?? null,
     status: agent.status,
-    ...(agent.turn.phase === "open" && agent.turn.turnId
-      ? {
-          activeTurn: {
-            turnId: agent.turn.turnId,
-            startedAt: agent.turn.startedAt?.toISOString() ?? null,
-          },
-        }
-      : {}),
+    ...serializeActiveTurnField(agent.turn),
     capabilities: serializeAgentCapabilities(agent.capabilities),
     currentModeId: agent.currentModeId,
     availableModes: [],
@@ -775,18 +793,26 @@ function serializeAgent(agent: Agent): StoredAgent {
     tasks: agent.tasks,
     journal: agent.journal,
     questions: agent.questions,
+    ...(agent.triageQuestions?.length ? { triageQuestions: agent.triageQuestions } : {}),
     persistence: null,
     ...(agent.lastError ? { lastError: agent.lastError } : {}),
     profile: agent.profile,
     quotaPausedAt: agent.quotaPausedAt,
     usageLimitHold: agent.usageLimitHold,
     ...serializeAgentNodeFields(agent),
+    importHold: agent.importHold,
     title: agent.title,
     labels: agent.labels,
     requiresAttention: agent.requiresAttention ?? false,
     attentionReason: agent.attentionReason ?? null,
     attentionTimestamp: agent.attentionTimestamp?.toISOString() ?? null,
     archivedAt: agent.archivedAt?.toISOString() ?? null,
+    ...(agent.queuedMessageCount !== undefined
+      ? { queuedMessageCount: agent.queuedMessageCount }
+      : {}),
+    ...(agent.activeProviderSubagentCount !== undefined
+      ? { activeProviderSubagentCount: agent.activeProviderSubagentCount }
+      : {}),
   };
   return {
     snapshot,
@@ -838,6 +864,9 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     projectDisplayName: workspace.projectDisplayName,
     projectCustomName: workspace.projectCustomName ?? null,
     projectCustomIconRevision: workspace.projectCustomIconRevision ?? null,
+    projectColor: workspace.projectColor
+      ? { name: workspace.projectColor.name ?? null, chosen: workspace.projectColor.chosen }
+      : null,
     projectRootPath: workspace.projectRootPath,
     workspaceDirectory: workspace.workspaceDirectory,
     worktreeSlug: workspace.worktreeSlug,
@@ -879,6 +908,9 @@ function serializeProject(project: ProjectDescriptor): StoredProject {
     projectDisplayName: project.projectDisplayName,
     projectCustomName: project.projectCustomName,
     projectCustomIconRevision: project.projectCustomIconRevision ?? null,
+    projectColor: project.projectColor
+      ? { name: project.projectColor.name ?? null, chosen: project.projectColor.chosen }
+      : null,
     projectIconRevision: project.projectIconRevision,
     projectRootPath: project.projectRootPath,
     projectKind: project.projectKind,

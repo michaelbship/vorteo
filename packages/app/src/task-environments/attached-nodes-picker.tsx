@@ -5,6 +5,7 @@ import { Check, Server } from "lucide-react-native";
 import type { HostTelemetry, NodeSummary } from "@getpaseo/protocol/nodes";
 import { ProfileSelectorTile } from "@/agent-profiles/profile-selector-tile";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { hoverStyle } from "@/styles/hover";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { setKnownNodes } from "./attached-nodes-store";
 
@@ -96,7 +97,11 @@ export function WorkerTileControls({
             accessibilityRole="button"
             accessibilityLabel="Re-pin changed node certificate"
             accessibilityState={repinAccessibilityState}
-            style={[styles.primaryPill, styles.repinPill]}
+            style={[
+              styles.primaryPill,
+              styles.repinPill,
+              !primaryDisabled && styles.repinPillHoverable,
+            ]}
             testID={repinTestID}
           >
             <Text style={[styles.primaryText, styles.repinText]} numberOfLines={1}>
@@ -116,6 +121,10 @@ export function WorkerTileControls({
             style={[
               styles.primaryPill,
               isPrimary ? styles.primaryPillActive : styles.primaryPillInactive,
+              !primaryDisabled &&
+                (isPrimary
+                  ? styles.primaryPillActiveHoverable
+                  : styles.primaryPillInactiveHoverable),
             ]}
             testID={primaryTestID}
           >
@@ -142,11 +151,15 @@ export function WorkerTileControls({
   );
 }
 
-export function useExecutionNodesSnapshot(serverId: string | null): {
+export function useExecutionNodesSnapshot(
+  serverId: string | null,
+  options?: { syncDraftKnownNodes?: boolean },
+): {
   nodes: NodeSummary[];
   hostTelemetry: HostTelemetry | null;
   loading: boolean;
 } {
+  const syncDraftKnownNodes = options?.syncDraftKnownNodes !== false;
   const client = useHostRuntimeClient(serverId ?? "");
   const [nodes, setNodes] = useState<NodeSummary[]>([]);
   const [hostTelemetry, setHostTelemetry] = useState<HostTelemetry | null>(null);
@@ -168,10 +181,12 @@ export function useExecutionNodesSnapshot(serverId: string | null): {
           if (!cancelled) {
             setNodes(snap.nodes);
             setHostTelemetry(snap.hostTelemetry ?? null);
-            setKnownNodes(
-              serverId,
-              snap.nodes.map((node) => node.nodeId),
-            );
+            if (syncDraftKnownNodes) {
+              setKnownNodes(
+                serverId,
+                snap.nodes.map((node) => node.nodeId),
+              );
+            }
           }
           return;
         }
@@ -179,10 +194,12 @@ export function useExecutionNodesSnapshot(serverId: string | null): {
         if (!cancelled) {
           setNodes(list);
           setHostTelemetry(null);
-          setKnownNodes(
-            serverId,
-            list.map((node) => node.nodeId),
-          );
+          if (syncDraftKnownNodes) {
+            setKnownNodes(
+              serverId,
+              list.map((node) => node.nodeId),
+            );
+          }
         }
       } catch {
         if (!cancelled) {
@@ -198,7 +215,7 @@ export function useExecutionNodesSnapshot(serverId: string | null): {
     return () => {
       cancelled = true;
     };
-  }, [client, serverId]);
+  }, [client, serverId, syncDraftKnownNodes]);
 
   return { nodes, hostTelemetry, loading };
 }
@@ -303,10 +320,17 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.accent,
     borderColor: theme.colors.accent,
   },
+  primaryPillActiveHoverable: hoverStyle({
+    backgroundColor: theme.colors.accentHover,
+    borderColor: theme.colors.accentHover,
+  }),
   primaryPillInactive: {
     backgroundColor: theme.colors.surface2,
     borderColor: theme.colors.border,
   },
+  primaryPillInactiveHoverable: hoverStyle({
+    backgroundImage: `linear-gradient(${theme.colors.interactionHighlight}, ${theme.colors.interactionHighlight})`,
+  }),
   primaryText: {
     fontSize: theme.fontSize.code,
     fontWeight: theme.fontWeight.semibold,
@@ -321,6 +345,9 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
     borderColor: theme.colors.destructive,
   },
+  repinPillHoverable: hoverStyle({
+    backgroundImage: `linear-gradient(${theme.colors.interactionHighlight}, ${theme.colors.interactionHighlight})`,
+  }),
   repinText: {
     color: theme.colors.destructive,
   },

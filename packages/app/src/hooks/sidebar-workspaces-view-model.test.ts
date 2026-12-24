@@ -2,11 +2,7 @@ import {
   fallbackFactoryRoleForSystemRole,
   isSystemFactoryRole,
 } from "@/workspace/lifecycle/system-workspace";
-import {
-  splitStandingWorkspaces,
-  splitFactoryWorkspaces,
-  factoryOverviewTargets,
-} from "@/workspace/lifecycle/grouping";
+import { splitFactoryWorkspaces, factoryOverviewTargets } from "@/workspace/lifecycle/grouping";
 import { describe, expect, it } from "vitest";
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
 import type { WorkspaceStructureProject } from "@/projects/workspace-structure";
@@ -823,12 +819,28 @@ function sessionWith(input: {
   workspaces: WorkspaceDescriptor[];
   agents?: Agent[];
 }): ProjectStatusSession {
+  const agents = new Map((input.agents ?? []).map((entry) => [entry.id, entry]));
   return {
     workspaces: new Map(input.workspaces.map((entry) => [entry.id, entry])),
-    workspaceAgentActivity: buildWorkspaceAgentActivityIndex(
-      new Map((input.agents ?? []).map((entry) => [entry.id, entry])),
-    ),
+    workspaceAgentActivity: buildWorkspaceAgentActivityIndex(agents),
+    ...(input.agents ? { agents } : {}),
   };
+}
+
+/** A thread that finished and is ready to review, or, with a review item, waits on someone else. */
+function finishedThread(id: string, workspaceId: string, waitsOnReview: boolean): Agent {
+  return {
+    ...agent({ id, workspaceId, status: "idle" }),
+    requiresAttention: true,
+    attentionReason: "finished",
+    ...(waitsOnReview
+      ? {
+          tasks: [
+            { id: `${id}-review`, text: "Wait for review", status: "review", completed: false },
+          ],
+        }
+      : {}),
+  } as Agent;
 }
 
 function projectWorkspace(id: string, status: WorkspaceDescriptor["status"]): WorkspaceDescriptor {
@@ -842,6 +854,61 @@ function projectWorkspace(id: string, status: WorkspaceDescriptor["status"]): Wo
 }
 
 describe("deriveProjectStatusBucket", () => {
+  // A folded project once showed Ready to review over workspaces whose finished threads only
+  // waited on someone else's review, while each workspace row showed the Waiting hourglass.
+  it("shows Waiting, not Ready to review, when its workspaces only wait or are idle", () => {
+    expect(
+      deriveProjectStatusBucket({
+        workspaces: [
+          workspacePlacement({ workspaceId: "ws-1" }),
+          workspacePlacement({ workspaceId: "ws-2" }),
+        ],
+        sessions: {
+          srv: sessionWith({
+            workspaces: [projectWorkspace("ws-1", "attention"), projectWorkspace("ws-2", "done")],
+            agents: [finishedThread("waiting", "ws-1", true)],
+          }),
+        },
+      }),
+    ).toBe("waiting");
+  });
+
+  it("keeps Ready to review when one thread is ready beside a thread that waits", () => {
+    expect(
+      deriveProjectStatusBucket({
+        workspaces: [workspacePlacement({ workspaceId: "ws-1" })],
+        sessions: {
+          srv: sessionWith({
+            workspaces: [projectWorkspace("ws-1", "attention")],
+            agents: [
+              finishedThread("ready", "ws-1", false),
+              finishedThread("waiting", "ws-1", true),
+            ],
+          }),
+        },
+      }),
+    ).toBe("attention");
+  });
+
+  // The workspace's own status follows its newest thread, so an idle newest thread once hid an
+  // older thread that was still working.
+  it("shows Working when a thread works while the workspace's status reads idle", () => {
+    expect(
+      deriveProjectStatusBucket({
+        workspaces: [workspacePlacement({ workspaceId: "ws-1" })],
+        sessions: {
+          srv: sessionWith({
+            workspaces: [projectWorkspace("ws-1", "done")],
+            agents: [
+              finishedThread("waiting", "ws-1", true),
+              agent({ id: "builder", workspaceId: "ws-1", status: "running" }),
+            ],
+          }),
+        },
+      }),
+    ).toBe("running");
+  });
+
   it("is done when the project has no workspaces", () => {
     expect(deriveProjectStatusBucket({ workspaces: [], sessions: {} })).toBe("done");
   });
@@ -1000,7 +1067,39 @@ describe("deriveProjectStatusBucket", () => {
     ).toBe("running");
   });
 
-  it("ignores archived agents and subagents", () => {
+  it.each([
+    { label: "ignores an archived running thread", subagents: [], expected: "done" },
+    {
+      label: "shows work underway in a same-workspace subagent",
+      subagents: [
+        agent({ id: "subagent", workspaceId: "ws-1", status: "running", parentAgentId: "a1" }),
+      ],
+      expected: "running",
+    },
+  ])("$label", ({ subagents, expected }) => {
+    expect(
+      deriveProjectStatusBucket({
+        workspaces: [workspacePlacement({ workspaceId: "ws-1" })],
+        sessions: {
+          srv: sessionWith({
+            workspaces: [projectWorkspace("ws-1", "done")],
+            agents: [
+              agent({ id: "a1", workspaceId: "ws-1", status: "idle" }),
+              agent({
+                id: "archived",
+                workspaceId: "ws-1",
+                status: "running",
+                archivedAt: new Date(2_000),
+              }),
+              ...subagents,
+            ],
+          }),
+        },
+      }),
+    ).toBe(expected);
+  });
+
+  it("treats a running child whose parent is missing or archived as a root agent", () => {
     expect(
       deriveProjectStatusBucket({
         workspaces: [workspacePlacement({ workspaceId: "ws-1" })],
@@ -1009,22 +1108,41 @@ describe("deriveProjectStatusBucket", () => {
             workspaces: [projectWorkspace("ws-1", "done")],
             agents: [
               agent({
-                id: "archived",
+                id: "archived-parent",
                 workspaceId: "ws-1",
-                status: "running",
+                status: "idle",
                 archivedAt: new Date(2_000),
               }),
               agent({
-                id: "subagent",
+                id: "orphan-subagent",
                 workspaceId: "ws-1",
                 status: "running",
-                parentAgentId: "a1",
+                parentAgentId: "archived-parent",
               }),
             ],
           }),
         },
       }),
-    ).toBe("done");
+    ).toBe("running");
+
+    expect(
+      deriveProjectStatusBucket({
+        workspaces: [workspacePlacement({ workspaceId: "ws-1" })],
+        sessions: {
+          srv: sessionWith({
+            workspaces: [projectWorkspace("ws-1", "done")],
+            agents: [
+              agent({
+                id: "missing-parent-subagent",
+                workspaceId: "ws-1",
+                status: "running",
+                parentAgentId: "missing-parent",
+              }),
+            ],
+          }),
+        },
+      }),
+    ).toBe("running");
   });
 
   it("ignores agents belonging to workspaces outside the project", () => {
@@ -1407,30 +1525,7 @@ describe("managed worker sidebar placement", () => {
   });
 });
 
-it("keeps standing work separate without inferring Standing from protection or titles", () => {
-  const base = workspaceWithForge(undefined, "https://github.com/acme/repo/pull/42");
-  const standing = createSidebarWorkspaceEntry({
-    serverId: "one",
-    workspace: { ...base, id: "standing", standing: true, protected: true },
-  });
-  const protectedWork = createSidebarWorkspaceEntry({
-    serverId: "one",
-    workspace: { ...base, id: "protected", protected: true, name: "Recurring" },
-  });
-  const ordinary = createSidebarWorkspaceEntry({
-    serverId: "two",
-    workspace: { ...base, id: "standing" },
-  });
-  const entries = new Map(
-    [standing, protectedWork, ordinary].map((entry) => [entry.workspaceKey, entry]),
-  );
-  expect(splitStandingWorkspaces([protectedWork, standing, ordinary], entries)).toEqual({
-    work: [protectedWork, ordinary],
-    standing: [standing],
-  });
-});
-
-it("places exact native Factory members once before Standing when the host supports membership", () => {
+it("places exact native Factory members once when the host supports membership", () => {
   const base = workspaceWithForge(undefined, "https://github.com/acme/repo/pull/42");
   const member = createSidebarWorkspaceEntry({
     serverId: "one",
@@ -1448,13 +1543,11 @@ it("places exact native Factory members once before Standing when the host suppo
   const entries = new Map([[member.workspaceKey, member]]);
   expect(splitFactoryWorkspaces([member], entries, new Map([["one", true]]))).toEqual({
     factory: [member],
-    standing: [],
     work: [],
   });
   expect(splitFactoryWorkspaces([member], entries, new Map())).toEqual({
     factory: [],
-    standing: [member],
-    work: [],
+    work: [member],
   });
 });
 
@@ -1479,8 +1572,7 @@ it("rejects Factory placement for a relationship from another host or project", 
     const entries = new Map([[member.workspaceKey, member]]);
     expect(splitFactoryWorkspaces([member], entries, new Map([["one", true]]))).toEqual({
       factory: [],
-      standing: [member],
-      work: [],
+      work: [member],
     });
   }
 });
@@ -1593,8 +1685,7 @@ it("does not treat a custom Factory label as built-in Factory membership", () =>
   const entries = new Map([[tagged.workspaceKey, tagged]]);
   expect(splitFactoryWorkspaces([tagged], entries, new Map())).toEqual({
     factory: [],
-    standing: [tagged],
-    work: [],
+    work: [tagged],
   });
   expect(tagged.factoryMembership).toBeUndefined();
   expect(tagged.protected).toBe(true);
@@ -1674,7 +1765,6 @@ it("orders project Factory roles and places the system Mechanic after Releases",
     "mechanic",
     "worker",
   ]);
-  expect(grouped.standing).toEqual([]);
   // Authoritative workspace IDs win even when user-set titles no longer name the role.
   const renamedEntries = new Map(
     [...entries].map(([key, entry]) => [key, { ...entry, title: "Renamed role" }]),
@@ -1699,7 +1789,7 @@ it("orders project Factory roles and places the system Mechanic after Releases",
   ]);
   const withoutMembers = splitFactoryWorkspaces([mechanic], entries, new Map([["one", true]]));
   expect(withoutMembers.factory).toEqual([]);
-  expect(withoutMembers.standing).toEqual([mechanic]);
+  expect(withoutMembers.work).toEqual([mechanic]);
 
   // Fallback grouping & ordering also places a system builds-runner workspace in the Builds slot.
   const systemBuilds = createSidebarWorkspaceEntry({
@@ -1729,7 +1819,6 @@ it("orders project Factory roles and places the system Mechanic after Releases",
     "mechanic",
     "worker",
   ]);
-  expect(groupedWithSystemBuilds.standing).toEqual([]);
   expect(isSystemFactoryRole("builds-runner")).toBe(true);
   expect(isSystemFactoryRole("optimization-runner")).toBe(true);
   expect(isSystemFactoryRole("unknown")).toBe(false);
@@ -1769,7 +1858,7 @@ it("consolidates standing workspaces after daemon roles, including an adopted no
   ];
   expect(
     splitFactoryWorkspaces([standing, work, mechanic, otherHost], entries, new Map(), states),
-  ).toEqual({ factory: [mechanic, standing, otherHost], work: [work], standing: [] });
+  ).toEqual({ factory: [mechanic, standing, otherHost], work: [work] });
   expect(factoryOverviewTargets([standing, mechanic], entries, new Set(["one"]), states)).toEqual([
     {
       serverId: "one",
@@ -1787,16 +1876,14 @@ it("consolidates standing workspaces after daemon roles, including an adopted no
   ];
   expect(splitFactoryWorkspaces([standing, work, mechanic], entries, new Map(), offState)).toEqual({
     factory: [],
-    work: [work, mechanic],
-    standing: [standing],
+    work: [standing, work, mechanic],
   });
   expect(factoryOverviewTargets([standing, mechanic], entries, new Set(["one"]), offState)).toEqual(
     [],
   );
   expect(splitFactoryWorkspaces([standing, work, mechanic], entries, new Map())).toEqual({
     factory: [],
-    work: [work, mechanic],
-    standing: [standing],
+    work: [standing, work, mechanic],
   });
 });
 
@@ -1834,7 +1921,6 @@ it("puts a legacy standing controller after per-project Factory members", () => 
   const entries = new Map([legacy, member].map((entry) => [entry.workspaceKey, entry]));
   expect(splitFactoryWorkspaces([legacy, member], entries, new Map([["one", true]]))).toEqual({
     factory: [member, legacy],
-    standing: [],
     work: [],
   });
   expect(factoryOverviewTargets([legacy, member], entries, new Set(["one"]))).toEqual([
@@ -1938,7 +2024,7 @@ it("lists every workspace of one Factory issue, opening the newest from its Runn
   expect(rows.idle).toEqual([first]);
 });
 
-it("keeps non-role standing workspaces in Standing for Lean Factory projects", () => {
+it("keeps non-role long-lived workspaces in the project list for Lean Factory projects", () => {
   const base = workspaceWithForge(undefined, "https://github.com/acme/repo/pull/275");
   const lead = createSidebarWorkspaceEntry({
     serverId: "one",
@@ -1984,8 +2070,7 @@ it("keeps non-role standing workspaces in Standing for Lean Factory projects", (
     ),
   ).toEqual({
     factory: [lead, mechanic],
-    work: [ordinary],
-    standing: [scheduled, remoteStanding],
+    work: [scheduled, remoteStanding, ordinary],
   });
   // Crew-mode Factories keep folding standing workspaces into Factory Crew.
   const crewStates = [{ ...leanStates[0], mode: "crew" }];
@@ -1999,6 +2084,5 @@ it("keeps non-role standing workspaces in Standing for Lean Factory projects", (
   ).toEqual({
     factory: [lead, mechanic, scheduled, remoteStanding],
     work: [ordinary],
-    standing: [],
   });
 });

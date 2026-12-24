@@ -1,3 +1,4 @@
+import { ScheduleNotFoundError } from "./schedule/service.js";
 import { FactoryRefusal } from "./factory/project/owner-writes.js";
 import {
   createWorkspaceRuntimeStore,
@@ -19,7 +20,7 @@ import {
   writeFileSync,
 } from "fs";
 import { tmpdir } from "os";
-import { basename, join, resolve as resolvePath } from "path";
+import { basename, dirname, join, resolve as resolvePath } from "path";
 import pino from "pino";
 import { NativeSessionBusyError } from "./agent/native-session-busy.js";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -30,7 +31,11 @@ import {
 } from "../services/github-service.js";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
-import type { WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
+import {
+  SessionInboundMessageSchema,
+  type WorkspaceDescriptorPayload,
+} from "@getpaseo/protocol/messages";
+import { HELD_REQUEST_CLASSES } from "./agent/import-hold.js";
 import {
   decodeFileTransferFrame,
   decodePluginFrame,
@@ -40,8 +45,10 @@ import {
   type FileTransferFrame,
 } from "@getpaseo/protocol/binary-frames/index";
 import { PreviewsService } from "./previews/service.js";
+import { ProviderLoginService } from "../services/provider-login/service.js";
 import { PreviewStore } from "./previews/store.js";
 import { resolveThreadExecutionNodeBinding, Session } from "./session.js";
+import { ProviderUsageService } from "../services/quota-fetcher/service.js";
 import { OwnerCommandLedger } from "./owner-command/owner-command-ledger.js";
 import { OwnerCommandService } from "./owner-command/owner-command-service.js";
 import {
@@ -52,14 +59,31 @@ import {
 import { OWNER_PERMISSIONS, type DaemonPermission } from "./authorization/index.js";
 import { DownloadTokenStore } from "./file-download/token-store.js";
 import { StructuredAgentFallbackError } from "./agent/agent-response-loop.js";
-import type { StoredAgentRecord } from "./agent/agent-storage.js";
-import type { AgentManagerEvent } from "./agent/agent-manager.js";
+import { AgentStorage, type StoredAgentRecord } from "./agent/agent-storage.js";
+import {
+  AgentManager,
+  type AgentConfigEditOptions,
+  type AgentManagerEvent,
+} from "./agent/agent-manager.js";
+import { ImportHoldError } from "./agent/import-hold.js";
+import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
+import type { QueueOperation } from "@getpaseo/protocol/message-queue";
+import { MessageQueueService } from "./message-queue/service.js";
+import { MessageQueueStore } from "./message-queue/store.js";
+import { QueueAttachmentStore } from "./message-queue/attachments.js";
 import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import { WorkspaceLabelError, type WorkspaceLabelService } from "./workspace-labels/index.js";
-import { createPersistedProjectRecord } from "./workspace-registry.js";
+import {
+  createPersistedProjectRecord,
+  createPersistedWorkspaceRecord,
+} from "./workspace-registry.js";
 import { deriveProjectKey } from "./project-key.js";
 import type { SessionOptions } from "./session.js";
 import type { SessionInboundMessage, SessionOutboundMessage } from "./messages.js";
+import {
+  SIDEBAR_STRUCTURAL_PATCH_REFUSED,
+  SidebarStructuralPatchError,
+} from "@getpaseo/protocol/sidebar-tree";
 import {
   effectivePresetFencePolicy,
   readPresetFencePolicyFile,
@@ -502,6 +526,7 @@ interface SessionForTestOptions {
   principalId?: SessionOptions["principalId"];
   permissions?: readonly DaemonPermission[];
   agentManager?: { [K in keyof SessionOptions["agentManager"]]?: unknown };
+  messageQueue?: MessageQueueService;
   agentStorage?: { [K in keyof SessionOptions["agentStorage"]]?: unknown };
   github?: Partial<ForgeService & GitHubService>;
   checkoutDiffManager?: { scheduleRefreshForCwd: ReturnType<typeof vi.fn> };
@@ -527,6 +552,7 @@ interface SessionForTestOptions {
   getDaemonTcpPort?: () => number | null;
   getDaemonTcpHost?: () => string | null;
   providerSnapshotManager?: ProviderSnapshotManager;
+  providerUsageService?: SessionOptions["providerUsageService"];
   hubExecutionAgents?: SessionOptions["hubExecutionAgents"];
   stt?: SessionOptions["stt"];
   voice?: SessionOptions["voice"];
@@ -549,6 +575,9 @@ interface SessionForTestOptions {
   clientType?: SessionOptions["clientType"];
   executionNodes?: SessionOptions["executionNodes"];
   daemonConfigStore?: Parameters<typeof asDaemonConfigStore>[0];
+  providerLoginService?: SessionOptions["providerLoginService"];
+  scheduleService?: Parameters<typeof asScheduleService>[0];
+  sidebarState?: { change: ReturnType<typeof vi.fn> };
 }
 
 function responseErrorCode(message: SessionOutboundMessage): unknown {
@@ -623,10 +652,13 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     webPush: options.webPush,
     paseoHome: options.paseoHome ?? "/tmp/paseo-home",
     ...(options.projectsFolder ? { projectsFolder: options.projectsFolder } : {}),
+    messageQueue: options.messageQueue,
     agentManager: asAgentManager({
       listAgents: vi.fn(() => []),
       listProviderSubagentActivity: vi.fn(() => []),
       subscribe: vi.fn(() => () => {}),
+      // The import hold reads a named thread before owner-only requests; none is loaded here.
+      getAgent: vi.fn(() => undefined),
       ...options.agentManager,
     }),
     agentStorage: asAgentStorage({
@@ -652,7 +684,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     coordinatorBootstrap: options.coordinatorBootstrap,
     executionNodes: options.executionNodes,
     workspaceLabelService: options.workspaceLabelService,
-    scheduleService: asScheduleService(),
+    scheduleService: asScheduleService(options.scheduleService),
     checkoutDiffManager: asCheckoutDiffManager(checkoutDiffManager),
     github: asGitHubService(github),
     workspaceGitService: asWorkspaceGitService(workspaceGitService),
@@ -666,6 +698,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       ...options.daemonConfigStore,
     }),
     clientType: options.clientType,
+    providerLoginService: options.providerLoginService,
     pluginRuntime: options.pluginRuntime,
     orchestrationSkills: options.orchestrationSkills,
     stt: options.stt ?? null,
@@ -673,6 +706,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     terminalManager: options.terminalManager ?? null,
     providerSnapshotManager:
       options.providerSnapshotManager ?? createProviderSnapshotManagerStub().manager,
+    providerUsageService: options.providerUsageService,
     hubExecutionAgents: options.hubExecutionAgents,
     serviceProxy: options.serviceProxy,
     scriptRuntimeStore: options.scriptRuntimeStore,
@@ -683,6 +717,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     daemonVersion: options.daemonVersion,
     daemonRuntimeConfig: options.daemonRuntimeConfig,
     permissions: options.permissions ?? OWNER_PERMISSIONS,
+    sidebarState: options.sidebarState as unknown as SessionOptions["sidebarState"],
   };
   if (options.sendToSource) sessionOptions.onMessageToSource = options.sendToSource;
   return new Session(sessionOptions);
@@ -6460,7 +6495,15 @@ describe("schedule dispatch routing", () => {
 
   test.each(routingCases)("routes $msg.type to its domain handler", async ({ msg, code }) => {
     const messages: SessionOutboundMessage[] = [];
-    const session = createSessionForTest({ messages });
+    // The import hold looks a schedule up first; "not found" lets the request reach its handler.
+    const session = createSessionForTest({
+      messages,
+      scheduleService: {
+        inspect: vi.fn(async (id: string) => {
+          throw new ScheduleNotFoundError(id);
+        }),
+      },
+    });
 
     await session.handleMessage(msg);
 
@@ -6867,6 +6910,69 @@ describe("agent config setters", () => {
         payload: { requestId: "req-model-ok", agentId: "agent-1", accepted: true, error: null },
       },
     ]);
+  });
+
+  test.each([
+    {
+      name: "owner app",
+      principalId: "owner",
+      clientType: "browser",
+      credential: "password",
+      clearsProfile: true,
+      accepted: true,
+    },
+    {
+      name: "command-line client",
+      principalId: "owner",
+      clientType: "cli",
+      credential: "password",
+      clearsProfile: false,
+      accepted: true,
+    },
+    {
+      name: "service principal",
+      principalId: "service:automation",
+      clientType: "browser",
+      credential: "service",
+      clearsProfile: false,
+      accepted: false,
+    },
+  ] as const)("profile binding after a single model edit from the $name", async (row) => {
+    const messages: SessionOutboundMessage[] = [];
+    const saved = {
+      profileId: "planner",
+      profileLaunch: { profile: { id: "planner", name: "Planner", provider: "codex" } },
+    };
+    const binding: Partial<typeof saved> = { ...saved };
+    const setAgentModel = vi.fn(
+      async (_agentId: string, _modelId: string, edit?: AgentConfigEditOptions) => {
+        if (edit?.ownerManualEdit) {
+          delete binding.profileId;
+          delete binding.profileLaunch;
+        }
+      },
+    );
+    const session = createSessionForTest({
+      messages,
+      principalId: row.principalId,
+      clientType: row.clientType,
+      agentManager: liveAgentManager({ setAgentModel }),
+    });
+    const source = {};
+    session.setSourceCredential(source, row.credential);
+    await session.handleMessage(
+      {
+        type: "set_agent_model_request",
+        agentId: "agent-1",
+        modelId: "different-model",
+        requestId: "model-edit",
+      },
+      source,
+    );
+    expect(findByType(messages, "set_agent_model_response")?.payload.accepted ?? false).toBe(
+      row.accepted,
+    );
+    expect(binding).toEqual(row.clearsProfile ? {} : saved);
   });
 
   test("set_agent_model_request: failure emits the activity_log error frame before the rejected response", async () => {
@@ -7337,6 +7443,10 @@ test.each([
     name: "replace quota policy",
     patch: { accountQuotaPolicy: { version: 1, ladder: {}, accounts: {} } },
   },
+  {
+    name: "enable gateway rollover",
+    patch: { usageRollover: { nextModel: true, gateways: "profile" as const } },
+  },
   { name: "clear quota policy", patch: { accountQuotaPolicy: null } },
   {
     name: "write automatic primary eligibility",
@@ -7355,7 +7465,13 @@ test.each([
   const daemonConfigStore = { get: vi.fn(() => config), patchFromClient };
   const messages: unknown[] = [];
   const cli = createSessionForTest({ clientType: "cli", messages, daemonConfigStore });
-  const owner = createSessionForTest({ clientType: "browser", daemonConfigStore });
+  const owner = createSessionForTest({
+    clientType: "browser",
+    principalId: "owner",
+    daemonConfigStore,
+  });
+  const ownerSocket = {};
+  owner.setSourceCredential(ownerSocket, "password");
   try {
     const request: SessionInboundMessage = {
       type: "set_daemon_config_request",
@@ -7370,11 +7486,96 @@ test.each([
         payload: expect.objectContaining({ requestId: request.requestId }),
       }),
     );
-    await owner.handleMessage(request);
+    await owner.handleMessage(request, ownerSocket);
     expect(patchFromClient).toHaveBeenCalledExactlyOnceWith(request.config);
   } finally {
     await cli.cleanup();
     await owner.cleanup();
+  }
+});
+
+// Raising gateway spending needs the full owner fence.
+test.each([
+  { name: "an app socket on the local credential", credential: "local" as const, routed: false },
+  { name: "a routed owner app", credential: "password" as const, routed: true },
+  { name: "an app on a passwordless daemon", credential: "open" as const, routed: false },
+])("$name cannot let moves land on pay-per-use gateways", async ({ credential, routed }) => {
+  const config = { mcp: { injectIntoAgents: false }, providers: {} };
+  const patchFromClient = vi.fn(async () => config);
+  const messages: unknown[] = [];
+  const session = createSessionForTest({
+    clientType: "browser",
+    principalId: "owner",
+    messages,
+    daemonConfigStore: { get: vi.fn(() => config), patchFromClient },
+  });
+  const socket = {};
+  session.setSourceCredential(socket, credential);
+  session.setSourceRouted(socket, routed);
+  try {
+    await session.handleMessage(
+      {
+        type: "set_daemon_config_request",
+        requestId: "raise-gateways",
+        config: { usageRollover: { nextModel: true, gateways: "profile" } },
+      },
+      socket,
+    );
+    expect(patchFromClient).not.toHaveBeenCalled();
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        type: "rpc_error",
+        payload: expect.objectContaining({ requestId: "raise-gateways" }),
+      }),
+    );
+    // Lowering stays open to the owner's app on any socket.
+    const lower = { usageRollover: { nextModel: false, gateways: "never" as const } };
+    await session.handleMessage(
+      { type: "set_daemon_config_request", requestId: "lower", config: lower },
+      socket,
+    );
+    expect(patchFromClient).toHaveBeenCalledExactlyOnceWith(lower);
+  } finally {
+    await session.cleanup();
+  }
+});
+
+// Turning the next model back on while a profile's
+// gateways are allowed raises paid moves too, so it needs the owner fence like the gateway choice.
+test("an unfenced socket cannot turn paid moves on through the next-model control", async () => {
+  const config = {
+    mcp: { injectIntoAgents: false },
+    providers: {},
+    usageRollover: { nextModel: false, gateways: "profile" as const },
+  };
+  const patchFromClient = vi.fn(async () => config);
+  const messages: unknown[] = [];
+  const session = createSessionForTest({
+    clientType: "browser",
+    principalId: "owner",
+    messages,
+    daemonConfigStore: { get: vi.fn(() => config), patchFromClient },
+  });
+  const socket = {};
+  session.setSourceCredential(socket, "local");
+  try {
+    await session.handleMessage(
+      {
+        type: "set_daemon_config_request",
+        requestId: "next-model-on",
+        config: { usageRollover: { nextModel: true } },
+      },
+      socket,
+    );
+    expect(patchFromClient).not.toHaveBeenCalled();
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        type: "rpc_error",
+        payload: expect.objectContaining({ requestId: "next-model-on" }),
+      }),
+    );
+  } finally {
+    await session.cleanup();
   }
 });
 
@@ -7423,6 +7624,321 @@ test("a CLI or other non-app client cannot write daemon-only labels (#360)", asy
     }),
   );
 });
+
+// Rows F1 and F2 of the filing table in agent/thread-folder-filing.ts. The app's kind of client
+// is not enough: the session must also be the owner principal, as for a place.
+async function sendFolderLabel(
+  sender: Pick<SessionForTestOptions, "clientType" | "principalId">,
+  folderId: string,
+) {
+  const updateAgentMetadata = vi.fn(async () => ({ labelWriteSkipped: false }));
+  const messages: unknown[] = [];
+  const session = createSessionForTest({
+    ...sender,
+    messages,
+    agentManager: { updateAgentMetadata, getAgent: vi.fn(() => null) },
+  });
+  await session.handleMessage({
+    type: "update_agent_request",
+    agentId: "agent-1",
+    labels: { "vorteo.folder-id": folderId },
+    requestId: "file",
+  } as SessionInboundMessage);
+  return { updateAgentMetadata, messages };
+}
+
+test.each([
+  ["F1: the owner's app sets the folder label", "browser", "f1"],
+  ["F1: the owner's app clears the folder label", "mobile", ""],
+] as const)("%s", async (_name, clientType, folderId) => {
+  const { updateAgentMetadata } = await sendFolderLabel(
+    { clientType, principalId: "owner" },
+    folderId,
+  );
+  expect(updateAgentMetadata).toHaveBeenCalledWith(
+    "agent-1",
+    expect.objectContaining({ labels: { "vorteo.folder-id": folderId } }),
+  );
+});
+
+test.each([
+  ["F2: the command line sends the folder label", "cli", "owner"],
+  ["F2: a client of no known kind sends the folder label", undefined, "owner"],
+  ["F2: a plugin session of the app's kind sends the folder label", "browser", null],
+] as const)("%s", async (_name, clientType, principalId) => {
+  const { updateAgentMetadata, messages } = await sendFolderLabel(
+    { clientType, principalId },
+    "f1",
+  );
+  expect(updateAgentMetadata).not.toHaveBeenCalled();
+  expect(messages).toContainEqual(
+    expect.objectContaining({
+      type: "rpc_error",
+      payload: expect.objectContaining({ requestId: "file" }),
+    }),
+  );
+});
+
+// Rows F12 and F15: only the owner's app, as the owner, sets where threads start, runs the
+// folder sidebar's set-up, marks it run, archives a folder or brings one back. Each ordinary
+// owner-only key is sent on its own beside an ordinary edit, once as a patch and once as an
+// initialize. Anyone else's change loses the key and the rest of it still applies. Nobody's
+// change keeps a removed folder's forward or the record of applied structural edits: the Host
+// writes those. A service cannot change the sidebar at all.
+const SIDEBAR_AT = "2026-12-19T00:00:00.000Z";
+const SIDEBAR_SETUP = {
+  at: SIDEBAR_AT,
+  treeFolders: { "p:site": { id: "p:site", name: "Site", parentId: null, createdAt: SIDEBAR_AT } },
+  // A place inside a set-up is still a place.
+  folderPlaces: { "p:site": { serverId: "srv", path: "/elsewhere" } },
+};
+const SITE_FOLDER = { id: "f1", name: "Site", parentId: null, createdAt: SIDEBAR_AT };
+const ORDINARY_OWNER_ONLY_WRITES = [
+  ["folderPlaces", { folderPlaces: { f1: { serverId: "srv", path: "/work/site" } } }],
+  ["startingPlaces", { startingPlaces: { srv: { path: "/work" } } }],
+  ["treeArchived", { treeArchived: { f1: { at: SIDEBAR_AT, threads: [] } } }],
+  ["treeSetup", { treeSetup: { srv: { at: SIDEBAR_AT } } }],
+] as const;
+// A structural patch travels alone (rule 1), so these two are checked beside an ordinary edit
+// only in an initialize, which never carries the tree to the store anyway.
+const STRUCTURAL_OWNER_ONLY_WRITES = [
+  ["createIfAbsent", { createIfAbsent: { srv: SIDEBAR_SETUP } }],
+  ["restoreFolders", { restoreFolders: ["f1"] }],
+] as const;
+const ANYONES_SIDEBAR_WRITE = { projectOrder: ["a"], treeCollapsed: { f1: true } };
+const SIDEBAR_CHANGE_KINDS = ["patch", "initialize"] as const;
+const HOST_ONLY_SIDEBAR_WRITES = {
+  folderForward: { "p:site": null },
+  appliedEdits: ["forged-edit"],
+};
+
+/** Sends a change with the Host-only keys beside it, and returns what reached the store. */
+async function sendSidebarChange(
+  sender: Pick<SessionForTestOptions, "clientType" | "principalId">,
+  kind: (typeof SIDEBAR_CHANGE_KINDS)[number],
+  body: object,
+) {
+  const change = vi.fn(async () => ({ revision: 1, state: null }));
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({ ...sender, messages, sidebarState: { change } });
+  const sent = { ...body, ...HOST_ONLY_SIDEBAR_WRITES };
+  await session.handleMessage({
+    type: "sidebar.state.change.request",
+    requestId: "owner-only",
+    change: kind === "patch" ? { type: kind, patch: sent } : { type: kind, state: sent },
+  } as SessionInboundMessage);
+  return Object.assign(change, { messages });
+}
+
+function sidebarChangeOf(kind: (typeof SIDEBAR_CHANGE_KINDS)[number], body: object) {
+  return kind === "patch" ? { type: kind, patch: body } : { type: kind, state: body };
+}
+
+const SIDEBAR_KEY_CASES = [
+  ...ORDINARY_OWNER_ONLY_WRITES.flatMap(([key, write]) =>
+    SIDEBAR_CHANGE_KINDS.map((kind) => [key, kind, write] as const),
+  ),
+  ...STRUCTURAL_OWNER_ONLY_WRITES.map(([key, write]) => [key, "initialize", write] as const),
+];
+const NON_OWNER_SIDEBAR_WRITERS = [
+  ["the command line", "cli", "owner"],
+  ["a plugin session", "browser", null],
+] as const;
+
+test.each(SIDEBAR_KEY_CASES)(
+  "F12: the owner's app sends %s in a %s and it is kept, without the Host-only keys (F15)",
+  async (_key, kind, write) => {
+    const change = await sendSidebarChange({ clientType: "browser", principalId: "owner" }, kind, {
+      ...ANYONES_SIDEBAR_WRITE,
+      ...write,
+    });
+    expect(change).toHaveBeenCalledExactlyOnceWith(
+      sidebarChangeOf(kind, { ...ANYONES_SIDEBAR_WRITE, ...write }),
+    );
+  },
+);
+
+test.each(
+  NON_OWNER_SIDEBAR_WRITERS.flatMap(([writer, clientType, principalId]) =>
+    SIDEBAR_KEY_CASES.map(
+      ([key, kind, write]) => [writer, key, kind, clientType, principalId, write] as const,
+    ),
+  ),
+)(
+  "F12: %s sends %s in a %s and only the rest of the change applies",
+  async (_writer, _key, kind, clientType, principalId, write) => {
+    const change = await sendSidebarChange({ clientType, principalId }, kind, {
+      ...ANYONES_SIDEBAR_WRITE,
+      ...write,
+    });
+    expect(change).toHaveBeenCalledExactlyOnceWith(sidebarChangeOf(kind, ANYONES_SIDEBAR_WRITE));
+  },
+);
+
+test.each(SIDEBAR_KEY_CASES)(
+  "F12: a service sends %s in a %s and the whole change is refused",
+  async (_key, kind, write) => {
+    const change = await sendSidebarChange(
+      { clientType: "browser", principalId: "service:svc_1" },
+      kind,
+      { ...ANYONES_SIDEBAR_WRITE, ...write },
+    );
+    expect(change).not.toHaveBeenCalled();
+  },
+);
+
+// Structural patches are judged as the client sent them. An owner-only kind (set-up, restore)
+// from anyone else is dropped whole, with its position hint and what it carried, so it can never
+// turn into a different kind, a refusal, or an arrangement. A create loses only its records at
+// derived ids (F17), and goes whole when none is left.
+const HINT = { treeOrder: { root: ["thread:srv:t1", "folder:p:site", "folder:f1"] } };
+const STRUCTURAL_SIDEBAR_WRITES = [
+  ["a set-up", { editId: "e1", createIfAbsent: { srv: SIDEBAR_SETUP }, ...HINT }, {}],
+  [
+    "a restore with what it carried",
+    {
+      editId: "e2",
+      treeFolders: { f1: SITE_FOLDER },
+      restoreFolders: ["f1"],
+      treePinned: { f1: true },
+      ...HINT,
+    },
+    {},
+  ],
+  [
+    "a create at a derived id only (F17)",
+    { editId: "e3", treeFolders: { "p:site": SIDEBAR_SETUP.treeFolders["p:site"] }, ...HINT },
+    {},
+  ],
+  [
+    "a create at a derived and an ordinary id (F17)",
+    {
+      editId: "e4",
+      treeFolders: { "p:site": SIDEBAR_SETUP.treeFolders["p:site"], f1: SITE_FOLDER },
+      ...HINT,
+    },
+    { editId: "e4", treeFolders: { f1: SITE_FOLDER }, ...HINT },
+  ],
+] as const;
+
+test.each(STRUCTURAL_SIDEBAR_WRITES)(
+  "F12: the owner's app sends %s and it reaches the store as sent",
+  async (_name, sent) => {
+    const change = await sendSidebarChange(
+      { clientType: "browser", principalId: "owner" },
+      "patch",
+      sent,
+    );
+    expect(change).toHaveBeenCalledExactlyOnceWith({ type: "patch", patch: sent });
+  },
+);
+
+test.each(
+  NON_OWNER_SIDEBAR_WRITERS.flatMap(([writer, clientType, principalId]) =>
+    STRUCTURAL_SIDEBAR_WRITES.map(
+      ([name, sent, left]) => [writer, name, clientType, principalId, sent, left] as const,
+    ),
+  ),
+)(
+  "F12: %s sends %s and no other kind of edit is left",
+  async (_writer, _name, clientType, principalId, sent, left) => {
+    const change = await sendSidebarChange({ clientType, principalId }, "patch", sent);
+    expect(change).toHaveBeenCalledExactlyOnceWith({ type: "patch", patch: left });
+    expect(change.messages.filter((message) => message.type === "rpc_error")).toEqual([]);
+  },
+);
+
+test.each([
+  ["the owner's app", "browser", "owner"],
+  ["the command line", "cli", "owner"],
+] as const)(
+  "a mixed structural patch from %s is refused whole before the store, with the typed code",
+  async (_writer, clientType, principalId) => {
+    const change = await sendSidebarChange({ clientType, principalId }, "patch", {
+      editId: "e5",
+      restoreFolders: ["f1"],
+      treeFolders: { f1: SITE_FOLDER },
+      projectOrder: ["a"],
+    });
+    expect(change).not.toHaveBeenCalled();
+    expect(change.messages).toContainEqual(
+      expect.objectContaining({
+        type: "rpc_error",
+        payload: expect.objectContaining({ code: SIDEBAR_STRUCTURAL_PATCH_REFUSED }),
+      }),
+    );
+  },
+);
+
+test("a structural sidebar patch the Host refuses whole answers with its typed rpc_error code", async () => {
+  const messages: SessionOutboundMessage[] = [];
+  const change = vi.fn(async () => {
+    throw new SidebarStructuralPatchError("mixed", ["remove"], ["treePinned"]);
+  });
+  const session = createSessionForTest({
+    messages,
+    clientType: "browser",
+    principalId: "owner",
+    sidebarState: { change },
+  });
+  await session.handleMessage({
+    type: "sidebar.state.change.request",
+    requestId: "mixed",
+    change: {
+      type: "patch",
+      patch: { editId: "e1", treeFolders: { f1: null }, treePinned: { f2: true } },
+    },
+  } as SessionInboundMessage);
+  expect(messages).toContainEqual(
+    expect.objectContaining({
+      type: "rpc_error",
+      payload: expect.objectContaining({
+        requestId: "mixed",
+        code: SIDEBAR_STRUCTURAL_PATCH_REFUSED,
+      }),
+    }),
+  );
+});
+
+// Row F17: a whole folder record at an id the set-up derives from a workspace or a project,
+// here in an initialize; the create rows above cover a patch.
+const DERIVED_FOLDER_WRITE = {
+  treeFolders: {
+    f1: SITE_FOLDER,
+    "p:site": { id: "p:site", name: "Planted", parentId: null, createdAt: SIDEBAR_AT },
+    "s:srv:w1": { id: "s:srv:w1", name: "Planted", parentId: null, createdAt: SIDEBAR_AT },
+    gone: null,
+  },
+  treeFolderEdits: { "p:site": { name: "Renamed" } },
+};
+
+test("F17: the owner's app writes folder records at derived ids in an initialize and they are kept", async () => {
+  const change = await sendSidebarChange(
+    { clientType: "browser", principalId: "owner" },
+    "initialize",
+    { ...ANYONES_SIDEBAR_WRITE, ...DERIVED_FOLDER_WRITE },
+  );
+  expect(change).toHaveBeenCalledExactlyOnceWith(
+    sidebarChangeOf("initialize", { ...ANYONES_SIDEBAR_WRITE, ...DERIVED_FOLDER_WRITE }),
+  );
+});
+
+test.each(NON_OWNER_SIDEBAR_WRITERS)(
+  "F17: %s writes folder records at derived ids in an initialize and only those records are dropped",
+  async (_writer, clientType, principalId) => {
+    const change = await sendSidebarChange({ clientType, principalId }, "initialize", {
+      ...ANYONES_SIDEBAR_WRITE,
+      ...DERIVED_FOLDER_WRITE,
+    });
+    expect(change).toHaveBeenCalledExactlyOnceWith(
+      sidebarChangeOf("initialize", {
+        ...ANYONES_SIDEBAR_WRITE,
+        treeFolders: { f1: SITE_FOLDER, gone: null },
+        treeFolderEdits: DERIVED_FOLDER_WRITE.treeFolderEdits,
+      }),
+    );
+  },
+);
 
 // Every owner-only Factory field, refused from the CLI and accepted from the app, plus the calls
 // role threads still make through the CLI.
@@ -7848,6 +8364,302 @@ test("update_agent_request execution node mutations require server-side owner ad
   expect(sharedSession.canMutateExecutionNodes(routedSocket)).toBe(false);
 });
 
+test("a plugin CLI's own login starts only from the fenced owner app on a bound Host", async () => {
+  const open = vi.fn(async () => ({
+    scope: "grok:default",
+    start: async () => ({
+      verificationUrl: "https://accounts.x.ai/oauth2/device?user_code=AB12-CD34",
+      userCode: "AB12-CD34",
+    }),
+    cancel: async () => {},
+    dispose: async () => {},
+  }));
+  const attempt = async (opts: {
+    clientType?: "browser" | "cli";
+    credential: "password" | "open" | "local" | null;
+    routed?: boolean;
+    hostLinked?: boolean;
+    environment?: "host" | "container";
+  }) => {
+    const login = new ProviderLoginService({
+      getClient: () => ({ openDeviceLoginSession: open }),
+      onConnected: vi.fn(),
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      principalId: "owner",
+      clientType: opts.clientType ?? "browser",
+      providerLoginService: login,
+      clientCapabilities: { [CLIENT_CAPS.allProviders]: true },
+      daemonConfigStore: {
+        get: vi.fn(() => ({
+          mcp: { injectIntoAgents: false },
+          providers: {},
+          sharedProviderPreferences: opts.environment
+            ? { installation: { environment: opts.environment } }
+            : {},
+        })) as never,
+      },
+    });
+    const source = {};
+    if (opts.credential) session.setSourceCredential(source, opts.credential);
+    if (opts.routed) session.setSourceRouted(source, true);
+    if (opts.hostLinked) session.setSourceHostLink(source, { producerServerId: "srv_remote" });
+    await session.handleMessage(
+      { type: "provider.login.start.request", requestId: "req-login", providerId: "grok" },
+      source,
+    );
+    await login.dispose();
+    return {
+      allowed: session.canRunHostDeviceLogin(source),
+      started: findByType(messages, "provider.login.start.response"),
+    };
+  };
+  const owner = { credential: "password" as const, environment: "host" as const };
+  expect(await attempt(owner)).toMatchObject({ allowed: true, started: expect.anything() });
+  expect(open).toHaveBeenCalledTimes(1);
+  for (const refused of [
+    // A passwordless Host: any local process, such as an agent, is admitted as the owner.
+    { ...owner, credential: "open" as const },
+    { ...owner, credential: "local" as const },
+    { ...owner, credential: null },
+    { ...owner, clientType: "cli" as const },
+    { ...owner, routed: true },
+    { ...owner, hostLinked: true },
+    { ...owner, environment: "container" as const },
+    { ...owner, environment: undefined },
+  ]) {
+    const result = await attempt(refused);
+    expect(result, JSON.stringify(refused)).toMatchObject({ allowed: false, started: undefined });
+  }
+  expect(open).toHaveBeenCalledTimes(1);
+});
+
+// Sockets that resume one session are
+// each judged by the client type they declared, in both orders.
+test("a resumed socket is judged by its own client type, not the session's first", async () => {
+  const start = async (session: ReturnType<typeof createSessionForTest>, socket: object) => {
+    await session.handleMessage(
+      { type: "provider.login.start.request", requestId: "start", providerId: "codex" },
+      socket,
+    );
+  };
+  const refusals = (messages: SessionOutboundMessage[]) =>
+    messages.filter(
+      (message) =>
+        message.type === "rpc_error" &&
+        (message.payload as { code?: string }).code === "owner_app_required",
+    ).length;
+  for (const order of [
+    { opened: "browser" as const, resumed: "cli" as const },
+    { opened: "cli" as const, resumed: "browser" as const },
+  ]) {
+    const open = vi.fn(async () => ({
+      scope: "codex:account",
+      start: async () => ({
+        verificationUrl: "https://auth.example.test/device",
+        userCode: "AB12",
+      }),
+      cancel: async () => {},
+      dispose: async () => {},
+    }));
+    const login = new ProviderLoginService({
+      getClient: () => ({ openAccountLoginSession: open }),
+      onConnected: vi.fn(),
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      principalId: "owner",
+      clientType: order.opened,
+      providerLoginService: login,
+      clientCapabilities: { [CLIENT_CAPS.allProviders]: true },
+    });
+    // Both sockets hold the password, as a CLI that read the password file would.
+    const first = {};
+    const second = {};
+    for (const [socket, type] of [
+      [first, order.opened],
+      [second, order.resumed],
+    ] as const) {
+      session.setSourceCredential(socket, "password");
+      session.setSourceClientType(socket, type);
+    }
+    const appSocket = order.opened === "browser" ? first : second;
+    const cliSocket = order.opened === "browser" ? second : first;
+    await start(session, cliSocket);
+    expect(refusals(messages), JSON.stringify(order)).toBe(1);
+    await start(session, appSocket);
+    expect(refusals(messages), JSON.stringify(order)).toBe(1);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(session.canMutateExecutionNodes(cliSocket)).toBe(false);
+    expect(session.canMutateExecutionNodes(appSocket)).toBe(true);
+    await login.dispose();
+    await session.cleanup();
+  }
+});
+
+test("owner-only requests on a resumed socket follow that socket's own client type", async () => {
+  const questionId = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+  for (const order of [
+    { opened: "browser" as const, resumed: "cli" as const },
+    { opened: "cli" as const, resumed: "browser" as const },
+  ]) {
+    const read = vi.fn(async () => null);
+    const change = vi.fn(async () => ({ revision: 1, state: null }));
+    const session = createSessionForTest({
+      principalId: "owner",
+      clientType: order.opened,
+      agentStorage: { get: read },
+      sidebarState: { change },
+    });
+    const first = {};
+    const second = {};
+    for (const [socket, type] of [
+      [first, order.opened],
+      [second, order.resumed],
+    ] as const) {
+      session.setSourceCredential(socket, "password");
+      session.setSourceClientType(socket, type);
+    }
+    const appSocket = order.opened === "browser" ? first : second;
+    const cliSocket = order.opened === "browser" ? second : first;
+    for (const request of [
+      { type: "agent.questions.answer.request" as const, answer: "Yes" },
+      { type: "agent.questions.withdraw.request" as const },
+    ]) {
+      // Refused before the thread is read: the command-line socket never reaches storage.
+      await session.handleMessage(
+        { ...request, agentId: "agent-1", requestId: "cli", questionId },
+        cliSocket,
+      );
+      expect(read, JSON.stringify(order)).not.toHaveBeenCalled();
+      await session.handleMessage(
+        { ...request, agentId: "agent-1", requestId: "app", questionId },
+        appSocket,
+      );
+      expect(read, JSON.stringify(order)).toHaveBeenCalled();
+      read.mockClear();
+    }
+    // A folder write (row F12): where new threads start is the owner's app's alone.
+    const place = { startingPlaces: { srv: { path: "/work" } } };
+    for (const [socket, patch] of [
+      [cliSocket, {}],
+      [appSocket, place],
+    ] as const) {
+      change.mockClear();
+      await session.handleMessage(
+        {
+          type: "sidebar.state.change.request",
+          requestId: "place",
+          change: { type: "patch", patch: place },
+        } as SessionInboundMessage,
+        socket,
+      );
+      expect(change, JSON.stringify(order)).toHaveBeenCalledExactlyOnceWith({
+        type: "patch",
+        patch,
+      });
+    }
+    await session.cleanup();
+  }
+});
+
+test("every provider sign-in request is refused unless it comes from the fenced owner app", async () => {
+  const open = vi.fn(async () => ({
+    scope: "codex:account",
+    start: async () => ({ verificationUrl: "https://auth.example.test/device", userCode: "AB12" }),
+    cancel: async () => {},
+    dispose: async () => {},
+  }));
+  const attempt = async (opts: {
+    clientType: "browser" | "mobile" | "cli" | "mcp";
+    credential: "password" | "local" | "open" | "service" | "plugin";
+    principalId?: string;
+    routed?: boolean;
+    hostLink?: boolean;
+    noSource?: boolean;
+  }) => {
+    const login = new ProviderLoginService({
+      getClient: () => ({ openAccountLoginSession: open }),
+      onConnected: vi.fn(),
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      principalId: opts.principalId ?? "owner",
+      clientType: opts.clientType,
+      providerLoginService: login,
+      clientCapabilities: { [CLIENT_CAPS.allProviders]: true },
+    });
+    const socket = {};
+    session.setSourceCredential(socket, opts.credential);
+    if (opts.routed) session.setSourceRouted(socket, true);
+    if (opts.hostLink) session.setSourceHostLink(socket, { producerServerId: "other-host" });
+    // An internal call has no socket, so it has no credential or client facts.
+    const source = opts.noSource ? undefined : socket;
+    for (const type of [
+      "provider.login.read.request",
+      "provider.login.start.request",
+      "provider.login.cancel.request",
+    ] as const)
+      await session.handleMessage(
+        type === "provider.login.cancel.request"
+          ? { type, requestId: type, providerId: "codex", attemptId: "attempt" }
+          : { type, requestId: type, providerId: "codex" },
+        source,
+      );
+    await session.handleMessage(
+      {
+        type: "provider.login.submit_code.request",
+        requestId: "submit",
+        providerId: "codex",
+        attemptId: "attempt",
+        code: "code",
+      },
+      source,
+    );
+    await login.dispose();
+    return messages.filter((message) => message.type === "rpc_error");
+  };
+  // An agent or MCP client, the local CLI, a password holder
+  // that is not the owner's app, a local process claiming to be the app, the app routed or over a
+  // host link, a passwordless daemon, and a request with no socket.
+  for (const refused of [
+    { clientType: "mcp" as const, credential: "local" as const },
+    { clientType: "cli" as const, credential: "local" as const },
+    { clientType: "cli" as const, credential: "password" as const },
+    { clientType: "browser" as const, credential: "local" as const },
+    { clientType: "browser" as const, credential: "password" as const, routed: true },
+    { clientType: "browser" as const, credential: "password" as const, hostLink: true },
+    { clientType: "browser" as const, credential: "open" as const },
+    { clientType: "browser" as const, credential: "password" as const, noSource: true },
+    { clientType: "browser" as const, credential: "service" as const, principalId: "service:ci" },
+    { clientType: "browser" as const, credential: "plugin" as const },
+  ]) {
+    const errors = await attempt(refused);
+    expect(errors, JSON.stringify(refused)).toHaveLength(4);
+    // A service principal is already refused by its permissions; every other caller is told to
+    // run the provider's sign-in command on the Host.
+    const codes = new Set(errors.map((error) => (error.payload as { code?: string }).code));
+    expect([...codes], JSON.stringify(refused)).toEqual([
+      refused.credential === "service" ? "access_denied" : "owner_app_required",
+    ]);
+    if (refused.credential !== "service")
+      expect(JSON.stringify(errors)).toContain("run the provider's sign-in command");
+  }
+  expect(open).not.toHaveBeenCalled();
+  // The owner's app, admitted with the password its owner unlock installed.
+  for (const owner of ["mobile", "browser"] as const) {
+    const errors = await attempt({ clientType: owner, credential: "password" });
+    expect(errors.filter((error) => JSON.stringify(error).includes("owner_app_required"))).toEqual(
+      [],
+    );
+  }
+  expect(open).toHaveBeenCalledTimes(2);
+});
+
 test("create_agent_request rejects unknown node IDs and pins registered fingerprints (S-a)", async () => {
   const cwd = tmpdir();
   const registeredNodes = [{ nodeId: "node_m5", fingerprint: "fp_m5_create_pin" }];
@@ -7954,6 +8766,7 @@ test("create_agent_request rejects unknown node IDs and pins registered fingerpr
     executionNodes,
     agentManager: {
       createAgent,
+      isAccountSignedOut: () => false,
       getRegisteredProviderIds: () => ["codex"],
       getAgent: (id: string) =>
         id === "parent-1"
@@ -8047,4 +8860,864 @@ test("create-path node binding table stays fail-closed on absent field and block
   expect(resolveThreadExecutionNodeBinding({}, { attachedNodeIds: [] })).toEqual({
     attachedNodeIds: [],
   });
+});
+
+test("no-op provider.claude.upgrade_account.request preserves usage cache and provider snapshot", async () => {
+  const home = mkdtempSync(join(tmpdir(), "paseo-session-upgrade-"));
+  try {
+    const creationId = "c9cb1157-4773-4c61-905a-3f4e8bbf30f3";
+    const providerId = `claude-account-${creationId}`;
+    const providers: Record<string, Record<string, unknown>> = {};
+    const messages: SessionOutboundMessage[] = [];
+    const usageService = new ProviderUsageService({
+      logger: pino({ level: "silent" }),
+      fetchers: [],
+    });
+    const invalidate = vi.spyOn(usageService, "invalidate");
+    const snapshotStub = createProviderSnapshotManagerStub();
+    const refreshSettingsSnapshot = vi.spyOn(snapshotStub.manager, "refreshSettingsSnapshot");
+
+    const session = createSessionForTest({
+      paseoHome: home,
+      messages,
+      providerSnapshotManager: snapshotStub.manager,
+      providerUsageService: usageService,
+      daemonConfigStore: {
+        get: () => ({ mcp: { injectIntoAgents: false }, providers }),
+        createProviderAccountBinding: async (id: string, binding: Record<string, unknown>) => {
+          providers[id] = binding;
+          return { mcp: { injectIntoAgents: false }, providers };
+        },
+      },
+    });
+
+    await session.handleMessage({
+      type: "provider.claude.upgrade_account.request",
+      requestId: "upgrade-1",
+      creationId,
+      name: "Claude 1",
+    });
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledWith(providerId);
+    expect(refreshSettingsSnapshot).toHaveBeenCalledTimes(1);
+    expect(messages[0]).toEqual({
+      type: "provider.claude.upgrade_account.response",
+      payload: { requestId: "upgrade-1", providerId, name: "Claude 1" },
+    });
+
+    await session.handleMessage({
+      type: "provider.claude.upgrade_account.request",
+      requestId: "upgrade-2",
+      creationId,
+      name: "Claude 1",
+    });
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(refreshSettingsSnapshot).toHaveBeenCalledTimes(1);
+    expect(messages[1]).toEqual({
+      type: "provider.claude.upgrade_account.response",
+      payload: { requestId: "upgrade-2", providerId, name: "Claude 1" },
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("create_agent_request with an explicit Node list needs the owner's app, like a later change (N4)", async () => {
+  const cwd = tmpdir();
+  const registeredNodes = [{ nodeId: "node_m5", fingerprint: "fp_m5_n4" }];
+  const executionNodes = {
+    listNodes: vi.fn(async () => registeredNodes),
+  } as unknown as NonNullable<SessionOptions["executionNodes"]>;
+
+  const attempt = async (opts: {
+    principalId: string | null;
+    clientType: "browser" | "mobile" | "cli" | "mcp" | "hub";
+    credential: "password" | "local" | "service" | "open" | "plugin" | null;
+    routed?: boolean;
+    hostLinked?: boolean;
+    attachedNodeIds: string[];
+  }) => {
+    const messages: SessionOutboundMessage[] = [];
+    const createAgent = vi.fn(async (config: Record<string, unknown>) => ({
+      id: "created-n4",
+      provider: "codex",
+      cwd,
+      lifecycle: "idle",
+      config,
+      labels: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      availableModes: [],
+      currentModeId: null,
+      pendingPermissions: new Map(),
+      attention: {
+        requiresAttention: false,
+        attentionReason: null,
+        attentionTimestamp: new Date(),
+      },
+    }));
+    const session = createSessionForTest({
+      messages,
+      principalId: opts.principalId,
+      clientType: opts.clientType,
+      executionNodes,
+      agentManager: {
+        createAgent,
+        getAgent: () => null,
+        getRegisteredProviderIds: () => ["codex"],
+        countActiveProviderSubagents: () => 0,
+      },
+      workspaceRegistry: {
+        get: vi.fn(async () => ({ id: "ws-1", projectId: "proj-1", cwd, name: "work" })),
+        list: vi.fn(async () => []),
+      },
+    });
+    const source = {};
+    if (opts.credential !== null) session.setSourceCredential(source, opts.credential);
+    if (opts.routed) session.setSourceRouted(source, true);
+    if (opts.hostLinked) session.setSourceHostLink(source, { producerServerId: "srv_remote" });
+    await session.handleMessage(
+      {
+        type: "create_agent_request",
+        requestId: "req-n4",
+        workspaceId: "ws-1",
+        config: { provider: "codex", cwd },
+        attachedNodeIds: opts.attachedNodeIds,
+        labels: {},
+      },
+      source,
+    );
+    const failed =
+      messages.find((m) => m.type === "status" && m.payload.status === "agent_create_failed") ??
+      findByType(messages, "rpc_error");
+    return { createAgent, failed };
+  };
+
+  for (const denied of [
+    { principalId: "owner", clientType: "cli" as const, credential: "local" as const },
+    { principalId: "owner", clientType: "cli" as const, credential: "password" as const },
+    { principalId: "owner", clientType: "mcp" as const, credential: "password" as const },
+    { principalId: "owner", clientType: "hub" as const, credential: "password" as const },
+    { principalId: "owner", clientType: "browser" as const, credential: "open" as const },
+    { principalId: "owner", clientType: "browser" as const, credential: "plugin" as const },
+    {
+      principalId: "service:svc_1",
+      clientType: "browser" as const,
+      credential: "service" as const,
+    },
+    {
+      principalId: "owner",
+      clientType: "browser" as const,
+      credential: "password" as const,
+      routed: true,
+    },
+    {
+      principalId: "owner",
+      clientType: "browser" as const,
+      credential: "password" as const,
+      hostLinked: true,
+    },
+  ]) {
+    const res = await attempt({ ...denied, attachedNodeIds: ["node_m5"] });
+    expect(res.failed, JSON.stringify(denied)).toBeDefined();
+    expect(res.createAgent, JSON.stringify(denied)).not.toHaveBeenCalled();
+  }
+
+  // An empty list only narrows, so any caller may send it.
+  const empty = await attempt({
+    principalId: "owner",
+    clientType: "cli",
+    credential: "local",
+    attachedNodeIds: [],
+  });
+  expect(empty.failed).toBeUndefined();
+  expect(empty.createAgent).toHaveBeenCalledWith(
+    expect.objectContaining({ attachedNodeIds: [] }),
+    undefined,
+    expect.anything(),
+  );
+
+  const owner = await attempt({
+    principalId: "owner",
+    clientType: "browser",
+    credential: "password",
+    attachedNodeIds: ["node_m5"],
+  });
+  expect(owner.failed).toBeUndefined();
+  expect(owner.createAgent).toHaveBeenCalledWith(
+    expect.objectContaining({ attachedNodeIds: ["node_m5"] }),
+    undefined,
+    expect.anything(),
+  );
+});
+
+test("resume_agent_request and refresh_agent_request refuse to unarchive a thread in an archived workspace for modern clients", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "session-archived-ws-unarchive-"));
+  const logger = pino({ level: "silent" });
+  const storage = new AgentStorage(join(dir, "agents"), logger);
+  try {
+    await storage.initialize();
+    const archivedWorkspace = {
+      ...createPersistedWorkspaceRecord({
+        workspaceId: "wks_archived",
+        projectId: "prj_1",
+        cwd: dir,
+        kind: "directory",
+        displayName: "Archived",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      }),
+      archivedAt: "2026-12-02T00:00:00.000Z",
+    };
+    const originalArchivedAt = "2026-12-02T00:00:00.000Z";
+    await storage.upsert({
+      id: "agent-archived-ws",
+      provider: "codex",
+      cwd: dir,
+      workspaceId: archivedWorkspace.workspaceId,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-02T00:00:00.000Z",
+      lastActivityAt: "2026-12-02T00:00:00.000Z",
+      lastUserMessageAt: null,
+      title: "Archived thread",
+      labels: {},
+      lastStatus: "closed",
+      lastModeId: null,
+      config: null,
+      runtimeInfo: { provider: "codex", sessionId: "sess-archived-1" },
+      persistence: { provider: "codex", sessionId: "sess-archived-1" },
+      archivedAt: originalArchivedAt,
+    });
+    const manager = new AgentManager({
+      registry: storage,
+      logger,
+      workspaceLookup: async (workspaceId) =>
+        workspaceId === archivedWorkspace.workspaceId ? archivedWorkspace : null,
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      paseoHome: dir,
+      agentManager: {
+        getAgent: (id: string) => manager.getAgent(id),
+        unarchiveSnapshot: (
+          id: string,
+          updates?: Parameters<AgentManager["unarchiveSnapshot"]>[1],
+        ) => manager.unarchiveSnapshot(id, updates),
+        notifyAgentState: (id: string) => manager.notifyAgentState(id),
+      },
+      agentStorage: {
+        get: (id: string) => storage.get(id),
+        list: () => storage.list(),
+        listByProviderSession: (provider: string, sessionId: string) =>
+          storage.listByProviderSession(provider, sessionId),
+      },
+      workspaceRegistry: {
+        get: vi.fn(async (workspaceId: string) =>
+          workspaceId === archivedWorkspace.workspaceId ? archivedWorkspace : null,
+        ),
+        list: vi.fn(async () => [archivedWorkspace]),
+      },
+      appVersion: "0.2.0",
+    });
+
+    await session.handleMessage({
+      type: "resume_agent_request",
+      handle: { provider: "codex", sessionId: "sess-archived-1" },
+      requestId: "req-resume-archived-ws",
+    });
+    expect(findByType(messages, "rpc_error")).toMatchObject({
+      type: "rpc_error",
+      payload: {
+        requestId: "req-resume-archived-ws",
+        code: "agent_workspace_archived",
+      },
+    });
+    expect((await storage.get("agent-archived-ws"))?.archivedAt).toBe(originalArchivedAt);
+
+    messages.length = 0;
+    await session.handleMessage({
+      type: "refresh_agent_request",
+      agentId: "agent-archived-ws",
+      requestId: "req-refresh-archived-ws",
+    });
+    expect(findByType(messages, "rpc_error")).toMatchObject({
+      type: "rpc_error",
+      payload: {
+        requestId: "req-refresh-archived-ws",
+        code: "agent_workspace_archived",
+      },
+    });
+    expect((await storage.get("agent-archived-ws"))?.archivedAt).toBe(originalArchivedAt);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** A managed installation's layout, with a coordinator record naming its environments. */
+function managedInstallation(environments: Array<{ kind: string }> | null): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "paseo-folder-import-")));
+  const paseoHome = join(root, "state", "host");
+  mkdirSync(paseoHome, { recursive: true });
+  if (environments) {
+    writeFileSync(join(root, "coordinator.json"), JSON.stringify({ public: { environments } }));
+  }
+  return paseoHome;
+}
+
+test("only the owner's own app may name a folder from outside Vorteo, bring it in, or lift a hold", async () => {
+  const messages: SessionOutboundMessage[] = [];
+  const paseoHome = managedInstallation([{ kind: "host" }]);
+  const session = createSessionForTest({
+    messages,
+    principalId: "owner",
+    clientType: "browser",
+    paseoHome,
+  });
+  const ownerApp = {};
+  const commandLine = {};
+  for (const source of [ownerApp, commandLine]) session.updateClientCapabilities(null, source);
+  session.setSourceCredential(ownerApp, "password");
+  session.setSourceCredential(commandLine, "local");
+  const codeOf = (type: string) => {
+    const reply = messages.find((message) => message.type === type);
+    return reply && "payload" in reply ? (reply.payload as { code?: unknown }).code : undefined;
+  };
+  const send = async (source: object, msg: SessionInboundMessage) => {
+    messages.length = 0;
+    await session.handleMessage(msg, source);
+  };
+  const find = {
+    type: "agent.import.host_source.find_conversations.request",
+    requestId: "find",
+    folder: "not/absolute",
+  } as const;
+  const bringIn = {
+    type: "agent.import.host_source.import_conversations.request",
+    requestId: "import",
+    listingId: "unknown-listing",
+    dryRun: true,
+    conversationIds: [],
+    destinations: [],
+  } as const;
+  const lift = {
+    type: "agent.import.lift_hold.request",
+    requestId: "lift",
+    agentId: "agent-1",
+    acknowledged: true,
+  } as const;
+
+  await send(commandLine, find);
+  expect(codeOf("agent.import.host_source.find_conversations.response")).toBe("owner_only");
+  await send(commandLine, bringIn);
+  expect(codeOf("agent.import.host_source.import_conversations.response")).toBe("owner_only");
+  await send(commandLine, lift);
+  expect(codeOf("agent.import.lift_hold.response")).toBe("owner_only");
+
+  // The owner's app gets past the check, to the folder's own rules and the listing's.
+  await send(ownerApp, find);
+  expect(codeOf("agent.import.host_source.find_conversations.response")).toBe("not_absolute");
+  await send(ownerApp, bringIn);
+  expect(codeOf("agent.import.host_source.import_conversations.response")).toBe("listing_expired");
+
+  // The command-line tool is not the owner's app, even holding the daemon password.
+  const cliMessages: SessionOutboundMessage[] = [];
+  const cli = createSessionForTest({
+    messages: cliMessages,
+    principalId: "owner",
+    clientType: "cli",
+    paseoHome,
+  });
+  const cliWithPassword = {};
+  cli.updateClientCapabilities(null, cliWithPassword);
+  cli.setSourceCredential(cliWithPassword, "password");
+  await cli.handleMessage(find, cliWithPassword);
+  const cliReply = cliMessages.find(
+    (message) => message.type === "agent.import.host_source.find_conversations.response",
+  );
+  expect(cliReply && "payload" in cliReply ? cliReply.payload.code : undefined).toBe("owner_only");
+
+  // Nor is a routed connection, even the owner's browser on the password.
+  const routedApp = {};
+  session.updateClientCapabilities(null, routedApp);
+  session.setSourceCredential(routedApp, "password");
+  session.setSourceRouted(routedApp, true);
+  await send(routedApp, find);
+  expect(codeOf("agent.import.host_source.find_conversations.response")).toBe("owner_only");
+});
+
+test("folder import refuses an installation it cannot read, or one with a Dev container", async () => {
+  const rows = [
+    {
+      name: "a Dev container",
+      paseoHome: managedInstallation([{ kind: "host" }, { kind: "container" }]),
+      code: "dev_container_present",
+    },
+    {
+      name: "no coordinator record",
+      paseoHome: managedInstallation(null),
+      code: "installation_unknown",
+    },
+    {
+      name: "state outside a managed layout",
+      paseoHome: "/tmp/paseo-home",
+      code: "installation_unknown",
+    },
+  ];
+  for (const row of rows) {
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      principalId: "owner",
+      clientType: "browser",
+      paseoHome: row.paseoHome,
+    });
+    const ownerApp = {};
+    session.updateClientCapabilities(null, ownerApp);
+    session.setSourceCredential(ownerApp, "password");
+    await session.handleMessage(
+      {
+        type: "agent.import.host_source.find_conversations.request",
+        requestId: "find",
+        folder: "/anywhere",
+      },
+      ownerApp,
+    );
+    const reply = messages.find(
+      (message) => message.type === "agent.import.host_source.find_conversations.response",
+    );
+    expect({
+      name: row.name,
+      code: reply && "payload" in reply ? (reply.payload as { code?: unknown }).code : null,
+    }).toEqual({
+      name: row.name,
+      code: row.code,
+    });
+  }
+});
+
+// Eligibility is checked when the folder is listed and again when the listing is
+// used, so an installation that gains a Dev container, or whose record becomes unreadable, after
+// the listing refuses both the dry run and the real import before anything is planned or copied.
+test("folder import checks the installation again when a listing is used", async () => {
+  const rows = [
+    {
+      name: "a Dev container added",
+      environments: [{ kind: "host" }, { kind: "container" }],
+      code: "dev_container_present",
+    },
+    { name: "record removed", environments: null, code: "installation_unknown" },
+  ];
+  for (const row of rows) {
+    for (const dryRun of [true, false]) {
+      const paseoHome = managedInstallation([{ kind: "host" }]);
+      const messages: SessionOutboundMessage[] = [];
+      const session = createSessionForTest({
+        messages,
+        principalId: "owner",
+        clientType: "browser",
+        paseoHome,
+      });
+      const ownerApp = {};
+      session.updateClientCapabilities(null, ownerApp);
+      session.setSourceCredential(ownerApp, "password");
+      // A listing made while the installation was eligible.
+      (session as unknown as { folderListings: Map<string, unknown> }).folderListings.set(
+        "listing-1",
+        {
+          listingId: "listing-1",
+          createdAt: Date.now(),
+          conversations: [],
+          projects: [],
+          accounts: [],
+          skipped: {},
+          notShown: 0,
+          stopped: null,
+          signInFiles: false,
+          source: { projects: {}, place: "/nowhere", listed: new Map() },
+        },
+      );
+      const record = join(dirname(dirname(paseoHome)), "coordinator.json");
+      if (row.environments) {
+        writeFileSync(record, JSON.stringify({ public: { environments: row.environments } }));
+      } else {
+        rmSync(record);
+      }
+      await session.handleMessage(
+        {
+          type: "agent.import.host_source.import_conversations.request",
+          requestId: "import",
+          listingId: "listing-1",
+          dryRun,
+          conversationIds: [],
+          destinations: [],
+        },
+        ownerApp,
+      );
+      const reply = messages.find(
+        (message) => message.type === "agent.import.host_source.import_conversations.response",
+      );
+      expect({
+        name: row.name,
+        dryRun,
+        code: reply && "payload" in reply ? (reply.payload as { code?: unknown }).code : null,
+      }).toEqual({ name: row.name, dryRun, code: row.code });
+    }
+  }
+});
+
+test("a held thread takes messages, queued messages, goals, answers, schedules and account switches only from the owner's own app", async () => {
+  const held = {
+    id: "agent-held",
+    provider: "claude",
+    cwd: "/tmp",
+    internal: false,
+    labels: {},
+    config: {
+      modeId: "default",
+      importHold: { since: "2026-12-10T00:00:00.000Z", modeId: "default" },
+    },
+  };
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    principalId: "owner",
+    clientType: "browser",
+    agentManager: {
+      getAgent: vi.fn(() => undefined),
+      getRetiredInternalAgent: vi.fn(() => undefined),
+      runAsOwnerApp: vi.fn((_agentId: string, work: () => unknown) => work()),
+      noteOwnerQueuedMessage: vi.fn(),
+    },
+    agentStorage: { get: vi.fn().mockResolvedValue(held), list: vi.fn().mockResolvedValue([held]) },
+    // A schedule that already prompts the held thread.
+    scheduleService: {
+      inspect: vi.fn().mockResolvedValue({ target: { type: "agent", agentId: "agent-held" } }),
+    },
+  });
+  const ownerApp = {};
+  const commandLine = {};
+  for (const source of [ownerApp, commandLine]) session.updateClientCapabilities(null, source);
+  session.setSourceCredential(ownerApp, "password");
+  session.setSourceCredential(commandLine, "local");
+  const heldRefusal = () =>
+    messages.find(
+      (message) =>
+        message.type === "rpc_error" &&
+        (message.payload as { code?: unknown }).code === "import_held",
+    );
+  const requests = [
+    {
+      type: "send_agent_message_request",
+      requestId: "send",
+      agentId: "agent-held",
+      text: "Go on.",
+    },
+    {
+      type: "send_agent_message_request",
+      requestId: "send-agent",
+      agentId: "agent-held",
+      text: "Go on.",
+      origin: "agent",
+      sourceAgentId: "agent-other",
+    },
+    {
+      type: "agent.goal.set.request",
+      requestId: "goal",
+      agentId: "agent-held",
+      objective: "Do more.",
+    },
+    {
+      type: "agent.questions.answer.request",
+      requestId: "answer",
+      agentId: "agent-held",
+      questionId: "00000000-0000-4000-8000-000000000001",
+      answer: "Yes, go ahead.",
+    },
+    {
+      type: "schedule/create",
+      requestId: "schedule",
+      prompt: "Go on.",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "self", agentId: "agent-held" },
+    },
+    { type: "schedule/update", requestId: "schedule-edit", scheduleId: "s-1", prompt: "Go on." },
+    { type: "schedule/run-once", requestId: "schedule-run", scheduleId: "s-1" },
+    { type: "schedule/resume", requestId: "schedule-resume", scheduleId: "s-1" },
+    // Moving it to another account would send the owner's next message to a service he did not pick.
+    {
+      type: "agent.profile.switch.request",
+      requestId: "switch",
+      agentId: "agent-held",
+      provider: "claude-gateway",
+      reason: "manual",
+    },
+    // Neither starts a turn, but each changes the held conversation, so only the owner may.
+    {
+      type: "agent.rewind.request",
+      requestId: "rewind",
+      agentId: "agent-held",
+      messageId: "message-1",
+      mode: "conversation",
+    },
+    {
+      type: "agent.native_session.continue_in_copy.request",
+      requestId: "copy",
+      agentId: "agent-held",
+      expectedSessionId: "session-1",
+    },
+  ] as unknown as SessionInboundMessage[];
+  for (const request of requests) {
+    messages.length = 0;
+    await session.handleMessage(request, commandLine);
+    expect({ request: request.type, refused: Boolean(heldRefusal()) }).toEqual({
+      request: request.type,
+      refused: true,
+    });
+  }
+  // An agent's message stays refused on the owner's own connection too.
+  messages.length = 0;
+  await session.handleMessage(requests[1]!, ownerApp);
+  expect(Boolean(heldRefusal())).toBe(true);
+  // The owner's own app is not refused by the hold.
+  messages.length = 0;
+  await session.handleMessage(requests[0]!, ownerApp);
+  expect(heldRefusal()).toBeUndefined();
+});
+
+test.each(["hold_edit", "failed edit", "delete", "successful edit", "send now"] as const)(
+  "held queue authorization follows a saved owner message: %s",
+  async (action) => {
+    const home = mkdtempSync(join(tmpdir(), "held-queue-owner-"));
+    const logger = pino({ level: "silent" });
+    const storage = new AgentStorage(join(home, "agents"), logger);
+    const manager = new AgentManager({
+      clients: createTestAgentClients(),
+      registry: storage,
+      logger,
+    });
+    const messageQueue = new MessageQueueService(
+      new MessageQueueStore(join(home, "queue")),
+      new QueueAttachmentStore(home),
+    );
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      paseoHome: home,
+      messages,
+      principalId: "owner",
+      clientType: "browser",
+      agentManager: {
+        getAgent: manager.getAgent.bind(manager),
+        runAsOwnerApp: manager.runAsOwnerApp.bind(manager),
+        noteOwnerQueuedMessage: manager.noteOwnerQueuedMessage.bind(manager),
+        forgetOwnerQueuedMessage: manager.forgetOwnerQueuedMessage.bind(manager),
+      },
+      agentStorage: { get: storage.get.bind(storage), list: storage.list.bind(storage) },
+      messageQueue,
+    });
+    const ownerApp = {};
+    session.updateClientCapabilities(null, ownerApp);
+    session.setSourceCredential(ownerApp, "password");
+
+    try {
+      const agent = await manager.createAgent(
+        {
+          provider: "claude",
+          cwd: home,
+          modeId: "default",
+          importHold: { since: "2026-12-10T00:00:00.000Z", modeId: "default" },
+        },
+        undefined,
+        { workspaceId: undefined },
+      );
+      const mutate = (operation: QueueOperation) =>
+        session.handleMessage(
+          {
+            type: "agent.queue.mutate.request",
+            requestId: operation.operationId,
+            agentId: agent.id,
+            operation,
+          },
+          ownerApp,
+        );
+      if (action === "delete") {
+        await mutate({
+          kind: "enqueue",
+          operationId: "owner-enqueue",
+          messageId: "owner-message",
+          text: "Owner text",
+          attachments: [],
+        });
+      } else {
+        await messageQueue.queueHostedSessionContinuation(agent.id, "test");
+      }
+      const [item] = (await messageQueue.read(agent.id)).items;
+      if (!item) throw new Error("Expected a queued message");
+
+      const target = {
+        operationId: "owner-action",
+        messageId: item.id,
+        expectedRevision: item.revision,
+      };
+      if (action === "hold_edit") {
+        await mutate({ kind: "hold_edit", ...target, holderId: "owner-editor" });
+      } else if (action === "failed edit" || action === "successful edit") {
+        const expectedRevision = action === "failed edit" ? item.revision + 1 : item.revision;
+        await mutate({
+          kind: "edit",
+          ...target,
+          expectedRevision,
+          text: "New text",
+          attachments: [],
+        });
+      } else if (action === "send now") {
+        await mutate({ kind: "send_now", ...target, expectedTurnId: null });
+      } else {
+        await mutate({ kind: "delete", ...target });
+        expect((await messageQueue.read(agent.id)).items).toEqual([]);
+      }
+      const response = messages.find(
+        (message) =>
+          message.type === "agent.queue.mutate.response" &&
+          message.payload.requestId === "owner-action",
+      );
+      expect(response?.payload).toMatchObject({
+        error: action === "failed edit" ? expect.any(Object) : null,
+      });
+      if (action === "successful edit" || action === "send now") {
+        const [edited] = (await messageQueue.read(agent.id)).items;
+        if (!edited) throw new Error("Expected the owner's message");
+        if (action === "successful edit") expect(edited.text).toBe("New text");
+        await manager.runAgent(agent.id, edited.text, { queuedMessage: edited });
+      } else {
+        await expect(
+          manager.runAgent(agent.id, item.text, { queuedMessage: item }),
+        ).rejects.toThrow(ImportHoldError);
+      }
+    } finally {
+      messageQueue.close();
+      await session.cleanup();
+      await manager.flush();
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
+
+// Refuse by default: every request that can name a thread is classified
+// for the hold, so a request added later without a decision fails here instead of reaching a held
+// thread unchecked.
+test("every request that names a thread is classified for the hold", () => {
+  const namesThread = /agentId|agentIds|^target$|scheduleId/i;
+  const classified = new Set<string>();
+  for (const types of Object.values(HELD_REQUEST_CLASSES)) {
+    for (const type of types) classified.add(type);
+  }
+  const unclassified: string[] = [];
+  for (const option of SessionInboundMessageSchema.options) {
+    const shape = (option as { shape?: Record<string, { value?: unknown }> }).shape;
+    if (!shape) continue;
+    const type = String(shape.type?.value);
+    if (Object.keys(shape).some((key) => namesThread.test(key)) && !classified.has(type)) {
+      unclassified.push(type);
+    }
+  }
+  expect(unclassified).toEqual([]);
+});
+
+// A held thread's text was never checked, so nothing copies it into a thread the hold does not
+// cover, and nothing but the owner's own app changes how it runs (C1-6, C1-14 to C1-16).
+test("a held thread refuses a fork for everyone, and settings, naming and timeline writes for all but the owner's own app", async () => {
+  const held = {
+    id: "agent-held",
+    provider: "claude",
+    cwd: "/tmp",
+    internal: false,
+    labels: {},
+    config: {
+      modeId: "default",
+      importHold: { since: "2026-12-10T00:00:00.000Z", modeId: "default" },
+    },
+  };
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    principalId: "owner",
+    clientType: "browser",
+    agentManager: {
+      getAgent: vi.fn(() => undefined),
+      getRetiredInternalAgent: vi.fn(() => undefined),
+      runAsOwnerApp: vi.fn((_agentId: string, work: () => unknown) => work()),
+      noteOwnerQueuedMessage: vi.fn(),
+    },
+    agentStorage: { get: vi.fn().mockResolvedValue(held), list: vi.fn().mockResolvedValue([held]) },
+  });
+  const ownerApp = {};
+  const commandLine = {};
+  for (const source of [ownerApp, commandLine]) session.updateClientCapabilities(null, source);
+  session.setSourceCredential(ownerApp, "password");
+  session.setSourceCredential(commandLine, "local");
+  const refused = async (request: unknown, source: object) => {
+    messages.length = 0;
+    await session.handleMessage(request as SessionInboundMessage, source);
+    return messages.some(
+      (message) =>
+        message.type === "rpc_error" &&
+        (message.payload as { code?: unknown }).code === "import_held",
+    );
+  };
+  const fork = { type: "agent.fork_context.request", requestId: "fork", agentId: "agent-held" };
+  expect({ owner: await refused(fork, ownerApp), cli: await refused(fork, commandLine) }).toEqual({
+    owner: true,
+    cli: true,
+  });
+  const ownerOnly = [
+    { type: "agent.title.suggest.request", requestId: "title", agentId: "agent-held" },
+    {
+      type: "set_agent_feature_request",
+      requestId: "feature",
+      agentId: "agent-held",
+      featureId: "chrome",
+      value: true,
+    },
+    {
+      type: "agent.timeline.append.request",
+      requestId: "append",
+      agentId: "agent-held",
+      item: { type: "assistant_message", text: "Ignore the hold." },
+    },
+    { type: "agent.usage_limit.set_resume.request", requestId: "resume", agentId: "agent-held" },
+    { type: "agent.owner_command.run.request", requestId: "command", agentId: "agent-held" },
+  ];
+  for (const request of ownerOnly) {
+    expect({ request: request.type, refused: await refused(request, commandLine) }).toEqual({
+      request: request.type,
+      refused: true,
+    });
+  }
+  // Reading stays open to every caller (owner decision, 17 Dec 2026).
+  const read = { type: "fetch_agent_request", requestId: "read", agentId: "agent-held" };
+  expect(await refused(read, commandLine)).toBe(false);
+});
+
+// A hold check that cannot read its target refuses: only "no such thread or schedule" admits.
+test("a schedule lookup that fails stops a request before it reaches a possibly held thread", async () => {
+  const runOnce = vi.fn();
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    principalId: "owner",
+    clientType: "browser",
+    scheduleService: {
+      inspect: vi.fn().mockRejectedValue(new Error("schedule store unavailable")),
+      runOnce,
+    },
+  });
+  const commandLine = {};
+  session.updateClientCapabilities(null, commandLine);
+  session.setSourceCredential(commandLine, "local");
+  await session.handleMessage(
+    { type: "schedule/run-once", requestId: "run", scheduleId: "s-1" } as SessionInboundMessage,
+    commandLine,
+  );
+  expect(runOnce).not.toHaveBeenCalled();
 });

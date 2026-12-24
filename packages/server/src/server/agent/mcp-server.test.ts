@@ -1,3 +1,4 @@
+import { ProviderUsageService } from "../../services/quota-fetcher/service.js";
 import { readPaseoWorktreeMetadata } from "../../utils/worktree-metadata.js";
 import {
   createFinishSubscriptions,
@@ -708,14 +709,18 @@ function buildAgentManagerSpies() {
     needsTimelineHydration: vi.fn().mockReturnValue(false),
     listAgents: vi.fn().mockReturnValue([]),
     getTimeline: vi.fn().mockReturnValue([]),
+    restoreAgentFromRecord: vi.fn(),
     resumeAgentFromPersistence: vi.fn(),
     hydrateTimelineFromProvider: vi.fn().mockResolvedValue(undefined),
     appendTimelineItem: vi.fn().mockResolvedValue(undefined),
     emitLiveTimelineItem: vi.fn().mockResolvedValue(undefined),
+    usageLimitsByProvider: vi.fn().mockResolvedValue(new Map()),
     getToolAccess: vi.fn().mockResolvedValue("default"),
     getPluginTools: () => [],
     reloadStalePluginSession: async () => {},
     hasInFlightRun: vi.fn().mockReturnValue(false),
+    isAccountSignedOut: vi.fn().mockReturnValue(false),
+    isAgentAccountSignedOut: vi.fn().mockReturnValue(false),
     steerOrReplaceActiveTurn: async () => ({ status: "inactive" as const }),
     tryRunOutOfBand: vi.fn().mockReturnValue(false),
     subscribe: vi.fn().mockReturnValue(() => {}),
@@ -726,6 +731,9 @@ function buildAgentManagerSpies() {
     getPendingPermissions: vi.fn(),
     getRegisteredProviderIds: vi.fn().mockReturnValue(["claude"]),
     listDraftFeatures: vi.fn(),
+    guardQuestionArchive: vi.fn(async (_agentIds: readonly string[], run: () => Promise<unknown>) =>
+      run(),
+    ),
   };
 }
 
@@ -736,6 +744,7 @@ function buildAgentStorageSpies() {
     upsert: vi.fn().mockResolvedValue(undefined),
     applySnapshot: vi.fn(),
     list: vi.fn().mockResolvedValue([]),
+    listByWorkspace: vi.fn().mockResolvedValue([]),
     remove: vi.fn(),
   };
 }
@@ -1358,7 +1367,20 @@ async function createAgentMcpServer(
   const server = await createAgentMcpServerWithDependencies({
     agentMessages: () => messages,
     finishSubscriptions: () => subscriptions,
-    workspaceRegistry: { get: async () => null, list: async () => [], upsert: async () => {} },
+    workspaceRegistry: {
+      get: async (workspaceId) => ({
+        workspaceId,
+        projectId: "prj_test",
+        cwd: process.cwd(),
+        kind: "directory",
+        displayName: workspaceId,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        archivedAt: null,
+      }),
+      list: async () => [],
+      upsert: async () => {},
+    },
     ...options,
   });
   serverSubscriptionRecords.set(server, records);
@@ -2381,6 +2403,34 @@ describe("create_agent MCP tool", () => {
         initialPrompt: "Do work",
       }),
     ).rejects.toThrow("Caller agent parent-agent has no current workspace");
+
+    // An agent's bare provider with a profile is not read as provider/model (row 50b).
+    const placed = registeredTool(
+      await createAgentMcpServer({
+        agentManager,
+        agentStorage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        listActiveWorkspaces: async () => [
+          { workspaceId: "wks_existing", cwd: existingCwd, kind: "worktree" },
+        ],
+        callerAgentId: "parent-agent",
+        logger,
+      }),
+      "create_agent",
+    );
+    const outcome = await placed
+      .handler({
+        ...detachedExistingWorkspace("wks_existing"),
+        title: "Child",
+        profileId: "shared-profile/codex/coder",
+        provider: "codex",
+        initialPrompt: "Do work",
+      })
+      .then(
+        () => "created",
+        (error: Error) => error.message,
+      );
+    expect(outcome).not.toContain("provider must be provider/model");
   });
 
   it("attaches create_agent to an existing workspace id", async () => {
@@ -2580,6 +2630,16 @@ describe("create_agent MCP tool", () => {
         (issue: { path: Array<string | number> }) => issue.path[0] === "provider",
       ),
     ).toBe(true);
+    // A saved profile may stand in for the provider, or repeat its provider or account.
+    for (const provider of [undefined, "claude-work"]) {
+      const saved = await tool.inputSchema.safeParseAsync({
+        title: "Planner",
+        initialPrompt: "Plan",
+        profileId: "planner",
+        provider,
+      });
+      expect(saved.success).toBe(true);
+    }
 
     const providerWithoutModel = await tool.inputSchema.safeParseAsync({
       ...detachedDirectoryWorkspace(existingCwd),
@@ -2607,6 +2667,40 @@ describe("create_agent MCP tool", () => {
       initialPrompt: "test",
     });
     expect(providerWithEmptyProvider.success).toBe(false);
+
+    // An agent may name neither, for the owner's default profile; a bare provider still needs a
+    // model (rows D4, D5).
+    const agentTool = registeredTool(
+      await createAgentMcpServer({
+        agentManager,
+        agentStorage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        ensureWorkspaceForCreate,
+        callerAgentId: "agent-1",
+        logger,
+      }),
+      "create_agent",
+    );
+    const agentParse = (fields: Record<string, unknown>) =>
+      agentTool.inputSchema.safeParseAsync({
+        title: "Short title",
+        initialPrompt: "test",
+        ...fields,
+      });
+    expect((await agentParse({})).success).toBe(true);
+    const agentBareProvider = await agentParse({ provider: "codex" });
+    expect(agentBareProvider.success).toBe(false);
+    expect(
+      agentBareProvider.error.issues.map(
+        (issue: { path: Array<string | number> }) => issue.path[0],
+      ),
+    ).toContain("provider");
+    expect((await agentParse({ provider: "codex/gpt-5.4" })).success).toBe(true);
+    // With a profile, a bare provider repeats the profile's own and leaves the account to the
+    // owner's order (row 50b).
+    expect(
+      (await agentParse({ profileId: "shared-profile/codex/coder", provider: "codex" })).success,
+    ).toBe(true);
 
     await expect(
       tool.handler({
@@ -3540,6 +3634,38 @@ describe("create_agent MCP tool", () => {
     }
   });
 
+  it("refuses an agent's workspace archive while a thread in it has an open question", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentStorage.listByWorkspace.mockResolvedValue([
+      { id: "asking-thread", workspaceId: "ws-question" },
+    ]);
+    const refusal = new Error("Archive blocked: thread asking-thread has an open question");
+    spies.agentManager.guardQuestionArchive.mockRejectedValue(refusal);
+    const archiveWorkspaceRecord = vi.fn(async () => undefined);
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      listActiveWorkspaces: async () => [
+        { workspaceId: "ws-question", cwd: "/tmp/ws-question", kind: "directory" },
+      ],
+      archiveWorkspaceRecord,
+      emitWorkspaceUpdatesForWorkspaceIds: vi.fn(async () => undefined),
+      markWorkspaceArchiving: vi.fn(),
+      clearWorkspaceArchiving: vi.fn(),
+      logger,
+    });
+
+    await expect(
+      registeredTool(server, "archive_workspace").handler({ workspaceId: "ws-question" }),
+    ).rejects.toBe(refusal);
+    expect(spies.agentManager.guardQuestionArchive).toHaveBeenCalledWith(
+      ["asking-thread"],
+      expect.any(Function),
+    );
+    expect(archiveWorkspaceRecord).not.toHaveBeenCalled();
+  });
+
   it("rejects archiving a missing workspace", async () => {
     const { agentManager, agentStorage } = createTestDeps();
     const server = await createAgentMcpServer({
@@ -3939,6 +4065,64 @@ describe("create_agent MCP tool", () => {
       workspace: { kind: "current" },
       notifyOnFinish: true,
     });
+  });
+
+  it("refuses agent-scoped create_agent when the caller workspace is archived (omitted workspaceId and workspace current)", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const archivedWorkspace = {
+      workspaceId: "wks_archived_caller",
+      projectId: "prj_1",
+      cwd: existingCwd,
+      kind: "directory" as const,
+      displayName: "Archived caller workspace",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-02T00:00:00.000Z",
+      archivedAt: "2026-12-02T00:00:00.000Z",
+    };
+    const parentAgent = {
+      id: "parent-agent",
+      config: {},
+      cwd: existingCwd,
+      workspaceId: archivedWorkspace.workspaceId,
+      provider: "codex",
+      currentModeId: "full-access",
+    } as ManagedAgent;
+    spies.agentManager.getAgent.mockImplementation((agentId: string) =>
+      agentId === "parent-agent" ? parentAgent : null,
+    );
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      callerAgentId: "parent-agent",
+      workspaceRegistry: {
+        get: async (workspaceId: string) =>
+          workspaceId === archivedWorkspace.workspaceId ? archivedWorkspace : null,
+        list: async () => [archivedWorkspace],
+      } as never,
+      listActiveWorkspaces: async () => [],
+      logger,
+    });
+
+    const tool = registeredTool(server, "create_agent");
+    await expect(
+      invokeToolWithParsedInput(tool, {
+        title: "Child omitted workspace",
+        provider: "codex/gpt-5.4",
+        initialPrompt: "Do work",
+      }),
+    ).rejects.toThrow(/archived/i);
+
+    await expect(
+      invokeToolWithParsedInput(tool, {
+        ...subagentCurrentWorkspace(),
+        title: "Child current workspace",
+        provider: "codex/gpt-5.4",
+        initialPrompt: "Do work",
+      }),
+    ).rejects.toThrow(/archived/i);
+
+    expect(spies.agentManager.createAgent).not.toHaveBeenCalled();
   });
 
   it("returns notify-on-finish guidance for caller-created agents", async () => {
@@ -6341,6 +6525,54 @@ describe("send_agent_prompt MCP tool", () => {
       await removeAgentStateDir(agentManager, storage, workdir);
     }
   });
+
+  it("refuses send_agent_prompt when the target thread is archived in an active workspace without registering a finish subscription", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const registerSubscription = vi.fn();
+    const enqueue = vi.fn();
+    spies.agentManager.getAgent.mockReturnValue(null);
+    spies.agentStorage.get.mockResolvedValue({
+      id: "archived-worker",
+      workspaceId: "wks_active",
+      archivedAt: "2026-12-01T01:00:00.000Z",
+    } as StoredAgentRecord);
+
+    const workspaceRegistry = {
+      get: vi.fn(async (id: string) =>
+        id === "wks_active"
+          ? createPersistedWorkspaceRecord({
+              workspaceId: "wks_active",
+              projectId: "prj_active",
+              cwd: process.cwd(),
+              kind: "directory",
+              displayName: "Active",
+              createdAt: "2026-12-01T00:00:00.000Z",
+              updatedAt: "2026-12-01T00:00:00.000Z",
+            })
+          : null,
+      ),
+    } as unknown as WorkspaceRegistry;
+
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      workspaceRegistry,
+      agentMessages: () => ({ enqueue }) as unknown as AgentMessageDelivery,
+      finishSubscriptions: () =>
+        ({ register: registerSubscription }) as unknown as FinishSubscriptions,
+      callerAgentId: "caller-coordinator",
+      logger,
+    });
+
+    await expect(
+      invokeToolWithParsedInput(registeredTool(server, "send_agent_prompt"), {
+        agentId: "archived-worker",
+        prompt: "Follow up on task",
+      }),
+    ).rejects.toMatchObject({ code: "agent_archived" });
+    expect(registerSubscription).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
+  });
 });
 
 describe("send_agent_prompt MCP tool to an OMP child", () => {
@@ -6610,7 +6842,9 @@ describe("update_agent MCP tool", () => {
       }),
     ).rejects.toThrow("unsupported feature");
 
-    expect(spies.agentStorage.get).not.toHaveBeenCalled();
+    // The trust-hold check reads the target's record; nothing is written.
+    expect(spies.agentStorage.upsert).not.toHaveBeenCalled();
+    expect(spies.agentStorage.setTitle).not.toHaveBeenCalled();
     expect(spies.agentManager.updateAgentMetadata).not.toHaveBeenCalled();
   });
 });
@@ -7074,6 +7308,146 @@ describe("preset fence (#360)", () => {
     expect(spies.agentManager.updateAgentMetadata).not.toHaveBeenCalled();
   });
 
+  // Row F3 of the filing table in thread-folder-filing.ts, on update_agent. Row F6: the tool has
+  // no folderId, so an existing thread is filed only by the owner's app.
+  async function updateAgentAs(caller: string, args: Record<string, unknown>) {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.getAgent.mockImplementation((id: string) => agents[id] ?? null);
+    spies.agentManager.updateAgentMetadata.mockResolvedValue({ labelWriteSkipped: false });
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      logger: createTestLogger(),
+      callerAgentId: caller,
+    });
+    return { call: registeredTool(server, "update_agent").handler(args), spies };
+  }
+
+  it("F3: an agent sends the folder label in labels", async () => {
+    const { call, spies } = await updateAgentAs("supervisor", {
+      agentId: "supervisor",
+      labels: { "vorteo.folder-id": "f1" },
+    });
+    await expect(call).rejects.toThrow("set only by the daemon");
+    expect(spies.agentManager.updateAgentMetadata).not.toHaveBeenCalled();
+  });
+
+  // Row F9, on create_agent. The tool's schema sets no limit, so parseFolderIdArgument decides.
+  it.each([
+    ["F9: folderId is longer than 200 characters", "f".repeat(201), "200 characters"],
+    ["F9: folderId is not a string", 7, "string"],
+  ] as const)("%s", async (_name, folderId, refusal) => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const caller = { ...thread("other", {}), cwd: REPO_CWD, workspaceId: "wks_other" };
+    spies.agentManager.getAgent.mockReturnValue(caller as unknown as ManagedAgent);
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      logger: createTestLogger(),
+      callerAgentId: "other",
+    });
+    await expect(
+      registeredTool(server, "create_agent").handler({
+        title: "Helper",
+        provider: "codex/gpt-5.4",
+        initialPrompt: "Do work",
+        folderId,
+      }),
+    ).rejects.toThrow(refusal);
+    expect(spies.agentManager.createAgent).not.toHaveBeenCalled();
+  });
+
+  it("F4: a subagent takes the folder its starter was last saved in, not a filing that failed", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    // The live labels hold a filing whose save was rejected; storage still has the last good one.
+    const caller = {
+      ...thread("other", { "vorteo.folder-id": "rejected" }),
+      cwd: REPO_CWD,
+      workspaceId: "wks_other",
+    };
+    spies.agentManager.getAgent.mockReturnValue(caller as unknown as ManagedAgent);
+    spies.agentStorage.get.mockResolvedValue({
+      id: "other",
+      labels: { "vorteo.folder-id": "saved" },
+    } as unknown as StoredAgentRecord);
+    spies.agentManager.createAgent.mockResolvedValue({
+      id: "helper",
+      cwd: REPO_CWD,
+      lifecycle: "idle",
+      currentModeId: null,
+      availableModes: [],
+      config: { title: "Helper" },
+    } as unknown as ManagedAgent);
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      logger: createTestLogger(),
+      callerAgentId: "other",
+    });
+    await registeredTool(server, "create_agent").handler({
+      title: "Helper",
+      provider: "codex/gpt-5.4",
+      initialPrompt: "Do work",
+    });
+    expect(spies.agentManager.createAgent).toHaveBeenCalledWith(
+      expect.anything(),
+      undefined,
+      expect.objectContaining({
+        labels: expect.objectContaining({ "vorteo.folder-id": "saved" }),
+      }),
+    );
+  });
+
+  it("F16: an agent names a folder for a thread it starts on another daemon", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const caller = { ...thread("other", {}), cwd: REPO_CWD, workspaceId: "wks_other" };
+    spies.agentManager.getAgent.mockReturnValue(caller as unknown as ManagedAgent);
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      logger: createTestLogger(),
+      callerAgentId: "other",
+      serverId: "srv_here",
+    });
+    await expect(
+      registeredTool(server, "create_agent").handler({
+        serverId: "srv_elsewhere",
+        title: "Helper",
+        provider: "codex/gpt-5.4",
+        initialPrompt: "Do work",
+        folderId: "f1",
+      }),
+    ).rejects.toThrow("folderId applies only on this daemon");
+    expect(spies.agentManager.createAgent).not.toHaveBeenCalled();
+  });
+
+  it("F3: an agent sends the folder label in labels on create_agent", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    // A caller with a workspace, so nothing but the label can stop the create.
+    const caller = { ...thread("other", {}), cwd: REPO_CWD, workspaceId: "wks_other" };
+    spies.agentManager.getAgent.mockReturnValue(caller as unknown as ManagedAgent);
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      logger: createTestLogger(),
+      callerAgentId: "other",
+    });
+    await expect(
+      registeredTool(server, "create_agent").handler({
+        title: "Helper",
+        provider: "codex/gpt-5.4",
+        initialPrompt: "Do work",
+        labels: { "vorteo.folder-id": "f1" },
+      }),
+    ).rejects.toThrow("set only by the daemon");
+    expect(spies.agentManager.createAgent).not.toHaveBeenCalled();
+  });
+
   it("logs a would-refuse decision from update_agent and still applies the change", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     spies.agentManager.getAgent.mockImplementation((id: string) => agents[id] ?? null);
@@ -7468,6 +7842,33 @@ describe("create_schedule MCP tool", () => {
         featureValues: { auto_accept: true },
       },
     });
+  });
+
+  it("passes a saved profile through create_schedule input", async () => {
+    const { agentManager, agentStorage } = createTestDeps();
+    const createOrReplace = vi.fn(async (scheduleInput: CreateScheduleInput) =>
+      createStoredSchedule(scheduleInput),
+    );
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      scheduleService: { createOrReplace } as unknown as ScheduleService,
+      logger,
+    });
+    await invokeToolWithParsedInput(registeredTool(server, "create_schedule"), {
+      prompt: "plan the week",
+      cron: "0 9 * * 1",
+      provider: "claude",
+      profileId: "shared-profile/claude/planner",
+    });
+    expect(createOrReplace).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: expect.objectContaining({
+          config: expect.objectContaining({ profileId: "shared-profile/claude/planner" }),
+        }),
+      }),
+    );
   });
 
   it("passes timezone through cron create_schedule input", async () => {
@@ -8103,6 +8504,70 @@ describe("schedule_logs MCP tool", () => {
 describe("provider listing MCP tool", () => {
   const logger = createTestLogger();
 
+  it("advertises get_account_usage as read-only and never fetches on a cold cache", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const providers = createProviderSnapshotManagerStub();
+    providers.listRegisteredProviderIds.mockReturnValue(["claude"]);
+    const fetchUsage = vi.fn(async () => ({
+      providerId: "claude",
+      displayName: "Claude",
+      status: "available" as const,
+      planLabel: null,
+      windows: [{ id: "weekly", label: "Weekly", usedPct: 85 }],
+    }));
+    const accountUsage = new ProviderUsageService({
+      logger,
+      fetchers: [{ providerId: "claude", displayName: "Claude", fetchUsage }],
+    });
+    const settings = MutableDaemonConfigSchema.parse({ mcp: { injectIntoAgents: true } });
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: providers.manager,
+      daemonConfigStore: { get: () => settings },
+      accountUsage,
+      logger,
+    });
+
+    const client = await connectInMemoryMcpClient(server);
+    try {
+      const { tools } = await client.listTools();
+      expect(
+        tools.find(({ name }) => name === "get_account_usage")?.annotations?.readOnlyHint,
+      ).toBe(true);
+
+      const query = { name: "get_account_usage", arguments: { accountId: "claude" } };
+      const cold = await client.callTool(query);
+      expect(cold.structuredContent).toMatchObject({
+        accounts: [{ status: "unknown", reason: "cold_cache" }],
+      });
+      expect(fetchUsage).not.toHaveBeenCalled();
+
+      const snapshot = await accountUsage.sampleUsage();
+      const warm = await client.callTool(query);
+      expect(warm.structuredContent).toMatchObject({
+        accounts: [{ status: "ok", reason: null, weekly: { utilizationPct: 85 } }],
+        pools: [{ weeklyHeadroomPct: 15, status: "ok" }],
+      });
+      const holdUntil = new Date(Date.now() + 3_600_000).toISOString();
+      spies.agentManager.usageLimitsByProvider.mockResolvedValueOnce(
+        new Map([["claude", holdUntil]]),
+      );
+      const held = await client.callTool(query);
+      expect(held.structuredContent).toMatchObject({
+        accounts: [{ status: "out", reason: "usage_hold", holdUntil }],
+        pools: [{ status: "out", reason: "usage_hold", holdUntil }],
+      });
+      expect(providers.listRegisteredProviderIds).toHaveBeenCalledWith({ enabledOnly: true });
+      expect(fetchUsage).toHaveBeenCalledTimes(1);
+      expect(accountUsage.peekCachedUsage()).toBe(snapshot);
+      expect(providers.listProviders).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("returns providers from the registry, including custom providers", async () => {
     const { agentManager, agentStorage } = createTestDeps();
     const provStub = createProviderSnapshotManagerStub();
@@ -8632,6 +9097,18 @@ describe("agent snapshot MCP serialization", () => {
     spies.agentManager.getAgent.mockReturnValue(
       createManagedAgent({
         id: "full-detail-agent",
+        questions: [
+          {
+            id: "16db3d00-e0bb-4822-bcd9-be5e80876ba4",
+            status: "answered",
+            question: "When should we ship?",
+            why: "Choose a release date.",
+            recommendedDefault: "Friday",
+            askedAt: "2026-12-17T16:00:00.000Z",
+            askedBy: "full-detail-agent",
+            answer: "Unsent decision",
+          },
+        ],
         provider: "codex",
         cwd: "/tmp/full-detail",
         config: { model: "gpt-5.4", thinkingOptionId: "high" },
@@ -8686,6 +9163,8 @@ describe("agent snapshot MCP serialization", () => {
     const response = await tool.handler({ agentId: "full-detail-agent" });
     const snapshot = z.record(z.string(), z.unknown()).parse(response.structuredContent.snapshot);
 
+    expect(snapshot.questions).toEqual([expect.objectContaining({ status: "answered" })]);
+    expect(JSON.stringify(response)).not.toContain("Unsent decision");
     const parsed = AgentSnapshotPayloadSchema.safeParse(snapshot);
     if (!parsed.success) {
       throw new Error(
@@ -8764,6 +9243,45 @@ describe("agent snapshot MCP serialization", () => {
     await expect(tool.handler({ agentId: "internal-agent" })).rejects.toThrow(
       "Agent internal-agent not found",
     );
+  });
+
+  it("reports a stored thread on a turned-off account as unavailable and keeps it listed", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const record = createStoredRecord({
+      id: "turned-off-thread",
+      provider: "codex-work-off",
+      cwd: REPO_CWD,
+      updatedAt: new Date().toISOString(),
+      archivedAt: null,
+      persistence: { provider: "codex-work-off", sessionId: "session-off" },
+    });
+    spies.agentManager.getAgent.mockReturnValue(null);
+    spies.agentStorage.get.mockResolvedValue(record);
+    spies.agentStorage.list.mockResolvedValue([record]);
+    const providers = createProviderSnapshotManagerStub();
+    providers.listRegisteredProviderIds.mockImplementation((options) =>
+      options?.enabledOnly ? ["claude"] : ["claude", "codex-work-off"],
+    );
+
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      logger,
+      providerSnapshotManager: providers.manager,
+    });
+    const status = await registeredTool(server, "get_agent_status").handler({
+      agentId: "turned-off-thread",
+    });
+    const listed = await registeredTool(server, "list_agents").handler({ cwd: REPO_CWD });
+
+    expect(status.structuredContent.snapshot).toMatchObject({
+      id: "turned-off-thread",
+      providerUnavailable: true,
+      persistence: null,
+    });
+    expect(agentsOf(listed)).toEqual([
+      expect.objectContaining({ id: "turned-off-thread", providerUnavailable: true }),
+    ]);
   });
 
   it("defaults list_agents to caller cwd and excludes archived agents", async () => {
@@ -9839,10 +10357,16 @@ describe("thread checklist MCP tools", () => {
           interrupt: true,
         },
       });
-      expect(respondSpy).toHaveBeenLastCalledWith(agent.id, "req-allow", {
-        behavior: "allow",
-        updatedInput: { ok: true },
-      });
+      expect(respondSpy).toHaveBeenLastCalledWith(
+        agent.id,
+        "req-allow",
+        {
+          behavior: "allow",
+          updatedInput: { ok: true },
+        },
+        // An agent's answer is never the owner's: a held thread would refuse it.
+        { ownerAdmitted: false },
+      );
 
       await catalog.executeTool("respond_to_permission", {
         agentId: agent.id,
@@ -9854,11 +10378,17 @@ describe("thread checklist MCP tools", () => {
           updatedInput: { stripped: true },
         },
       });
-      expect(respondSpy).toHaveBeenLastCalledWith(agent.id, "req-deny", {
-        behavior: "deny",
-        message: "No",
-        interrupt: false,
-      });
+      expect(respondSpy).toHaveBeenLastCalledWith(
+        agent.id,
+        "req-deny",
+        {
+          behavior: "deny",
+          message: "No",
+          interrupt: false,
+        },
+        // An agent's answer is never the owner's: a held thread would refuse it.
+        { ownerAdmitted: false },
+      );
     } finally {
       respondSpy.mockRestore();
       await client.close();

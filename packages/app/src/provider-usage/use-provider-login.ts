@@ -212,6 +212,52 @@ export function useClaudeAccountNeedsSignIn(serverId: string | null, providerId:
   return enabled && connection.data?.needsSignIn === true;
 }
 
+/**
+ * The email an installation-connected Claude or Codex account is signed in as, or null: another
+ * provider, an account signed in outside the installation, or one that recorded no email. It
+ * reads the owner-only connection status under the sign-in panel's query key, at a slow cadence.
+ */
+export function useInstallationAccountEmail(
+  serverId: string | null,
+  provider: string,
+  providerId: string | undefined,
+): string | null {
+  const ownerAllowed = useOwnerAllowed(serverId);
+  const installation = readExecutionInstallation();
+  const supported = provider === "claude" || provider === "codex";
+  const shared = useSharedInstallationSignIn(serverId, supported ? provider : "", providerId);
+  const enabled = Boolean(
+    serverId &&
+    providerId &&
+    ownerAllowed &&
+    shared &&
+    (provider !== "claude" || claudeProviderConnectsToInstallation(providerId)),
+  );
+  const connection = useFetchQuery({
+    queryKey: [
+      installationConnectionQueryPrefix(provider),
+      installation?.installationId,
+      serverId,
+      providerId,
+    ],
+    queryFn: async () =>
+      (
+        await installationRequest(
+          resolveSharedInstallationProvider(provider),
+          serverId!,
+          providerId!,
+          "read",
+        )
+      ).connection,
+    enabled,
+    refetchInterval: enabled ? 60_000 : false,
+    staleTimeMs: 30_000,
+    dataShape: "value",
+    retry: false,
+  });
+  return enabled ? (connection.data?.accountLabel ?? null) : null;
+}
+
 interface SignInUsageRefreshInput {
   login: ProviderLoginState | undefined;
   environments: readonly { serverId: string; status: string }[] | undefined;

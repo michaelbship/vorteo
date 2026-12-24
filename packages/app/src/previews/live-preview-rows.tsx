@@ -67,7 +67,7 @@ const dangerIcon = (theme: Theme) => ({ color: theme.colors.statusDanger });
 const DISABLED_STATE = { disabled: true };
 const ENABLED_STATE = { disabled: false };
 
-type RowVisualState = "ready" | "starting" | "stopping" | "dead" | "stopped";
+type RowVisualState = "link" | "ready" | "starting" | "stopping" | "dead" | "stopped";
 
 function resolveRowVisualState(
   script: WorkspaceScript | null,
@@ -75,7 +75,7 @@ function resolveRowVisualState(
 ): RowVisualState {
   if (optimistic === "start" || optimistic === "restart") return "starting";
   if (optimistic === "stop") return "stopping";
-  if (!script?.preview) return "ready";
+  if (!script?.preview) return "link";
   const { preview, lifecycle } = script;
   if (preview.restart?.status === "starting" || preview.state === "starting") return "starting";
   if (preview.restart?.status === "stopping") return "stopping";
@@ -90,6 +90,8 @@ function resolveRowVisualState(
 
 function statusCaption(state: RowVisualState, script: WorkspaceScript | null): string | null {
   switch (state) {
+    case "link":
+      return "Saved link";
     case "ready":
       return null;
     case "starting":
@@ -827,6 +829,7 @@ export function LivePreviewRow({
         useLivePreviewCleanupStore
           .getState()
           .touchPreviewUsage([managedPreviewCleanupKey(item), normalizeOrigin(item.url)]);
+        // A managed preview is a full page of its own, so it always gets a browser tab.
         void openExternalUrl(item.url);
       }
     },
@@ -1075,14 +1078,14 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
   },
   neutralActionButton: hoverStyle(
-    { backgroundColor: theme.colors.surface2, color: theme.colors.foreground },
+    { backgroundColor: theme.colors.interactionHighlight, color: theme.colors.foreground },
     { color: theme.colors.foregroundExtraMuted },
   ),
   deleteActionButton: hoverStyle(
-    { backgroundColor: theme.colors.surface2, color: theme.colors.statusDanger },
+    { backgroundColor: theme.colors.interactionHighlight, color: theme.colors.statusDanger },
     { color: theme.colors.foregroundExtraMuted },
   ),
-  restartActionButton: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  restartActionButton: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   spinnerBox: {
     alignItems: "center",
     justifyContent: "center",

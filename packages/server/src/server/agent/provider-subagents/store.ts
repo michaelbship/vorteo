@@ -75,9 +75,28 @@ function stickyField<T>(next: T | undefined, previous: T | null | undefined): T 
   return next === undefined ? (previous ?? null) : next;
 }
 
+function isActiveTopLevel(subagent: ProviderSubagentDescriptor | undefined): boolean {
+  return (
+    subagent !== undefined &&
+    subagent.status === "running" &&
+    (subagent.parentSubagentId ?? null) === null
+  );
+}
+
 export class ProviderSubagentStore {
   private readonly descriptors = new Map<string, ProviderSubagentDescriptor>();
+  private readonly activeTopLevelCountByParent = new Map<string, number>();
   private readonly timelines = new InMemoryAgentTimelineStore();
+
+  private adjustActiveTopLevelCount(parentAgentId: string, delta: number): void {
+    if (delta === 0) return;
+    const next = (this.activeTopLevelCountByParent.get(parentAgentId) ?? 0) + delta;
+    if (next <= 0) {
+      this.activeTopLevelCountByParent.delete(parentAgentId);
+    } else {
+      this.activeTopLevelCountByParent.set(parentAgentId, next);
+    }
+  }
 
   apply(
     parentAgentId: string,
@@ -86,8 +105,12 @@ export class ProviderSubagentStore {
   ): ProviderSubagentStoreEvent {
     const key = storeKey(parentAgentId, event.id);
     if (event.type === "remove") {
+      const previous = this.descriptors.get(key);
       this.descriptors.delete(key);
       this.timelines.delete(key);
+      if (isActiveTopLevel(previous)) {
+        this.adjustActiveTopLevelCount(parentAgentId, -1);
+      }
       return { type: "remove", parentAgentId, subagentId: event.id };
     }
 
@@ -127,8 +150,18 @@ export class ProviderSubagentStore {
       subtitle: stickyField(event.subtitle, previous?.subtitle),
       parentSubagentId: stickyField(event.parentSubagentId, previous?.parentSubagentId),
     };
+    const wasActive = isActiveTopLevel(previous);
+    const isNowActive = isActiveTopLevel(subagent);
     this.descriptors.set(key, subagent);
+    if (wasActive !== isNowActive) {
+      this.adjustActiveTopLevelCount(parentAgentId, isNowActive ? 1 : -1);
+    }
     return { type: "upsert", subagent };
+  }
+
+  /** Returns the O(1) count of currently running top-level subagents for a parent agent. */
+  countActiveTopLevel(parentAgentId: string): number {
+    return this.activeTopLevelCountByParent.get(parentAgentId) ?? 0;
   }
 
   list(parentAgentId: string): ProviderSubagentDescriptor[] {
@@ -161,6 +194,7 @@ export class ProviderSubagentStore {
       this.timelines.delete(key);
       events.push({ type: "remove", parentAgentId, subagentId: subagent.id });
     }
+    this.activeTopLevelCountByParent.delete(parentAgentId);
     return events;
   }
 }

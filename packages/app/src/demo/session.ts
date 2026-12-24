@@ -4,13 +4,15 @@ import {
   type DemoConversationPersistence,
 } from "./conversation-state";
 import { DemoChecklistState, type DemoChecklistPersistence } from "./checklist-state";
+import type {
+  SessionInboundMessage,
+  SessionOutboundMessage,
+  WSOutboundMessage,
+} from "@getpaseo/protocol/messages";
 import {
   SessionOutboundMessageSchema,
   WSInboundMessageSchema,
-  type SessionInboundMessage,
-  type SessionOutboundMessage,
-  type WSOutboundMessage,
-} from "@getpaseo/protocol/messages";
+} from "@getpaseo/protocol/validation/client";
 import { createDemoScenario, DEMO_SERVER_ID, DEMO_TIMESTAMP } from "./scenario";
 import { demoFilePath } from "./files";
 import { DemoFileState, type DemoFilePersistence } from "./file-state";
@@ -164,6 +166,8 @@ export class DemoSession {
               providersSnapshot: true,
               // Agent profiles read and save through the demo daemon config.
               agentProfiles: true,
+              // The demo daemon config stores a profile's Node access, as a current Host does.
+              agentProfileNodeAccess: true,
               agentConfigApply: true,
               // The demo diff already covers every change, so the Changes card's All mode works.
               checkoutDiffAll: true,

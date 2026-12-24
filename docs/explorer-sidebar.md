@@ -16,9 +16,12 @@ fixed-target labels and icons from that registration, filter by host, and never 
 panel type for another. Tab moves reject unsupported destinations, and placement resolves only to
 a compatible pane.
 
-Files and Changes are the Explorer defaults. Their panel manifests mark them as singletons,
-so a pane’s + menu omits each while that pane already contains it. Closing one makes its menu
-item available again. Other compatible tabs, including agents, terminals, files, and diffs,
+On desktop, Files and Changes are no longer rendered as permanent cards in the right sidebar.
+`Files` (`files`) opens as an ordinary closable singleton workspace tab from the `+` menu (between
+Terminal and Diff) with a resizable file-tree rail beside an inline file preview, and `Diff`
+(`working_diff`) renders the combined view with its collapsible changed-files tree rail and
+Commits section. `changes_tree` remains for compact inline/sheet layouts and persisted layout
+compatibility. Other compatible tabs, including agents, terminals, files, and diffs,
 can move between Explorer and main panes.
 Keep panel implementations independent of either shell. `WorkspacePanelHost` owns mounting and
 retention. The shared Explorer owns its tab rail; its shared frame owns visibility, activity and
@@ -98,9 +101,8 @@ Explorer sidebar setting. Automatic PR discovery follows that preference once pe
 interrupting the user's work. Closing the tab opts that workspace out of future automatic opens,
 even for a different PR; moving or reordering it remains the user's choice.
 Callers request the content and never choose the shell.
-The Changes counter is a two-stage desktop action: it first reveals Explorer on Changes, then
-routes later presses to the working diff through the shared diff preference. Vorteo places it in
-the workspace toolbar before the runner; Vorteo keeps it above the composer.
+On desktop, the Changes counter opens the combined Diff tab directly through the shared diff
+preference instead of revealing a sidebar card first. Vorteo keeps the counter above the composer.
 
 The persisted layout still contains the Explorer pane so tabs survive reloads. The renderer removes
 that pane from the workspace split tree and docks it separately. Persisted identifiers retain the

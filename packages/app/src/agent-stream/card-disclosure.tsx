@@ -1,6 +1,10 @@
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipText } from "@/components/ui/tooltip";
 import { CardTileContext } from "./card-grid";
-import { CompactCountBadgeContext } from "@/components/ui/count-badge";
+import {
+  CompactCountBadgeContext,
+  type CompactCountBadgeLayout,
+} from "@/components/ui/count-badge";
+import { DISCLOSURE_TITLE_AND_CHROME_RESERVE } from "./card-triage-strip";
 import { TruncatedText } from "@/components/ui/truncated-text";
 import { SidebarSurfaceContext } from "@/styles/surface-backdrop";
 import { useCallback, useMemo, useState, useContext, useEffect, type ReactNode } from "react";
@@ -8,6 +12,8 @@ import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { ChevronDown, ChevronRight } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useVortonTouch } from "@/vorton-touch";
+import { useIsDockedChrome } from "@/appearance/shape";
+import { SIDEBAR_ROW_INSET } from "@/components/sidebar/indent";
 import { hoverStyle } from "@/styles/hover";
 import {
   TASK_CARD_ICON_CENTER,
@@ -148,17 +154,68 @@ function titleTextStyle(sidebarRow: boolean | undefined) {
   return [taskCardStyles.heading, sidebarRow && styles.sidebarRowTitle];
 }
 
-function disclosureLayout(
+/** Minimum disclosure width required before trailing metadata is hidden completely. */
+const MIN_METADATA_DISCLOSURE_WIDTH = 56;
+/** Width threshold below which non-tile headers tighten horizontal padding and gap. */
+const TIGHT_HEADER_WIDTH = 220;
+/** Horizontal chrome inside a compact collapsed tile (icon + padding + gap, no chevron). */
+const COMPACT_TILE_CHROME_WIDTH = 42;
+/** Approximate width per character of the compact tile title at sm/medium weight. */
+const COMPACT_TILE_CHAR_WIDTH = 7.2;
+/** Room a folded tile keeps after its whole title for the arrow and a trailing chip. */
+const FULL_TITLE_TRAILING_RESERVE = 60;
+/** Extra width required in a compact tile to show a trailing count chip beside the title. */
+const COMPACT_TILE_CHIP_RESERVE = 40;
+
+/** A docked frame hides a compact tile's title and arrow together, and keeps its count chip. */
+function dockedDisclosureLayout(
   tile: React.ContextType<typeof CardTileContext>,
   width: number,
   metadataWidth: number,
 ) {
-  const compact = tile.compact ? tile.width < 190 : width < 132 + metadataWidth;
+  const compact = tile.compact
+    ? tile.width < 190
+    : width < DISCLOSURE_TITLE_AND_CHROME_RESERVE + metadataWidth;
   return {
-    compact,
+    hideTitle: compact,
+    hideArrow: compact,
+    showTileTitle: false,
+    tight: !tile.compact && width < TIGHT_HEADER_WIDTH,
     stacked: tile.compact && tile.width < 100,
-    hideMetadata: !tile.compact && width < 48 + metadataWidth,
+    hideMetadata: !tile.compact && width < MIN_METADATA_DISCLOSURE_WIDTH,
     compactTile: tile.compact && compact,
+  };
+}
+
+function disclosureLayout(
+  tile: React.ContextType<typeof CardTileContext>,
+  width: number,
+  metadataWidth: number,
+  displayTitle: string,
+  hasCompactIndicator: boolean,
+) {
+  const tileCompact = tile.compact && tile.width < 190;
+  const minWidthForTitle =
+    COMPACT_TILE_CHROME_WIDTH + Math.ceil(displayTitle.length * COMPACT_TILE_CHAR_WIDTH);
+  const showTileTitle = tileCompact && !hasCompactIndicator && tile.width >= minWidthForTitle;
+  const showTileCount = showTileTitle && tile.width >= minWidthForTitle + COMPACT_TILE_CHIP_RESERVE;
+  const hideTitle = tile.compact
+    ? tileCompact && !showTileTitle
+    : width < DISCLOSURE_TITLE_AND_CHROME_RESERVE + metadataWidth;
+  const hideArrow = tileCompact || hideTitle;
+  const tight = !tile.compact && width < TIGHT_HEADER_WIDTH;
+  return {
+    hideTitle,
+    hideArrow,
+    showTileTitle,
+    tight,
+    stacked: tile.compact && !showTileTitle && tile.width < 100,
+    // Driven strictly by the container width (never by metadataWidth) so hiding metadata can
+    // never collapse `metadataWidth` to 0 and oscillate back to visible.
+    hideMetadata: tile.compact
+      ? showTileTitle && !showTileCount
+      : width < MIN_METADATA_DISCLOSURE_WIDTH,
+    compactTile: tileCompact,
   };
 }
 
@@ -166,28 +223,34 @@ function triggerStyle({
   sidebarRow,
   hoverless,
   touch,
+  tight,
   compactTile,
   stacked,
+  docked = false,
 }: {
   sidebarRow?: boolean;
   hoverless?: boolean;
   touch: boolean;
+  tight?: boolean;
   compactTile: boolean;
   stacked: boolean;
+  docked?: boolean;
 }) {
   return [
     taskCardStyles.accordionTrigger,
+    docked && !touch && !sidebarRow && taskCardStyles.dockedAccordionTrigger,
     styles.trigger,
     sidebarRow && !touch && styles.sidebarRowTrigger,
     !hoverless && styles.hoverable,
     touch && taskCardStyles.touchAccordionTrigger,
     touch && styles.touchTrigger,
+    tight && !sidebarRow && styles.tightTrigger,
     compactTile && styles.compactTrigger,
     stacked && styles.stackedTrigger,
   ];
 }
 
-function renderCountBadge(count: ReactNode, countLayout: { compact: boolean; narrow: boolean }) {
+function renderCountBadge(count: ReactNode, countLayout: CompactCountBadgeLayout) {
   return count ? (
     <CompactCountBadgeContext value={countLayout}>{count}</CompactCountBadgeContext>
   ) : null;
@@ -197,6 +260,7 @@ function CardDisclosureTrailingMetadata({
   trailing,
   count,
   countLayout,
+  compact,
   compactTile,
   stacked,
   hideMetadata,
@@ -205,7 +269,8 @@ function CardDisclosureTrailingMetadata({
 }: {
   trailing: ReactNode;
   count: ReactNode;
-  countLayout: { compact: boolean; narrow: boolean };
+  countLayout: CompactCountBadgeLayout;
+  compact: boolean;
   compactTile: boolean;
   stacked: boolean;
   hideMetadata: boolean;
@@ -218,6 +283,7 @@ function CardDisclosureTrailingMetadata({
       onLayout={onLayout}
       style={[
         styles.metadata,
+        compact && !compactTile && styles.compactRowMetadata,
         compactTile && styles.compactMetadata,
         stacked && styles.stackedMetadata,
         hideMetadata && styles.collapsed,
@@ -230,13 +296,92 @@ function CardDisclosureTrailingMetadata({
   );
 }
 
+function resolveDisclosureBadges({
+  triage,
+  count,
+  compactIndicator,
+  compactTile,
+  countPlacement,
+}: {
+  triage: ReactNode;
+  count: ReactNode;
+  compactIndicator: ReactNode;
+  compactTile: boolean;
+  countPlacement: "trailing" | "beforeArrow";
+}) {
+  const badge = triage ?? count;
+  const indicator = compactTile && !triage ? compactIndicator : null;
+  return {
+    indicator,
+    beforeArrowCount: !indicator && countPlacement === "beforeArrow" ? badge : null,
+    trailingCount: !indicator && countPlacement !== "beforeArrow" ? badge : null,
+  };
+}
+
+function buildDisclosureCountLayout({
+  tileCompact,
+  showTileTitle,
+  compactTile,
+  tight,
+  width,
+}: {
+  tileCompact: boolean;
+  showTileTitle: boolean;
+  compactTile: boolean;
+  tight: boolean;
+  width: number;
+}): CompactCountBadgeLayout {
+  const fixedChromeOverhead = tight ? 40 : 48;
+  const finiteWidth = !tileCompact && Number.isFinite(width);
+  return {
+    compact: tileCompact && !showTileTitle,
+    narrow: compactTile,
+    availableWidth: finiteWidth ? Math.max(0, width - fixedChromeOverhead) : undefined,
+    disclosureWidth: finiteWidth ? width : undefined,
+  };
+}
+
+/**
+ * The title a card shows. The short one is for a folded card squeezed beside others; with a row
+ * to itself, or otherwise room for it, the card shows its whole title.
+ */
+function resolveDisplayTitle(input: {
+  title: string;
+  collapsedTitle: string | undefined;
+  expanded: boolean;
+  docked: boolean;
+  tile: React.ContextType<typeof CardTileContext>;
+}): string {
+  const { title, collapsedTitle, tile } = input;
+  if (input.docked || input.expanded || !collapsedTitle || !tile.compact) return title;
+  const roomForTitle =
+    tile.width >=
+    COMPACT_TILE_CHROME_WIDTH +
+      Math.ceil(title.length * COMPACT_TILE_CHAR_WIDTH) +
+      FULL_TITLE_TRAILING_RESERVE;
+  return roomForTitle ? title : collapsedTitle;
+}
+
+/** A hint that only repeats the title on show says nothing, so it is left out. */
+function disclosureHintEnabled(input: {
+  expanded: boolean;
+  hideTitle: boolean;
+  displayTitle: string;
+  title: string;
+}): boolean {
+  if (input.expanded) return false;
+  return input.hideTitle || input.displayTitle !== input.title;
+}
+
 /** Counts stay at the trailing edge inside the complete heading hover target, highlighted by CSS hover. */
 export function CardDisclosure({
   title,
+  collapsedTitle,
   status,
   expanded,
   onPress,
   count,
+  triage,
   countPlacement = "trailing",
   testID,
   icon,
@@ -247,10 +392,14 @@ export function CardDisclosure({
   titleTag,
 }: {
   title: string;
+  /** Shorter title used while collapsed (for example, "Skills" for "Setup & skills"). */
+  collapsedTitle?: string;
   status?: string;
   expanded: boolean;
   onPress: () => void;
   count?: ReactNode;
+  /** Shared semantic triage strip rendered identically in expanded headers and compact tiles. */
+  triage?: ReactNode;
   /** Places the count badge at the trailing edge (default) or immediately left of the chevron. */
   countPlacement?: "trailing" | "beforeArrow";
   testID: string;
@@ -266,6 +415,7 @@ export function CardDisclosure({
   titleTag?: DisclosureTitleTag;
 }) {
   const touch = useVortonTouch();
+  const docked = useIsDockedChrome();
   const tile = useContext(CardTileContext);
   const parentOwnsHover = useContext(TaskCardHeaderHoverContext);
   const [width, setWidth] = useState(Infinity);
@@ -273,36 +423,55 @@ export function CardDisclosure({
   const measure = useCallback((event: LayoutChangeEvent) => {
     if (event.nativeEvent.layout.width > 0) setWidth(event.nativeEvent.layout.width);
   }, []);
-  const measureMetadata = useCallback((event: LayoutChangeEvent) => {
-    if (event.nativeEvent.layout.width > 0) setMetadataWidth(event.nativeEvent.layout.width);
-  }, []);
+  const displayTitle = resolveDisplayTitle({ title, collapsedTitle, expanded, docked, tile });
+  const hasCompactIndicator = Boolean(compactIndicator && !triage);
   // Reserve the icon, insets and gaps before admitting text or trailing chips.
-  const { compact, stacked, hideMetadata, compactTile } = disclosureLayout(
-    tile,
-    width,
-    metadataWidth,
+  const { hideTitle, hideArrow, showTileTitle, tight, stacked, hideMetadata, compactTile } = docked
+    ? dockedDisclosureLayout(tile, width, metadataWidth)
+    : disclosureLayout(tile, width, metadataWidth, displayTitle, hasCompactIndicator);
+  const measureMetadata = useCallback(
+    (event: LayoutChangeEvent) => {
+      if (hideMetadata) return;
+      const next = event.nativeEvent.layout.width;
+      if (next > 0) setMetadataWidth((current) => (Math.abs(current - next) < 1 ? current : next));
+    },
+    [hideMetadata],
   );
-  const activeTitleTag = compact ? undefined : titleTag;
+  const activeTitleTag = hideTitle ? undefined : titleTag;
   const tagFit = useTitleTagFit(Boolean(activeTitleTag));
   const countLayout = useMemo(
-    () => ({ compact: tile.compact, narrow: compactTile }),
-    [tile.compact, compactTile],
+    () =>
+      buildDisclosureCountLayout({
+        tileCompact: tile.compact,
+        showTileTitle,
+        compactTile,
+        tight,
+        width,
+      }),
+    [tile.compact, showTileTitle, compactTile, tight, width],
   );
   const label = status ? `${title} (${status})` : title;
-  const indicator = compactTile ? compactIndicator : null;
-  const beforeArrowCount = !indicator && countPlacement === "beforeArrow" ? count : null;
-  const trailingCount = !indicator && countPlacement !== "beforeArrow" ? count : null;
+  const hintEnabled = disclosureHintEnabled({ expanded, hideTitle, displayTitle, title });
+  const { indicator, beforeArrowCount, trailingCount } = resolveDisclosureBadges({
+    triage,
+    count,
+    compactIndicator,
+    compactTile,
+    countPlacement,
+  });
   const accessibilityState = useMemo(() => ({ expanded }), [expanded]);
   return (
-    <View style={styles.hoverTarget} onLayout={measure}>
-      <CardDisclosureHint enabled={!expanded} label={label}>
+    <View style={styles.hoverTarget} onLayout={measure} testID={`${testID}-container`}>
+      <CardDisclosureHint enabled={hintEnabled} label={label}>
         <Pressable
           style={triggerStyle({
             sidebarRow,
             hoverless: hoverless || parentOwnsHover,
             touch,
+            tight,
             compactTile,
             stacked,
+            docked,
           })}
           accessibilityRole="button"
           accessibilityLabel={label}
@@ -318,13 +487,13 @@ export function CardDisclosure({
               taskCardStyles.heading,
               sidebarRow && styles.sidebarRowTitle,
               styles.title,
-              compact && styles.collapsed,
+              hideTitle && styles.collapsed,
             ]}
             numberOfLines={1}
             onLayout={tagFit.onActual}
             testID={`${testID}-title`}
           >
-            {title}
+            {displayTitle}
             {status ? (
               <Text style={styles.status} testID={`${testID}-status`}>
                 {" "}
@@ -333,16 +502,16 @@ export function CardDisclosure({
             ) : null}
           </TruncatedText>
           {beforeArrowCount ? (
-            <View style={compact && styles.collapsed}>
+            <View style={hideTitle && styles.collapsed}>
               {renderCountBadge(beforeArrowCount, countLayout)}
             </View>
           ) : null}
-          <View testID={`${testID}-arrow`} style={[styles.arrow, compact && styles.collapsed]}>
+          <View testID={`${testID}-arrow`} style={[styles.arrow, hideArrow && styles.collapsed]}>
             {renderDisclosureArrow(expanded, sidebarRow)}
           </View>
           <TitleTag
             tag={activeTitleTag}
-            title={title}
+            title={displayTitle}
             titleStyle={titleTextStyle(sidebarRow)}
             fit={tagFit}
           />
@@ -351,6 +520,7 @@ export function CardDisclosure({
               trailing={trailing}
               count={trailingCount}
               countLayout={countLayout}
+              compact={hideTitle}
               compactTile={compactTile}
               stacked={stacked}
               hideMetadata={hideMetadata}
@@ -440,22 +610,34 @@ export function CollapsibleCardBody({
   );
 }
 const styles = StyleSheet.create((theme) => ({
-  hoverTarget: { flex: 1, minWidth: 0 },
+  hoverTarget: { flex: 1, minWidth: 0, overflow: "hidden" },
   trigger: {
     // Card headers hover like sidebar rows: the same quiet fill and row radius.
+    width: "100%",
+    maxWidth: "100%",
+    overflow: "hidden",
     borderRadius: theme.borderRadius.lg,
     paddingLeft: TASK_CARD_ICON_CENTER - 10,
     paddingRight: theme.spacing[2],
+  },
+  tightTrigger: {
+    gap: theme.spacing[1],
+    paddingRight: theme.spacing[1],
   },
   // Fits inside a 44px accordion band with 4px top/bottom margin so the rounded hover pill
   // matches the sidebar rows above without growing the space between section rules.
   sidebarRowTrigger: {
     height: 36,
-    paddingLeft: theme.spacing[2],
+    paddingLeft: theme.docked ? theme.spacing[2] : SIDEBAR_ROW_INSET,
     paddingRight: theme.spacing[2],
   },
+  // A docked frame keeps the card heading's own size.
   sidebarRowTitle: {
     color: theme.colors.foregroundExtraMuted,
+    fontSize: theme.docked ? theme.fontSize.sm : theme.fontSize.base,
+    lineHeight: theme.docked
+      ? Math.max(16, Math.round(theme.fontSize.sm * 1.4))
+      : Math.max(18, Math.round(theme.fontSize.base * 1.4)),
     fontWeight: theme.fontWeight.normal,
   },
   touchTrigger: { paddingLeft: TASK_CARD_TOUCH_ICON_CENTER - 10 },
@@ -464,9 +646,20 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
+    minWidth: 0,
+    overflow: "hidden",
     flexShrink: 0,
   },
-  compactTrigger: { justifyContent: "center", paddingHorizontal: 2, gap: 4 },
+  compactRowMetadata: {
+    minWidth: 0,
+    flexShrink: 1,
+    overflow: "hidden",
+  },
+  compactTrigger: {
+    justifyContent: "center",
+    paddingHorizontal: theme.docked ? 2 : theme.spacing[2],
+    gap: theme.docked ? 4 : 6,
+  },
   stackedTrigger: {
     flexDirection: "column",
     height: "auto",

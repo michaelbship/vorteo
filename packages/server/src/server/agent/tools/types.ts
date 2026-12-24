@@ -29,6 +29,7 @@ export interface PaseoToolConfig {
   description?: string;
   inputSchema?: z.ZodRawShape | z.ZodType;
   outputSchema?: z.ZodRawShape;
+  readOnlyHint?: boolean;
 }
 
 export interface PaseoToolDefinition extends PaseoToolConfig {

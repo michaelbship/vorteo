@@ -59,11 +59,12 @@ export function QueueEditEditor({
   const syncInputHeight = useCallback(() => {
     if (!isWeb) return;
     const node = inputRef.current?.getNativeRef() as unknown as HTMLTextAreaElement | null;
-    if (!node || typeof node.scrollHeight !== "number") return;
+    if (!node || !("scrollHeight" in node)) return;
     node.style.height = "auto";
-    const clamped = Math.min(Math.max(node.scrollHeight, MIN_EDITOR_HEIGHT), MAX_EDITOR_HEIGHT);
+    const contentHeight = node.scrollHeight;
+    const clamped = Math.min(Math.max(contentHeight, MIN_EDITOR_HEIGHT), MAX_EDITOR_HEIGHT);
     node.style.height = `${clamped}px`;
-    node.style.overflowY = node.scrollHeight > MAX_EDITOR_HEIGHT ? "auto" : "hidden";
+    node.style.overflowY = contentHeight > MAX_EDITOR_HEIGHT ? "auto" : "hidden";
   }, []);
 
   useLayoutEffect(() => {
@@ -564,9 +565,9 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[2],
   },
   surface: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.composerBackground,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.composerBorder,
     borderRadius: theme.borderRadius.xl,
     paddingTop: {
       xs: theme.spacing[3],
@@ -629,7 +630,7 @@ const styles = StyleSheet.create((theme) => ({
   thumbnailPlaceholder: {
     width: THUMBNAIL_SIZE,
     height: THUMBNAIL_SIZE,
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.appearance ? theme.colors.statusBadgeBackground : theme.colors.surface2,
   },
   removeBadge: {
     position: "absolute",
@@ -638,9 +639,9 @@ const styles = StyleSheet.create((theme) => ({
     width: 22,
     height: 22,
     borderRadius: 11,
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.appearance ? theme.colors.statusBadgeBackground : theme.colors.surface2,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     alignItems: "center",
     justifyContent: "center",
     zIndex: 1,
@@ -667,7 +668,7 @@ const styles = StyleSheet.create((theme) => ({
     marginLeft: 0,
   },
   iconButtonHoverable: hoverStyle(
-    { backgroundColor: theme.colors.surface2, color: theme.colors.foreground },
+    { backgroundColor: theme.colors.hoverFill, color: theme.colors.foreground },
     { color: theme.colors.foregroundMuted },
   ),
   iconButtonRest: { _web: { color: theme.colors.foregroundMuted } },

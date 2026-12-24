@@ -1,7 +1,6 @@
 import type { DraggableListExternalDrop } from "@/components/draggable-list.types";
-import type { SidebarWorkspacePlacement } from "@/hooks/sidebar-workspaces-view-model";
 import type { SidebarTreeRow } from "@/sidebar-folders/tree";
-import type { SidebarDropRow, SidebarDropSection, SidebarDropTop } from "./resolve";
+import type { SidebarDropRow, SidebarDropTop } from "./resolve";
 
 const FOLDER_PREFIX = "folder:";
 
@@ -54,24 +53,6 @@ export function projectDropTop(projectKey: string): SidebarDropTop {
 /** A focused project folder, which holds the focused list's depth-0 rows. */
 export function projectFolderDropTop(projectKey: string, folderId: string): SidebarDropTop {
   return { key: `${FOLDER_PREFIX}${folderId}`, kind: "projectFolder", projectKey, section: null };
-}
-
-export function sectionDropTop(projectKey: string, section: SidebarDropSection): SidebarDropTop {
-  return { key: `${section}:${projectKey}`, kind: "section", projectKey, section };
-}
-
-/** Standing and Factory lists: workspaces only, each at the section's top level. */
-export function sectionWorkspaceDescriber(projectKey: string, section: SidebarDropSection) {
-  return function describeSectionWorkspace(workspace: SidebarWorkspacePlacement): SidebarDropRow {
-    return {
-      key: workspace.workspaceKey,
-      kind: "workspace",
-      depth: 0,
-      expanded: false,
-      projectKey,
-      section,
-    };
-  };
 }
 
 /** Lets a list of tree rows offer its item rows to targets that take items, such as projects. */

@@ -2,6 +2,7 @@ import {
   Activity,
   FileText,
   BookOpen,
+  MessageCircleCheck,
   MessageCircleQuestion,
   MessagesSquare,
   ShieldCheck,
@@ -14,6 +15,8 @@ import {
   ChartPie,
   Globe,
   Images,
+  Layers,
+  Pin,
   TriangleAlert,
 } from "lucide-react-native";
 import { View } from "react-native";
@@ -35,10 +38,13 @@ const icons = {
   backgroundWork: withUnistyles(Activity),
   plan: withUnistyles(FileText),
   question: withUnistyles(MessageCircleQuestion),
+  questionsAnswered: withUnistyles(MessageCircleCheck),
   permission: withUnistyles(ShieldCheck),
   context: withUnistyles(ChartPie),
+  setupSkills: withUnistyles(Layers),
   previews: withUnistyles(Images),
   livePreviews: withUnistyles(Globe),
+  pin: withUnistyles(Pin),
   systemAttention: withUnistyles(TriangleAlert),
   buildQueue: withUnistyles(ChartGantt),
 };

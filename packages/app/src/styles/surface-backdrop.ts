@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import type { DepthBackdropToken } from "./depth";
 
 /**
  * The surface something is drawn on top of.
@@ -20,7 +21,8 @@ export type SurfaceBackdrop =
   | "surfaceSelectedTab"
   | "surfaceSidebar"
   | "surfaceSidebarHover"
-  | "surfaceSidebarSelected";
+  | "surfaceSidebarSelected"
+  | DepthBackdropToken;
 
 export type SidebarSurfaceBackdrop = Extract<
   SurfaceBackdrop,

@@ -1,3 +1,4 @@
+import { ProviderSettingsRows } from "./plugin-settings-entries";
 import { useMutation } from "@tanstack/react-query";
 import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
 import type { DraggableListDragHandleProps } from "@/components/draggable-list.types";
@@ -194,10 +195,14 @@ function ProviderRow({
   const providerError = providerErrorText(entry, enabled);
   const modelCount = filterSelectableModels(entry.models ?? null)?.length ?? 0;
   const needsCliUpdate = enabled && Boolean(entry.cliUpdate);
+  const cliUpdateLabel =
+    entry.cliUpdate?.affectedModels.length === 0 && entry.cliUpdate.latestVersion
+      ? `Update ${entry.cliUpdate.latestVersion} available`
+      : "CLI update needed";
   const visibleStatus = useMemo<ProviderStatus>(() => {
     const status = getProviderStatus(entry.status, enabled, modelCount, t);
-    return needsCliUpdate ? { ...status, tone: "warning", label: "CLI update needed" } : status;
-  }, [entry.status, enabled, modelCount, t, needsCliUpdate]);
+    return needsCliUpdate ? { ...status, tone: "warning", label: cliUpdateLabel } : status;
+  }, [entry.status, enabled, modelCount, t, needsCliUpdate, cliUpdateLabel]);
 
   const handlePress = useCallback(() => {
     onPress(def.id);
@@ -315,6 +320,7 @@ function ProviderRow({
             onMakePrimary={handleMakePrimary}
           />
         </View>
+        <ProviderSettingsRows serverId={serverId} providerId={def.id} />
         {enabled ? (
           <UsageLimitResumeSwitch
             serverId={serverId}

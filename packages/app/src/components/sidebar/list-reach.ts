@@ -1,6 +1,154 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { LayoutChangeEvent } from "react-native";
+import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from "react-native";
 import { create } from "zustand";
+import { isWeb } from "@/constants/platform";
+
+const SCROLL_TOP_THRESHOLD_PX = 24;
+const SCROLL_TOP_DURATION_MS = 220;
+
+export interface SidebarScrollableTarget {
+  getScrollableNode?: () => unknown;
+  scrollTo?: (options: { y?: number; animated?: boolean }) => void;
+  scrollToOffset?: (params: { offset: number; animated?: boolean }) => void;
+}
+
+interface SidebarScrollTopState {
+  scrolled: boolean;
+  scrollToTop: (() => void) | null;
+  setScrolled: (scrolled: boolean) => void;
+  setScrollToTop: (fn: (() => void) | null) => void;
+}
+
+/**
+ * Tracks whether the active sidebar list is scrolled down and exposes a smooth, rapid scroll-to-top
+ * handler for the sidebar toolbar's double-caret button.
+ */
+export const useSidebarScrollTop = create<SidebarScrollTopState>((set) => ({
+  scrolled: false,
+  scrollToTop: null,
+  setScrolled: (scrolled) => set((state) => (state.scrolled === scrolled ? state : { scrolled })),
+  setScrollToTop: (scrollToTop) =>
+    set((state) => (state.scrollToTop === scrollToTop ? state : { scrollToTop })),
+}));
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+/** Smoothly and rapidly (~220ms ease-out) scrolls a web container back to the top. */
+export function animateElementScrollToTop(node: HTMLElement, onComplete?: () => void): () => void {
+  const start = node.scrollTop;
+  if (start <= 0 || prefersReducedMotion() || typeof requestAnimationFrame !== "function") {
+    node.scrollTop = 0;
+    onComplete?.();
+    return () => {};
+  }
+  let frameId: number | null = null;
+  let cancelled = false;
+  const startTime = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const detachListeners = () => {
+    node.removeEventListener("wheel", cancel);
+    node.removeEventListener("touchstart", cancel);
+    node.removeEventListener("pointerdown", cancel);
+  };
+  const cancel = () => {
+    if (cancelled) return;
+    cancelled = true;
+    if (frameId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(frameId);
+      frameId = null;
+    }
+    detachListeners();
+  };
+  node.addEventListener("wheel", cancel, { passive: true, once: true });
+  node.addEventListener("touchstart", cancel, { passive: true, once: true });
+  node.addEventListener("pointerdown", cancel, { passive: true, once: true });
+
+  const step = (now: number) => {
+    if (cancelled) return;
+    const elapsed = Math.max(0, now - startTime);
+    const progress = Math.min(1, elapsed / SCROLL_TOP_DURATION_MS);
+    const eased = 1 - (1 - progress) ** 3;
+    node.scrollTop = progress >= 1 ? 0 : Math.round(start * (1 - eased));
+    if (progress < 1) {
+      frameId = requestAnimationFrame(step);
+    } else {
+      frameId = null;
+      detachListeners();
+      onComplete?.();
+    }
+  };
+  frameId = requestAnimationFrame(step);
+  return cancel;
+}
+
+/** Connects a sidebar ScrollView / FlatList to the toolbar's scroll-to-top button. */
+export function useSidebarScrollTopController(
+  forwardOnScroll?: (event: NativeSyntheticEvent<NativeScrollEvent>) => void,
+  enabled = true,
+): {
+  setScrollRef: (instance: unknown) => void;
+  onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
+} {
+  const setScrolled = useSidebarScrollTop((state) => state.setScrolled);
+  const setScrollToTop = useSidebarScrollTop((state) => state.setScrollToTop);
+  const targetRef = useRef<SidebarScrollableTarget | null>(null);
+  const cancelAnimRef = useRef<(() => void) | null>(null);
+
+  const setScrollRef = useCallback((instance: unknown) => {
+    targetRef.current = (instance as SidebarScrollableTarget | null) ?? null;
+  }, []);
+
+  const onScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      if (enabled) setScrolled(event.nativeEvent.contentOffset.y > SCROLL_TOP_THRESHOLD_PX);
+      forwardOnScroll?.(event);
+    },
+    [enabled, forwardOnScroll, setScrolled],
+  );
+
+  const scrollToTop = useCallback(() => {
+    cancelAnimRef.current?.();
+    cancelAnimRef.current = null;
+    const target = targetRef.current;
+    if (!target) return;
+    if (isWeb && typeof HTMLElement !== "undefined") {
+      const node = target.getScrollableNode?.();
+      if (node instanceof HTMLElement) {
+        cancelAnimRef.current = animateElementScrollToTop(node, () => {
+          cancelAnimRef.current = null;
+          setScrolled(false);
+        });
+        return;
+      }
+    }
+    if (typeof target.scrollTo === "function") {
+      target.scrollTo({ y: 0, animated: true });
+      setScrolled(false);
+    } else if (typeof target.scrollToOffset === "function") {
+      target.scrollToOffset({ offset: 0, animated: true });
+      setScrolled(false);
+    }
+  }, [setScrolled]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    setScrollToTop(scrollToTop);
+    return () => {
+      cancelAnimRef.current?.();
+      cancelAnimRef.current = null;
+      if (useSidebarScrollTop.getState().scrollToTop === scrollToTop) {
+        useSidebarScrollTop.setState({ scrolled: false, scrollToTop: null });
+      }
+    };
+  }, [enabled, scrollToTop, setScrollToTop]);
+
+  return { setScrollRef, onScroll };
+}
 
 /**
  * Whether the sidebar's scrolling list overflows its viewport and scrolls underneath the footer

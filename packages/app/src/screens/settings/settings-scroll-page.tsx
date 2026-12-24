@@ -24,15 +24,13 @@ import { ScrollView } from "@/components/ui/scroll-view";
 import { HighlightedText } from "@/components/ui/highlighted-text";
 import { SearchField } from "@/components/ui/search-field";
 import { isWeb } from "@/constants/platform";
+import { SettingsSectionHeaderHost } from "./section-header-host";
 import {
   NativeSettingsRowContext,
   SettingsRevealContext,
   type SettingsRevealState,
 } from "@/components/settings/reveal-context";
-import { SettingsRuleHeading } from "@/components/settings/headings/settings-rule-heading";
 import {
-  getSection,
-  type SettingsGroupName,
   type SettingScope,
   type SettingsPaneDefinition,
   type SettingsSectionId,
@@ -83,6 +81,7 @@ export interface SettingsScrollRequest {
 }
 
 interface SettingsScrollPageProps {
+  hidden?: boolean;
   sections: readonly SettingsPageSection[];
   renderPane: (paneId: string) => ReactNode;
   request: SettingsScrollRequest;
@@ -96,8 +95,6 @@ interface SettingsScrollPageProps {
   /** Shows the search field above the sections, for compact layouts. */
   search?: SettingsSearchControls;
   bottomInset?: number;
-  /** Translated name for a top-level group heading. Defaults to the catalog's English name. */
-  groupLabel?: (group: SettingsGroupName) => string;
   /**
    * Panes that render another pane's rows, such as a section's shared Advanced group, and so
    * must stay visible when those rows match a search. Given the matching panes and entry ids.
@@ -334,6 +331,7 @@ interface Box {
  * Native scroll anchoring preserves the reader's position as content loads.
  */
 export function SettingsScrollPage({
+  hidden: pageHidden = false,
   sections,
   renderPane,
   request,
@@ -345,7 +343,6 @@ export function SettingsScrollPage({
   onSelectResult,
   search,
   bottomInset = 0,
-  groupLabel = englishGroupLabel,
   searchHostPanes,
 }: SettingsScrollPageProps) {
   const scrollRef = useRef<NativeScrollView>(null);
@@ -779,7 +776,7 @@ export function SettingsScrollPage({
       <ScrollView
         innerViewRef={isWeb ? undefined : innerViewRef}
         ref={scrollRef}
-        style={styles.scroll}
+        style={pageHidden ? styles.hidden : styles.scroll}
         contentContainerStyle={contentStyle}
         onScroll={handleScroll}
         onScrollBeginDrag={cancelPending}
@@ -820,17 +817,14 @@ export function SettingsScrollPage({
             ) : null}
           </View>
         ) : null}
-        {sections.slice(0, visibleMounted).map((section, index) => {
+        {sections.slice(0, visibleMounted).map((section) => {
           const panes = section.panes.filter(paneVisible);
           const hidden = searching && panes.length === 0;
-          const group = getSection(section.id).group;
-          const startsGroup = index === 0 || getSection(sections[index - 1].id).group !== group;
           return (
             <SectionBlock
               key={section.id}
               layoutEpoch={searching}
               section={section}
-              groupHeading={startsGroup ? groupLabel(group) : null}
               hidden={hidden}
               panes={section.panes}
               paneVisible={paneVisible}
@@ -849,7 +843,6 @@ export function SettingsScrollPage({
 function SectionBlock({
   layoutEpoch,
   section,
-  groupHeading,
   hidden,
   panes,
   paneVisible,
@@ -860,8 +853,6 @@ function SectionBlock({
 }: {
   layoutEpoch: boolean;
   section: SettingsPageSection;
-  /** This device or Vorteo, above the first section of each group. */
-  groupHeading: string | null;
   hidden: boolean;
   panes: readonly SettingsPaneDefinition[];
   paneVisible: (pane: SettingsPaneDefinition) => boolean;
@@ -885,6 +876,7 @@ function SectionBlock({
   }, [layoutEpoch, onSectionLayout, section.id]);
   // Hidden sections stay mounted so their state survives a search.
   const style = useMemo(() => [styles.column, styles.section, hidden && styles.hidden], [hidden]);
+  const [headerHost, setHeaderHost] = useState<View | null>(null);
   return (
     <View
       ref={layoutRef}
@@ -893,30 +885,33 @@ function SectionBlock({
       testID={`settings-page-section-${section.id}`}
       nativeID={sectionDomId(section.id)}
     >
-      {groupHeading ? (
-        <SettingsRuleHeading label={groupHeading} testID={`settings-group-heading-${section.id}`} />
-      ) : null}
-      <Text
-        {...sectionHeadingLevel}
-        style={styles.sectionTitle}
-        accessibilityRole="header"
-        numberOfLines={1}
-        nativeID={sectionTitleDomId(section.id)}
-        testID={`settings-section-title-${section.id}`}
-      >
-        {section.label}
-      </Text>
-      {panes.map((pane) => (
-        <PaneBlock
-          key={pane.id}
-          layoutEpoch={layoutEpoch}
-          pane={pane}
-          hidden={!paneVisible(pane)}
-          reveal={revealFor(pane.id)}
-          renderPane={renderPane}
-          onPaneLayout={onPaneLayout}
-        />
-      ))}
+      <View style={styles.sectionHeader}>
+        <Text
+          {...sectionHeadingLevel}
+          style={styles.sectionTitle}
+          accessibilityRole="header"
+          numberOfLines={1}
+          nativeID={sectionTitleDomId(section.id)}
+          testID={`settings-section-title-${section.id}`}
+        >
+          {section.label}
+        </Text>
+        {/* A pane's info tip and page actions join the title here. */}
+        <View ref={setHeaderHost} style={styles.sectionHeaderHost} />
+      </View>
+      <SettingsSectionHeaderHost.Provider value={headerHost}>
+        {panes.map((pane) => (
+          <PaneBlock
+            key={pane.id}
+            layoutEpoch={layoutEpoch}
+            pane={pane}
+            hidden={!paneVisible(pane)}
+            reveal={revealFor(pane.id)}
+            renderPane={renderPane}
+            onPaneLayout={onPaneLayout}
+          />
+        ))}
+      </SettingsSectionHeaderHost.Provider>
     </View>
   );
 }
@@ -1077,10 +1072,25 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     paddingTop: theme.spacing[3],
   },
-  sectionTitle: {
+  sectionHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
     // Line up with the pane titles, which sit inset from their cards.
     marginLeft: theme.spacing[1],
     marginBottom: theme.spacing[3],
+  },
+  sectionHeaderHost: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    gap: theme.spacing[2],
+  },
+  sectionTitle: {
+    flexShrink: 0,
     fontSize: theme.fontSize["2xl"],
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foreground,
@@ -1122,7 +1132,7 @@ const styles = StyleSheet.create((theme) => ({
   resultActive: {
     backgroundColor: theme.colors.surface2,
   },
-  resultHover: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  resultHover: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   resultText: {
     flex: 1,
     minWidth: 0,
@@ -1143,7 +1153,6 @@ const styles = StyleSheet.create((theme) => ({
 
 const nativeVisiblePosition = { minIndexForVisible: 0 };
 const NO_PANES: ReadonlySet<string> = new Set();
-const englishGroupLabel = (group: SettingsGroupName) => group;
 // React Native's Role type lacks "listbox"; react-native-web passes it through.
 const resultsListProps: object = isWeb
   ? { role: "listbox", "aria-label": "Matching settings", id: SETTINGS_RESULTS_LIST_ID }

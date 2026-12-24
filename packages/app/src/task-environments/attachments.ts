@@ -1,5 +1,5 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { AgentAttachmentSchema } from "@getpaseo/protocol/messages";
+import { AgentAttachmentSchema } from "@getpaseo/protocol/agent-attachments";
 
 interface AttachmentTransfer {
   attachments: unknown;

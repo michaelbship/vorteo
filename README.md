@@ -4,7 +4,7 @@ Vorteo is an open-source, multi-account agent operating system built for direct 
 
 ## Intelligent Frontier Account Pooling
 
-Connect multiple Codex, Claude, Antigravity, and other provider accounts and distribute work smoothly across them. See live usage and reset windows beside reusable profiles that keep your model, reasoning, permissions, and instructions together. When an account hits its limit, switch the thread to another account, or even another provider, while staying in the same conversation; a marker shows where the model changed. See [launch presets](docs/agent-presets.md#quota-stops-and-explicit-successors).
+Connect multiple Codex, Claude, Antigravity, and other provider accounts and distribute work smoothly across them. See live usage and reset windows beside reusable profiles that keep your model, reasoning, permissions, and instructions together. When an account hits its limit, you can switch accounts in the same conversation. On supported Hosts, schedule a switch after the current turn so queued messages go to the new account. See [launch presets](docs/agent-presets.md#quota-stops-and-explicit-successors).
 
 <img width="800" alt="Vorteo environment and profile switcher" src="https://github.com/user-attachments/assets/b2489333-cb9a-4f2f-9d0b-8ee1c319923c" />
 
@@ -24,7 +24,7 @@ See the [Vorteo Node architecture and Wire v1 API specification](docs/nodes.md).
 ## Native Execution & Isolation
 
 - **Native macOS and Linux execution:** Fresh installations run directly on your Host, and linked **Vorteo Nodes** enforce locally locked, unprivileged execution profiles (`full-user` for full compute, or `scoped-user` with Go `os.OpenRoot` kernel directory jails for bounded file access).
-- **Guided legacy Dev migration:** Existing installations that still have a legacy Dev container include a 4-step wizard in **Settings > System > Nodes** that verifies and transfers conversation history to Home, then lets you retire the container or convert it into a supervised Node. See [legacy Dev migration](docs/docker.md#migrating-off-legacy-dev-containers).
+- **Guided legacy Dev migration:** Existing installations that still have a legacy Dev container include a 4-step wizard in **Settings > System > Nodes** that verifies and transfers conversation history to Home, then saves a recovery image and removes the container after confirmation. Set up new Nodes separately. See [legacy Dev migration](docs/docker.md#migrating-off-legacy-dev-containers).
 
 <img width="400" alt="Vorteo host versus dev container permissions authorization." src="https://github.com/user-attachments/assets/2429afbe-65fb-41d5-9899-b7c7aea20d04" />
 
@@ -44,13 +44,13 @@ See the [Vorteo Node architecture and Wire v1 API specification](docs/nodes.md).
 
 <img width="400" alt="Server authoritative goal direction for the Codex integration" src="https://github.com/user-attachments/assets/ed51f89f-077f-43c3-90b6-768ad8a4538d" />
 
-- **Automatic recovery after usage limits.** When a Claude or Codex account reaches its limit, waiting threads resume in order after the reset and verify completed work. One card above the composer names the account, shows the reset window, and offers instant recovery actions. See [quota behavior](docs/agent-presets.md#quota-stops-and-explicit-successors).
+- **Automatic recovery after usage limits.** With account moves enabled, a stopped thread can continue on another account or the next available model in its profile. Otherwise, waiting threads resume in order after the reset and verify completed work. One card above the composer names the account, shows the reset window, and offers instant recovery actions. See [quota behavior](docs/agent-presets.md#quota-stops-and-explicit-successors).
 
 - **Track builds across threads.** Each thread maintains a persistent checklist beside or below the conversation, and the workspace flower combines progress across active threads. Blocked tasks explain their prerequisite and wake automatically when monitored conditions clear, alongside a live **Build queue** card. See [checklists and workspace progress](docs/vorteo-customizations.md#goals-queues-and-supervised-workers).
 
 - **Review what agents build.** Agents publish pages, slide decks, images, and PDFs as versioned snapshots, shown as a tile in the conversation and linked from their replies so one click opens the page. Rate them, compare options, or open one in your browser to click an element and send feedback straight back to the agent. See [previews gallery](docs/preview-gallery.md).
 
-- **Answer agents from anywhere.** When an agent needs a decision, it opens a question card with a recommended answer and optional inline audio, video, or image comparisons. The sidebar collects waiting questions across all projects beside a live **Quota** card showing every account's remaining headroom. Turn on **Question notifications** in a browser or installed web app to get a push for each new question, even with Vorteo closed.
+- **Answer agents from anywhere.** When an agent needs a decision, it opens a question card with a recommended answer and optional inline audio, video, or image comparisons. Answers save immediately and wait their turn in the message queue. The sidebar collects waiting questions across all projects beside a live **Quota** card showing every account's remaining headroom. Turn on **Question notifications** in a browser or installed web app to get a push for each new question, even with Vorteo closed.
 
 - **Reviewed updates and queued restarts.** Submit source updates for approval with an exact review link, queue restarts behind active turns while your browser is closed, or opt in to automatic routine installation controls. Safety snapshots and verified rollback come first. See [reviewed source updates](docs/execution-installation.md#reviewed-source-updates).
 
@@ -58,7 +58,7 @@ See the [Vorteo Node architecture and Wire v1 API specification](docs/nodes.md).
 
 - **Stay current on your channel.** Pick **Stable** or **Beta** and manual or automatic installation per host. Follow every upgrade step live in **Settings > System**, pause safely behind active work, and roll back from Installation controls whenever needed. See [release updates](docs/execution-installation.md#release-updates).
 
-- **Standing workspaces and schedules.** Workspaces with active schedules or archive protection appear in **Standing** and stay pinned until you clear protection or end the schedule.
+- **Protected and scheduled workspaces.** A workspace with archive protection or an active schedule cannot be archived until you clear the protection or end the schedule.
 
 <img width="400" alt="Protected and scheduled workspaces" src="https://github.com/user-attachments/assets/757352aa-a2e7-457d-b95f-7ded601444f7" />
 
@@ -78,11 +78,13 @@ See the [Vorteo Node architecture and Wire v1 API specification](docs/nodes.md).
 
 - **Inspect what survives compaction.** Expand any compaction marker to read, copy, or export the saved summary and inspect token counts.
 
+- **Threads in folders.** On a Host that files threads in folders, the sidebar shows your threads in folders by default. The first time, it makes a folder for each Project and Space in the order you already had. Drag threads and folders on the web, or use a folder's menu or a thread's **Move to folder** button; let **Tidy** fold away folders that hold a single thread (with Undo), switch to **By directory** to group threads by where they work, and **Focus** the sidebar on one folder. See the Folder sidebar entries in [Vorteo customizations](docs/vorteo-customizations.md) and the protocol's [folders that hold threads](docs/protocol-compatibility.md#folders-that-hold-threads).
+
 - **Keep your sidebar across devices.** Project and workspace order, nested folders, expanded sections, grouping, and filters sync across connected devices. Focus the sidebar on one project or folder with a breadcrumb back out.
 
 - **Continue related active workspaces.** New workspace suggests related active workspaces and carries your draft, attachments, and model straight over. Configure suggestions in **Settings > New workspace**.
 
-- **Find any setting fast.** Settings is one scrolling page in two groups: **This device** and **Vorteo**. **System** opens with a Health list and Fix buttons for anything needing attention, followed by **Nodes**, with typo-tolerant search jumping directly to any row.
+- **Find any setting fast.** Settings has ten sections in four groups: **AI**, **Work**, **This device** and **System**, each opening on its own page. **Host & Updates** opens with a Health list and Fix buttons for anything needing attention, and typo-tolerant search covers all sections and jumps directly to the matching row.
 
 - **Explore with Demo mode.** Choose **Demo** on the browser welcome page to explore simulated projects, tasks, conversations, files, and changes across six Vorton themes (Dark Star by default) with a persistent zoom slider (`Cmd/Ctrl +`/`-`). Demo edits stay inside the current browser tab.
 

@@ -1,12 +1,20 @@
 import { randomUUID } from "node:crypto";
 import type { QueueItem, QueueOperation, QueueSnapshot } from "@getpaseo/protocol/message-queue";
-import { QueueAttachmentStore } from "./attachments.js";
+import { QueueAttachmentStore, type CapturedAttachmentSource } from "./attachments.js";
 import { MessageQueueStore, QueueStoreError, type QueueMutationOptions } from "./store.js";
 import { QueueDeliveryWorker, type QueueDeliveryPort } from "./delivery.js";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { answerMessageId } from "../agent/questions/model.js";
 
+interface QuestionAnswerQueueOptions extends Pick<QueueMutationHooks, "afterCommit"> {
+  attachments?: readonly CapturedAttachmentSource[];
+}
+
 type QueueListener = (snapshot: QueueSnapshot) => void;
+
+interface QueueMutationHooks extends Pick<QueueMutationOptions, "afterCommit"> {
+  beforeCommit?: () => Promise<void>;
+}
 
 /** One instance belongs to the daemon. Subscriptions never own stored messages. */
 /**
@@ -19,6 +27,8 @@ export class MessageQueueService {
   private readonly restartOwner = randomUUID();
   private readonly listeners = new Map<string, Set<QueueListener>>();
   private readonly queuedAgents = new Set<string>();
+  private readonly queuedCounts = new Map<string, number>();
+  private readonly countListeners = new Set<(agentId: string, count: number) => void>();
   private closed = false;
   private readonly automaticAdmissionEpoch = new Map<string, number>();
   private readonly automaticAdmissionBusy = new Map<string, number>();
@@ -125,91 +135,59 @@ export class MessageQueueService {
     }
   }
 
-  /**
-   * The stable operation ID makes a retried answer enqueue at most once.
-   * Answered questions jump ahead of ordinary queued messages so an answer that
-   * cannot steer into an active turn runs first as soon as the turn ends.
-   */
-  async queueQuestionAnswer(agentId: string, questionId: string, text: string): Promise<void> {
-    const id = answerMessageId(questionId);
-    await this.trackQueueMutation(agentId, () =>
-      this.mutateQueued(
+  /** A retried answer keeps its place behind earlier owner messages. */
+  async queueQuestionAnswer(
+    agentId: string,
+    questionId: string,
+    text: string,
+    options?: QuestionAnswerQueueOptions,
+  ): Promise<void> {
+    const attachments = options?.attachments;
+    const messageId = answerMessageId(questionId);
+    if (!attachments?.length) {
+      await this.queueOwnerMessage(agentId, messageId, text, options);
+      return;
+    }
+    // Photos are copied from their frozen answer files, so a restart never depends on the
+    // upload folder. The answer still waits its turn like any other owner message.
+    await this.trackQueueMutation(agentId, async () => {
+      await this.attachments.captureFromPaths(attachments);
+      await this.mutateQueued(
         agentId,
         {
           kind: "enqueue",
-          operationId: id,
-          messageId: id,
-          attachments: [],
+          operationId: messageId,
+          messageId,
+          attachments: attachments.map((entry) => entry.attachment),
           text,
         },
         undefined,
-        { insertAtFront: true },
-      ),
-    );
+        options,
+      );
+    });
   }
 
   /**
    * Queue a message from the owner that did not come through the composer, such as
    * preview feedback. The caller's stable ID makes a retry enqueue at most once.
    */
-  async queueOwnerMessage(agentId: string, messageId: string, text: string): Promise<void> {
-    await this.mutate(agentId, {
-      kind: "enqueue",
-      operationId: messageId,
-      messageId,
-      attachments: [],
-      text,
-    });
-  }
-
-  /**
-   * Steers one queued message into the active turn under a persisted claim, so a restart
-   * mid-steer reconciles it from provider history like any other dispatch. `steer` returns
-   * null only when the provider certainly did not take the message, which returns it to the
-   * queue for normal delivery; a thrown steer is uncertain until provider history decides.
-   * The named claim ignores a queue pause, which holds back only ordinary delivery.
-   */
-  async steerQueuedMessage(
+  async queueOwnerMessage(
     agentId: string,
     messageId: string,
-    steer: (item: QueueItem) => Promise<{ turnId: string } | null>,
-  ): Promise<"accepted" | "queued"> {
-    await this.initialize();
-    const item = await this.store.claim(agentId, messageId);
-    if (item?.delivery.status !== "dispatching") return "queued";
-    this.publish(await this.store.read(agentId));
-    let accepted: { turnId: string } | null;
-    try {
-      accepted = await steer(item);
-    } catch (error) {
-      // The provider may hold the message even though its acknowledgement failed, so only
-      // provider history may decide. A confirmed refusal returns null instead of throwing.
-      const reason = error instanceof Error ? error.message : "The steer could not be confirmed.";
-      this.publish(
-        await this.store.settle({
-          agentId,
-          messageId,
-          attemptId: item.delivery.attemptId,
-          outcome: { status: "uncertain", reason: reason.slice(0, 4000) },
-        }),
-      );
-      this.wake(agentId);
-      return "queued";
-    }
-    if (accepted) {
-      this.publish(
-        await this.store.settle({
-          agentId,
-          messageId,
-          attemptId: item.delivery.attemptId,
-          outcome: { status: "accepted", turnId: accepted.turnId },
-        }),
-      );
-      return "accepted";
-    }
-    this.publish(await this.store.release(agentId, item));
-    this.wake(agentId);
-    return "queued";
+    text: string,
+    hooks?: Pick<QueueMutationHooks, "afterCommit">,
+  ): Promise<void> {
+    await this.mutate(
+      agentId,
+      {
+        kind: "enqueue",
+        operationId: messageId,
+        messageId,
+        attachments: [],
+        text,
+      },
+      hooks,
+    );
   }
 
   /**
@@ -331,6 +309,103 @@ export class MessageQueueService {
     return "queued";
   }
 
+  private readonly switching = new Set<string>();
+  private readonly scheduled = new Map<
+    string,
+    { id: string; cancel: () => void; done: Promise<void> }
+  >();
+
+  async cancelScheduledSwitch(agentId: string, id: string): Promise<void> {
+    const current = this.scheduled.get(agentId);
+    if (current?.id !== id) throw new Error("This switch is no longer waiting.");
+    current.cancel();
+    await current.done;
+  }
+
+  /** Acknowledge only after the queue barrier is durable. The owner may close
+   * the app while the current turn runs. Never cancel a permission or turn. */
+  async scheduleProfileSwitch(
+    agentId: string,
+    target: { provider: string; profileId?: string },
+    settled: Promise<void>,
+    applySwitch: () => Promise<void>,
+    report: (error: unknown) => void,
+  ): Promise<void> {
+    if (this.switching.has(agentId)) throw new Error("This thread is already switching profiles.");
+    if (!this.delivery || this.closed) throw new Error("Queue delivery is unavailable.");
+    this.switching.add(agentId);
+    const release = this.delivery.suspend(agentId);
+    const id = randomUUID();
+    const finish = () => {
+      this.scheduled.delete(agentId);
+      this.switching.delete(agentId);
+      release();
+      this.wake(agentId);
+    };
+    let snapshot: QueueSnapshot;
+    try {
+      snapshot = await this.store.setProfileSwitch(agentId, {
+        id,
+        provider: target.provider,
+        profileId: target.profileId,
+      });
+    } catch (error) {
+      finish();
+      throw error;
+    }
+    const controller = new AbortController();
+    const cancelled = new Promise<void>((resolve) =>
+      controller.signal.addEventListener("abort", () => resolve(), { once: true }),
+    );
+    const done = Promise.race([settled, cancelled])
+      .then(async () => {
+        this.scheduled.delete(agentId);
+        if (this.closed) return;
+        if (!controller.signal.aborted) await applySwitch();
+        return this.publish(await this.store.setProfileSwitch(agentId, undefined));
+      })
+      .catch(async (error: unknown) => {
+        report(error);
+        this.publish(
+          await this.store.setProfileSwitch(
+            agentId,
+            undefined,
+            "The profile switch failed. Check the account before resuming the queue.",
+          ),
+        );
+      })
+      .finally(finish);
+    this.scheduled.set(agentId, { id, cancel: () => controller.abort(), done });
+    void done.catch(report);
+    this.publish(snapshot);
+  }
+
+  /** The stop emits idle before the replacement session owns the thread. Block
+   * admission across both operations without overwriting an owner's queue pause. */
+  async withProfileSwitch<T>(agentId: string, switchProfile: () => Promise<T>): Promise<T> {
+    if (this.switching.has(agentId)) throw new Error("This thread is already switching profiles.");
+    if (!this.delivery) throw new Error("Queue delivery is still starting. Try again.");
+    this.switching.add(agentId);
+    const release = this.delivery.suspend(agentId);
+    try {
+      return await switchProfile();
+    } catch (error) {
+      // Never let pending prompts fall back to the account the owner tried to leave.
+      if (await this.hasPendingItems(agentId)) {
+        this.publish(await this.store.pause(agentId));
+        const reason = error instanceof Error ? error.message : "Profile switch failed.";
+        throw new Error(reason + " Messages remain queued. Resume the queue when ready.", {
+          cause: error,
+        });
+      }
+      throw error;
+    } finally {
+      this.switching.delete(agentId);
+      release();
+      this.wake(agentId);
+    }
+  }
+
   wake(agentId: string): void {
     if (this.queuedAgents.has(agentId) || this.deliveryPort?.needsCompletion?.(agentId))
       void this.delivery?.wake(agentId);
@@ -338,6 +413,7 @@ export class MessageQueueService {
 
   close(): void {
     this.closed = true;
+    for (const pending of this.scheduled.values()) pending.cancel();
     this.delivery?.close();
   }
 
@@ -368,9 +444,31 @@ export class MessageQueueService {
     }
   }
 
+  private setQueuedCount(agentId: string, count: number): void {
+    const previousCount = this.queuedCounts.get(agentId) ?? 0;
+    if (count > 0) this.queuedCounts.set(agentId, count);
+    else this.queuedCounts.delete(agentId);
+    if (count !== previousCount) {
+      for (const listener of this.countListeners) listener(agentId, count);
+    }
+  }
+
   async read(agentId: string): Promise<QueueSnapshot> {
     await this.initialize();
-    return this.store.read(agentId);
+    const snapshot = await this.store.read(agentId);
+    this.setQueuedCount(agentId, snapshot.items.length);
+    return snapshot;
+  }
+
+  /** Synchronously returns the cached count of durable queued items for an agent. */
+  queuedCountSync(agentId: string): number {
+    return this.queuedCounts.get(agentId) ?? 0;
+  }
+
+  /** Notifies listeners whenever an agent's durable queued item count changes. */
+  onQueuedCountChanged(listener: (agentId: string, count: number) => void): () => void {
+    this.countListeners.add(listener);
+    return () => this.countListeners.delete(listener);
   }
 
   async hasPendingItems(agentId: string): Promise<boolean> {
@@ -453,10 +551,10 @@ export class MessageQueueService {
   async mutate(
     agentId: string,
     operation: QueueOperation,
-    beforeCommit?: () => Promise<void>,
+    hooks?: QueueMutationHooks,
   ): Promise<QueueSnapshot> {
     return this.trackQueueMutation(agentId, () =>
-      this.mutateQueued(agentId, operation, beforeCommit),
+      this.mutateQueued(agentId, operation, hooks?.beforeCommit, hooks),
     );
   }
 
@@ -522,8 +620,9 @@ export class MessageQueueService {
   }
 
   private publish(snapshot: QueueSnapshot): void {
-    if (snapshot.items.length > 0 || snapshot.deliveryError)
-      this.queuedAgents.add(snapshot.agentId);
+    const count = snapshot.items.length;
+    this.setQueuedCount(snapshot.agentId, count);
+    if (count > 0 || snapshot.deliveryError) this.queuedAgents.add(snapshot.agentId);
     else this.queuedAgents.delete(snapshot.agentId);
     const listeners = this.listeners.get(snapshot.agentId);
     if (!listeners) return;

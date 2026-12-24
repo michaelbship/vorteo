@@ -25,6 +25,7 @@ import {
   type DevDockerCommand,
   type DockerQuitResult,
 } from "./dev-environment-docker.js";
+import { recoverCompletedImage } from "./dev-recovery-image.js";
 import {
   abandonLegacyAutostartRestore,
   clearLegacyAutostartJournal,
@@ -474,9 +475,30 @@ class Transition {
       // Dev could still write while it shut down: check the migration again before removing.
       await options?.reverifyAfterStop?.();
     }
-    const recoveryImageId = await preserveDevLayer(target, this.run);
+    this.onProgress?.({
+      phase: "finish",
+      group: "receipt",
+      processed: 0,
+      total: 0,
+      removalStep: "image",
+    });
+    const prior = this.input.record;
+    const previousImage =
+      prior?.state === "removing" &&
+      prior.target?.containerId === target.containerId &&
+      prior.migration?.migratedAt
+        ? await recoverCompletedImage(target, this.run, prior.migration.migratedAt)
+        : undefined;
+    const recoveryImageId = previousImage ?? (await preserveDevLayer(target, this.run));
     await this.save({ recoveryImageId });
     // Never force a running container, delete a volume, or address something by a mutable name.
+    this.onProgress?.({
+      phase: "finish",
+      group: "receipt",
+      processed: 0,
+      total: 0,
+      removalStep: "remove",
+    });
     await this.run(target, ["container", "rm", target.containerId]);
     if (await this.identify({ allowComposeReplacement: true }))
       throw new DevEnvironmentConflict(

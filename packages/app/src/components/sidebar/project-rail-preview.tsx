@@ -1,3 +1,4 @@
+import { SIDEBAR_EXPAND_NEEDS_ROOM, SidebarCanExpandContext } from "./sidebar-width";
 import { useOverlayRegistration, hasActiveOverlay, type KeyboardInputEvent } from "@/keyboard";
 import { getInterfaceScale } from "@/appearance/interface-zoom";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -51,6 +52,8 @@ export function ProjectRailPreview({
     [],
   );
   const touch = useVortonTouch();
+  // Where the window forces the rail, showing the project in the sidebar cannot expand it.
+  const canExpand = useContext(SidebarCanExpandContext);
   const { width, height } = useWindowDimensions();
   const clear = useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
@@ -225,9 +228,10 @@ export function ProjectRailPreview({
                 variant="ghost"
                 leftIcon={ChevronsRight}
                 onPress={selectProject}
+                disabled={!canExpand}
                 testID="project-rail-show-in-sidebar"
               >
-                Show project in sidebar
+                {canExpand ? "Show project in sidebar" : SIDEBAR_EXPAND_NEEDS_ROOM}
               </Button>
             </FloatingSurface>
           </View>
@@ -244,16 +248,16 @@ const styles = StyleSheet.create((theme) => ({
     gap: 8,
     borderRadius: theme.borderRadius["2xl"],
     borderWidth: 1,
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surfaceSidebar,
+    borderColor: theme.colors.popoverBorder,
+    backgroundColor: theme.appearance ? theme.colors.popover : theme.colors.surfaceSidebar,
   },
   tail: {
     position: "absolute",
     left: -6,
     width: 10,
     height: 10,
-    backgroundColor: theme.colors.surfaceSidebar,
-    borderColor: theme.colors.border,
+    backgroundColor: theme.appearance ? theme.colors.popover : theme.colors.surfaceSidebar,
+    borderColor: theme.colors.popoverBorder,
     borderLeftWidth: 1,
     borderBottomWidth: 1,
     transform: [{ rotate: "45deg" }],

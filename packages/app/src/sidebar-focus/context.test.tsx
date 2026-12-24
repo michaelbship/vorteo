@@ -40,11 +40,11 @@ describe("sidebar focus controller", () => {
       result.current.focusOn({
         kind: "section",
         projectKey: "app",
-        section: "standing",
+        section: "factory",
       });
     });
     expect(useSidebarFocusStore.getState().focus).toEqual({
-      target: { kind: "section", projectKey: "app", section: "standing" },
+      target: { kind: "section", projectKey: "app", section: "factory" },
       ancestors: [{ kind: "project", projectKey: "app" }],
     });
   });

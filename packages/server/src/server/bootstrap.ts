@@ -1,5 +1,7 @@
 import { isAccountOrderHoldError } from "./agent/account-order/hold-error.js";
 import { readProfileRouteFacts } from "./agent/account-order/profile-facts.js";
+import { readUsageRolloverFile } from "./agent/account-order/usage-rollover-file.js";
+import { createRefusedLaunchRecovery } from "./agent/account-order/refused-launch.js";
 import { parseGitHubRemoteUrl } from "@getpaseo/protocol/git-remote";
 import {
   createDashboardCollector,
@@ -10,10 +12,13 @@ import { collectDashboardSources } from "./dashboard-sources.js";
 import { createNewsletterAudienceCollector } from "./dashboard-newsletter-audience.js";
 import { createDashboardIntervalUsage } from "./dashboard-usage.js";
 import { loadPersistedConfig } from "./persisted-config.js";
-import { RestartHoldError } from "./agent/restart-hold.js";
+import { isRestartHoldError, RestartHoldError } from "./agent/restart-hold.js";
+import { createProseQuestionExtractor } from "./agent/questions/prose-extractor.js";
 import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.js";
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
+import { SignedOutAccounts, SignedOutAlerts } from "./agent/sign-in/signed-out-accounts.js";
+import { isAccountHoldError } from "./agent/sign-in/hold-error.js";
 import { createSharedAccountOrder } from "./agent/account-order/shared-order.js";
 import { readStartupAccountOrderMoves } from "./agent/account-order/moves-file.js";
 import { readStartupPaidUsage } from "./agent/account-order/paid-usage-file.js";
@@ -45,6 +50,7 @@ import {
   assertWorkspaceArchiveAllowed,
 } from "./workspace-lifecycle/policy.js";
 import { assertWorkspaceUnprotected } from "./workspace-lifecycle/policy.js";
+import { createWorkspaceLifecycleLock } from "./workspace-lifecycle/lock.js";
 import { createRestartRecovery } from "./agent/restart-recovery/index.js";
 import { createIdleRuntimeCleanup } from "./agent/idle-runtime-cleanup/index.js";
 import {
@@ -295,6 +301,7 @@ import {
 } from "./config.js";
 import { resolvePaseoToolPolicy } from "./agent/paseo-tool-policy.js";
 import { BrowserToolsBroker } from "./browser-tools/broker.js";
+import { ComputerUseBroker } from "./computer-use/broker.js";
 import { startEmbeddedHeadlessHost } from "./browser-tools/embedded-headless-host.js";
 import { DaemonConfigBrowserToolsPolicy } from "./browser-tools/policy.js";
 import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
@@ -302,10 +309,14 @@ import { resolveWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
 import {
   archiveByScope,
   archivePersistedWorkspaceRecord,
+  archiveWorkspaceContents,
+  cleanupArchivedWorkspacePreviews,
   killTerminalsForWorkspace,
   type ActiveWorkspaceRef,
 } from "./workspace-archive-service.js";
 import { setupAutoArchiveOnMerge } from "./auto-archive-on-merge/index.js";
+import { registerThreadArchivedListener } from "./thread-worktree-release/listener.js";
+import { releaseWorktreeIfUnused } from "./thread-worktree-release/release.js";
 import { wrapSessionMessage, type SessionOutboundMessage } from "./messages.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 import { startWorkerTerminalManager } from "../terminal/worker-terminal-manager.js";
@@ -375,6 +386,7 @@ import { resolveFirstAgentPromptTitle } from "./agent/create-agent-title.js";
 import { loadStartupPresetFencePolicy } from "./agent/lead-launch/fence-policy.js";
 import {
   createAgentCommand,
+  createSkillRefresher,
   startConfirmedLeadLaunch,
   type CreateAgentCommandDependencies,
 } from "./agent/create-agent/create.js";
@@ -577,6 +589,8 @@ export interface PaseoDaemonConfig {
     maxProcessConcurrency: number;
   };
   autoArchiveAfterMerge?: boolean;
+  /** `false` stops the Host advertising `threadFolders`. Absent means on. */
+  threadFolders?: boolean;
   enableTerminalAgentHooks?: boolean;
   appendSystemPrompt?: string;
   terminalProfiles?: TerminalProfile[];
@@ -662,6 +676,7 @@ export interface PaseoDaemon {
   serviceProxy: ServiceProxySubsystem;
   scriptRuntimeStore: WorkspaceScriptRuntimeStore;
   browserToolsBroker: BrowserToolsBroker;
+  computerUseBroker: ComputerUseBroker;
   start(): Promise<void>;
   /** onStep names each awaited shutdown stage. */
   stop(options?: { onStep?: (step: string) => void; keepTerminals?: boolean }): Promise<void>;
@@ -900,6 +915,8 @@ export async function createPaseoDaemon(
     paidUsage: await readStartupPaidUsage(config.paseoHome, baseMutableConfig, (message) =>
       logger.warn(message),
     ),
+    // Kept outside config.json; see usage-rollover-file.ts.
+    usageRollover: await readUsageRolloverFile(config.paseoHome, (message) => logger.warn(message)),
   };
   const speechService = createSpeechService({
     logger,
@@ -948,6 +965,7 @@ export async function createPaseoDaemon(
   });
   const browserToolsPolicy = new DaemonConfigBrowserToolsPolicy(daemonConfigStore);
   const browserToolsBroker = new BrowserToolsBroker({});
+  const computerUseBroker = new ComputerUseBroker({ logger });
   // Read at startup; changing daemon.browserTools.headlessHost requires a restart.
   const embeddedHeadlessHost = startEmbeddedHeadlessHost({
     broker: browserToolsBroker,
@@ -1238,6 +1256,8 @@ export async function createPaseoDaemon(
           logger.warn({ providerId }, "Installation account provider catalog refresh is pending");
         });
     },
+    // Fires only for requests after startup, once the signed-out accounts exist.
+    onSignInReplaced: (providerId) => signedOutAccounts.confirmSignedIn(providerId, "sign-in"),
     // A key delivered again, such as the owner saving it again, reopens a cached rejection here.
     onGatewayKeyDelivered: (providerId) => providerSnapshotManager.gatewayKeyDelivered(providerId),
   });
@@ -1380,6 +1400,7 @@ export async function createPaseoDaemon(
     { assertArchiveAllowed },
   );
   workspaceRegistry = archiveWorkspaceRegistry;
+  const workspaceLock = createWorkspaceLifecycleLock();
   const workspaceLabelService = createWorkspaceLabelService({
     paseoHome: config.paseoHome,
     workspaceRegistry,
@@ -1453,6 +1474,7 @@ export async function createPaseoDaemon(
     workspaceRegistry,
     workspaceGitService,
     isDirectory: async (target) => (await stat(target).catch(() => null))?.isDirectory() ?? false,
+    workspaceLock,
     logger,
   });
   const { connector: sessionHostConnector, routing: sessionHostRouting } =
@@ -1504,6 +1526,8 @@ export async function createPaseoDaemon(
     getSharedProviderConfig: () => daemonConfigStore.get(),
     isProviderOutOfUse: (provider) => providersOutOfUse().includes(provider),
     assertWorkspaceArchiveAllowed: assertArchiveAllowed,
+    workspaceLookup: (workspaceId) => workspaceRegistry.get(workspaceId),
+    workspaceLock,
     assertThreadArchiveAllowed: async ({ workspaceId, agentId, running }) => {
       const workspace = await archiveWorkspaceRegistry.get(workspaceId);
       // Only a Vorteo System workspace narrows to per-thread rules; every other
@@ -1530,11 +1554,24 @@ export async function createPaseoDaemon(
     holdProviderStart: (provider) => accountSessionHooks.holdProviderStart(provider),
     logger,
   });
+  agentManager.setProseQuestionExtractor(
+    createProseQuestionExtractor({
+      // Off by default (opt-in) unless the daemon config sets `questionExtraction.enabled` to true.
+      isEnabled: () => daemonConfigStore.get().questionExtraction?.enabled === true,
+      agentManager,
+      providerSnapshotManager,
+      readDaemonConfig: () => daemonConfigStore.get(),
+      logger,
+    }),
+  );
   const syncPluginProviders = () => {
     agentManager.updateProviderRegistry(
       providerSnapshotManager.replacePluginProviders(pluginRuntime.getProviderRegistrations()),
     );
     daemonConfigStore.registerProviderDefaults(providerSnapshotManager.listRegisteredProviderIds());
+    // Plugin providers can register after clients loaded their threads; a plugin thread fetched
+    // before then still says its provider is unavailable.
+    void wsServer?.refreshStoredAgentAvailability();
   };
   const unsubscribePluginProviders =
     pluginRuntime.subscribeProviderRegistrations(syncPluginProviders);
@@ -1575,8 +1612,29 @@ export async function createPaseoDaemon(
     { staleQuotaPausesReleased },
     "Released quota pauses on accounts that are not limited",
   );
+  // Sign-outs seen before the notification sender exists wait here for it.
+  const signedOutAlerts = new SignedOutAlerts();
+  // The accounts whose sign-in died. Usage checks feed it, and everything that sends work on
+  // its own asks it through the quota gate, so one dead sign-in costs one failed turn.
+  const signedOutAccounts = await SignedOutAccounts.open({
+    file: path.join(config.paseoHome, "signed-out-accounts.json"),
+    logger,
+    onSignedOut: (account, agentId) => {
+      signedOutAlerts.raise({ provider: account.provider, agentId });
+      // The next usage check is taken fresh, so it can see the account without its sign-in
+      // and later see it work again.
+      providerUsageService.invalidate(account.provider);
+    },
+    onSignedIn: (provider) => {
+      providerUsageService.invalidate(provider);
+      void accountQuotaGate.recheckWaitingAgents(provider);
+      notifyScheduleQuotaRecovered?.(provider);
+    },
+  });
   const providerUsageService = new ProviderUsageService({
     logger,
+    onReadings: (readings) => signedOutAccounts.observeUsage(readings),
+    overlay: (reading) => signedOutAccounts.overlay(reading),
     // A provider out of use gets no built-in reader, so its account is never read.
     getProviderConfigs: () =>
       withProvidersOff(
@@ -1605,6 +1663,7 @@ export async function createPaseoDaemon(
     readHeldThreads: (provider) => agentManager.readHeldThreadsForProvider(provider),
     resolveProviderType: (provider) => agentManager.resolveProviderType(provider),
     onQueueWake: (agentId) => agentManager.wakeMessageQueue(agentId),
+    isSignedOut: (provider) => signedOutAccounts.isSignedOut(provider),
     onProviderRecovered: (provider) => {
       notifyScheduleQuotaRecovered?.(provider);
     },
@@ -1623,6 +1682,7 @@ export async function createPaseoDaemon(
     (provider) =>
       daemonConfigStore.get().providers?.[provider]?.autoResumeAfterUsageLimit !== false,
   );
+  agentManager.setSignedOutAccounts(signedOutAccounts);
   agentManager.setUsageLimitObserver((provider, stop, model) => {
     providerUsageService.recordUsageLimitStop(provider, stop);
     providerUsageService.invalidate(provider);
@@ -1664,7 +1724,6 @@ export async function createPaseoDaemon(
     },
     report: (agentId, err) => logger.error({ agentId, err }, "Agent restart recovery failed"),
   });
-  await restartRecovery.prepareStartup();
   logger.info({ elapsed: elapsed() }, "Agent storage initialized");
   await bootstrapWorkspaceRegistries({
     serverId,
@@ -1676,6 +1735,9 @@ export async function createPaseoDaemon(
     workspaceGitService,
     logger,
   });
+  // Run startup recovery preparation AFTER workspace registries are initialized and orphaned
+  // workspace agents have been reconciled so running/open-question orphans are inspected intact.
+  await restartRecovery.prepareStartup();
   // Settles with the environment once the System project exists; never, when it is off.
   let resolveSystemSeeded: (environment: SystemEnvironment) => void = () => {};
   const systemSeeded = new Promise<SystemEnvironment>((resolve) => {
@@ -1747,8 +1809,32 @@ export async function createPaseoDaemon(
     workspaceRegistry,
     logger,
     workspaceGitService,
+    workspaceLock,
     onProjectUpdate: (update) => wsServer?.publishProjectUpdate(update),
-    onWorkspaceArchived: teardownArchivedWorkspaceRuntime,
+    beforeWorkspaceArchived: async (workspaceId) => {
+      await assertArchiveAllowed(workspaceId);
+      await archiveWorkspaceContents(
+        {
+          agentManager,
+          agentStorage,
+          killTerminalsForWorkspace: (id) =>
+            killTerminalsForWorkspace({ terminalManager, sessionLogger: logger }, id),
+          sessionLogger: logger,
+        },
+        workspaceId,
+      );
+    },
+    onWorkspaceArchived: async (workspaceId) => {
+      teardownArchivedWorkspaceRuntime(workspaceId);
+      await cleanupArchivedWorkspacePreviews(
+        {
+          agentManager,
+          sessionLogger: logger,
+        },
+        [workspaceId],
+        `reconcile-${workspaceId}`,
+      );
+    },
     onWorkspacesChanged: async (workspaceIds) => {
       await fanOutReconciledWorkspaceUpdates({
         sessions: wsServer?.listSessions() ?? [],
@@ -1876,6 +1962,8 @@ export async function createPaseoDaemon(
     logger,
   });
 
+  // Both worktree rules follow the Host's `daemon.threadFolders` line, as the capability does.
+  const threadFoldersEnabled = () => config.threadFolders !== false;
   setupAutoArchiveOnMerge({
     paseoHome: config.paseoHome,
     paseoWorktreesBaseRoot: config.worktreesRoot,
@@ -1895,6 +1983,39 @@ export async function createPaseoDaemon(
     markWorkspaceArchiving: markWorkspaceArchivingExternal,
     clearWorkspaceArchiving: clearWorkspaceArchivingExternal,
     emitWorkspaceUpdatesForWorkspaceIds: emitWorkspaceUpdatesExternal,
+    workspaceLock,
+    threadFoldersEnabled,
+  });
+  registerThreadArchivedListener(agentStorage, (record) => {
+    if (!record.workspaceId) return;
+    void releaseWorktreeIfUnused({
+      workspaceId: record.workspaceId,
+      options: {
+        paseoHome: config.paseoHome,
+        paseoWorktreesBaseRoot: config.worktreesRoot,
+        daemonConfigStore,
+        workspaceGitService,
+        github,
+        agentManager,
+        agentStorage,
+        terminalManager,
+        findWorkspaceIdForCwd: findWorkspaceIdForCwdExternal,
+        listActiveWorkspaces: listActiveWorkspacesExternal,
+        listRetainedFactoryWorkspaces: listRetainedFactoryWorkspacesExternal,
+        getAutoArchivedChangeRequestUrl: async (workspaceId) =>
+          (await workspaceRegistry.get(workspaceId))?.autoArchivedChangeRequestUrl ?? null,
+        archiveWorkspaceRecord: archiveWorkspaceRecordExternal,
+        markWorkspaceArchiving: markWorkspaceArchivingExternal,
+        clearWorkspaceArchiving: clearWorkspaceArchivingExternal,
+        emitWorkspaceUpdatesForWorkspaceIds: emitWorkspaceUpdatesExternal,
+        workspaceLock,
+        threadFoldersEnabled,
+        assertWorkspaceAutomationAllowed: (guardedWorkspaceId) =>
+          assertWorkspaceAutomationAllowedForWorkspace(workspaceRegistry, guardedWorkspaceId),
+        stopWorkspaceSetup: (workspaceIdToStop) => workspaceSetupRuntime.stop(workspaceIdToStop),
+      },
+      log: logger.child({ module: "thread-worktree-release" }),
+    });
   });
 
   const createPaseoWorktreeForTools = async (
@@ -1988,6 +2109,7 @@ export async function createPaseoDaemon(
     providerSnapshotManager,
     createPaseoWorktree: createPaseoWorktreeForTools,
     ensureWorkspaceForCreate: ensureWorkspaceForCreateAndBroadcastExternal,
+    getWorkspace: (workspaceId) => workspaceRegistry.get(workspaceId),
   };
   const accountOrderTurns: AccountOrderTurnOptions = {
     store: accountOrderStore,
@@ -1996,9 +2118,10 @@ export async function createPaseoDaemon(
     readProviders: (cwd: string) => providerSnapshotManager.listProviders({ cwd, wait: false }),
     switchDependencies: { ...createAgentCommandDependencies, providerSnapshotManager },
   };
-  // New threads the owner starts from the app on a profile start where the profile's model order
-  // and the owner's account order say; the facts are read separately from the mover's own rows.
-  // Having the reader routes nothing by itself: only a create input with `routeProfile` is routed.
+  // New threads on a saved profile (session create requests, agents' helpers and scheduled runs)
+  // start where the profile's model order and the owner's account order say; the facts are read
+  // separately from the mover's own rows. Having the reader routes nothing by itself: Factory and
+  // other daemon callers keep their account (create.ts followsProfileOrder).
   createAgentCommandDependencies.readProfileRouteFacts = async ({
     choices,
     cwd,
@@ -2057,12 +2180,20 @@ export async function createPaseoDaemon(
       ),
     );
   agentManager.setAccountOrderTurnPreparer(createAccountOrderTurnPreparer(accountOrderTurns), {
-    hasCandidate: (record) => hasAccountOrderCandidate(accountOrderTurns, record),
+    hasCandidate: (record, deferWait) =>
+      hasAccountOrderCandidate(accountOrderTurns, record, deferWait),
     admits: (record) => accountOrderTurnAdmits(accountOrderTurns, record),
     load: async (agentId) => {
       await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger });
     },
   });
+  // A new thread its account refused for quota before any work follows its profile's route again.
+  agentManager.setRefusedLaunchRecovery(
+    createRefusedLaunchRecovery(
+      accountOrderTurns,
+      createAgentCommandDependencies.readProfileRouteFacts,
+    ),
+  );
   // A queue held on its own account also wakes when the order has a move for its thread.
   accountQuotaGate.setAccountOrderMoveCheck((agentId) => agentManager.hasAccountOrderMove(agentId));
   agentManager.setAccountOrderReservationCheck(
@@ -2078,6 +2209,13 @@ export async function createPaseoDaemon(
   // the claimed record and the binding before registering the thread.
   agentManager.setLeadLauncher((confirmed, record) =>
     startConfirmedLeadLaunch(createAgentCommandDependencies, confirmed, record),
+  );
+  agentManager.setSkillRefresher(
+    // Track built-in release skill changes automatically; shared/personal skill changes stay
+    // steady on existing threads until explicitly applied.
+    createSkillRefresher(createAgentCommandDependencies, () =>
+      orchestrationSkills.releaseChangeGeneration(),
+    ),
   );
   agentManager.startLeadLaunchExpiry();
   // The preset fence policy is read once and fixed for this process (#360); see fence-policy.ts.
@@ -2104,6 +2242,7 @@ export async function createPaseoDaemon(
         stopWorkspaceSetup: (workspaceIdToStop) => workspaceSetupRuntime.stop(workspaceIdToStop),
         assertWorkspaceAutomationAllowed: (guardedWorkspaceId) =>
           assertWorkspaceAutomationAllowedForWorkspace(workspaceRegistry, guardedWorkspaceId),
+        workspaceLock,
         sessionLogger: logger,
       },
       { scope: { kind: "workspace", workspaceId }, requestId },
@@ -2129,6 +2268,7 @@ export async function createPaseoDaemon(
     clearWorkspaceArchiving: clearWorkspaceArchivingExternal,
     killTerminalsForWorkspace: (workspaceId) =>
       killTerminalsForWorkspace({ terminalManager, sessionLogger: logger }, workspaceId),
+    workspaceLock,
     logger,
   });
   const hubRelationships = new HubRelationshipController({
@@ -2233,6 +2373,7 @@ export async function createPaseoDaemon(
         stopWorkspaceSetup: (workspaceIdToStop) => workspaceSetupRuntime.stop(workspaceIdToStop),
         assertWorkspaceAutomationAllowed: (guardedWorkspaceId) =>
           assertWorkspaceAutomationAllowedForWorkspace(workspaceRegistry, guardedWorkspaceId),
+        workspaceLock,
         sessionLogger: logger,
       },
       {
@@ -2464,8 +2605,9 @@ export async function createPaseoDaemon(
         runOptions: { origin: "agent", clientMessageId: messageId },
       });
     } catch (error) {
-      // Held by the account order: not delivered yet, so the sender tries again later.
-      if (isAccountOrderHoldError(error)) return false;
+      // Held by the account order or a dead sign-in: not delivered yet, so the sender tries
+      // again later.
+      if (isAccountHoldError(error)) return false;
       throw error;
     }
     return true;
@@ -2672,6 +2814,8 @@ export async function createPaseoDaemon(
       sendPrompt: async (agentId, prompt, options) => {
         const agent = await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger });
         if (!options.steer && agentManager.hasInFlightRun(agent.id)) return "busy";
+        // A signed-out account would only fail the turn: busy until it signs in again.
+        if (agentManager.isAccountSignedOut(agent.provider)) return "busy";
         try {
           await startAgentRun(
             agentManager,
@@ -2800,6 +2944,18 @@ export async function createPaseoDaemon(
         agentManager.getAgent(agentId)?.config.quotaPausedAt ??
         (await agentStorage.get(agentId))?.config?.quotaPausedAt,
       ),
+    refuseReportToHeldCaller: async (agentId, worker) => {
+      const held =
+        agentManager.getAgent(agentId)?.config.importHold ??
+        (await agentStorage.get(agentId))?.config?.importHold;
+      if (!held) return false;
+      await agentManager
+        .noteHeldRefusal(agentId, { kind: "worker", id: worker.id, from: worker.title })
+        .catch((error: unknown) => {
+          logger.warn({ err: error, agentId }, "A held thread's refusal was not counted");
+        });
+      return true;
+    },
     ...createFinishObservation({
       agentManager,
       agentStorage,
@@ -2859,6 +3015,7 @@ export async function createPaseoDaemon(
     terminalManager,
     getDaemonTcpPort: () => (boundListenTarget?.type === "tcp" ? boundListenTarget.port : null),
     scheduleService,
+    accountUsage: providerUsageService,
     providerSnapshotManager,
     daemonConfigStore,
     github,
@@ -2867,6 +3024,7 @@ export async function createPaseoDaemon(
     listActiveWorkspaces: listActiveWorkspacesExternal,
     listRetainedFactoryWorkspaces: listRetainedFactoryWorkspacesExternal,
     archiveWorkspaceRecord: archiveWorkspaceRecordExternal,
+    workspaceLock,
     emitWorkspaceUpdatesForWorkspaceIds: emitWorkspaceUpdatesExternal,
     workspaceRegistry,
     projectRegistry,
@@ -2917,9 +3075,11 @@ export async function createPaseoDaemon(
     clearWorkspaceArchiving: clearWorkspaceArchivingExternal,
     ensureWorkspaceForCreate: createAgentCommandDependencies.ensureWorkspaceForCreate,
     pickTeamWorkerAccount: createAgentCommandDependencies.pickTeamWorkerAccount,
+    readProfileRouteFacts: createAgentCommandDependencies.readProfileRouteFacts,
     createPaseoWorktree: createAgentCommandDependencies.createPaseoWorktree,
     browserToolsEnabled: browserToolsPolicy.isEnabled(),
     browserToolsBroker,
+    computerUseBroker,
     paseoToolPolicy:
       runtime.paseoToolPolicy ??
       (runtime.callerAgentId ? agentManager.getPaseoToolPolicy(runtime.callerAgentId) : undefined),
@@ -3155,7 +3315,9 @@ export async function createPaseoDaemon(
               {
                 coordinatorBootstrap,
                 ownerCommandLedger,
+                workspaceLock,
                 maintenanceRestart: config.maintenanceRestart,
+                threadFolders: config.threadFolders,
                 getAllowedOrigins: () => allowedOrigins,
                 getHostnames: () => configuredHostnames,
                 daemonStatusRpc: dependencies.serverFeatureOverrides?.daemonStatusRpc,
@@ -3165,6 +3327,8 @@ export async function createPaseoDaemon(
                   readAccountOrderStatus(accountOrderTurns, model),
                 // The owner's app launches route through the session's own create path.
                 readProfileRouteFacts: createAgentCommandDependencies.readProfileRouteFacts,
+                onAccountConnected: (providerId) =>
+                  signedOutAccounts.confirmSignedIn(providerId, "sign-in"),
               },
               workspaceAutoName,
               workspaceRuntimeStore,
@@ -3226,17 +3390,77 @@ export async function createPaseoDaemon(
               providerUsageService,
               governorObservations,
             );
+            const alertSender = wsServer;
+            signedOutAlerts.ready((alert) => void alertSender.pushAccountSignedOut(alert));
             pluginRuntime.bindPaseoSessionHost(wsServer);
             await pluginRuntime.start();
             await wsServer.startMessageQueue();
             providerSnapshotManager.settlePluginProviders();
             restartRecovery.resumePending();
             await finishSubscriptions.start();
+            agentManager.setQuestionEscalationNotifier((notification) => {
+              if (!wsServer) return;
+              const receipt = wsServer.agentMessages.enqueue({
+                recipientId: notification.recipientId,
+                messageId: notification.messageId,
+                source: {
+                  kind: "agent-notification",
+                  agentId: notification.sourceAgentId,
+                  event: "permission-required",
+                  ...(notification.sourceAgentTitle
+                    ? { title: notification.sourceAgentTitle }
+                    : {}),
+                },
+                prompt: notification.text,
+                activeTurnBehavior: "steer",
+                unarchive: false,
+                replayedAfterRestart: true,
+                onDispatch: () => {
+                  agentManager.markSupervisorQuestionDispatched(
+                    notification.sourceAgentId,
+                    notification.questionId,
+                    notification.recipientId,
+                  );
+                },
+              });
+              receipt.dispatched.catch((error) => {
+                logger.warn(
+                  {
+                    err: error,
+                    recipientId: notification.recipientId,
+                    messageId: notification.messageId,
+                  },
+                  "Supervisor question notification dispatch failed",
+                );
+                if (!isRestartHoldError(error)) {
+                  void agentManager
+                    .handleSupervisorNotificationFailure(
+                      notification.sourceAgentId,
+                      notification.questionId,
+                      notification.recipientId,
+                    )
+                    .catch((escalationError) => {
+                      logger.warn(
+                        {
+                          err: escalationError,
+                          recipientId: notification.recipientId,
+                          questionId: notification.questionId,
+                        },
+                        "Auto-promotion after supervisor notification failure failed",
+                      );
+                    });
+                }
+              });
+            });
+            await agentManager.restoreQuestionEscalationTimers();
             startingLeanOwnerBridge = openLeanOwnerBridge();
             await startingLeanOwnerBridge;
             leanFactory?.activate();
             checklistMonitoring = true;
             checklistWakes.start();
+            await wsServer.reconcileSidebarState().catch((error: unknown) => {
+              logger.warn({ err: error }, "Sidebar state startup reconciliation failed");
+            });
             wsServer.beginAcceptingConnections();
             void projectFactoryService
               ?.start()
@@ -3360,6 +3584,7 @@ export async function createPaseoDaemon(
       await governorObservations.stop();
       await quotaReservePolling.stop();
       await providerUsageService.stopHistorySampling();
+      await signedOutAccounts.flush();
       unsubscribePluginSessionChanges();
       await pluginRuntime.stopAllPlugins().catch(() => undefined);
       await serviceProxy.stopStandalone().catch(() => undefined);
@@ -3443,6 +3668,9 @@ export async function createPaseoDaemon(
     step("quota reserve polling");
     await quotaReservePolling.stop();
     await providerUsageService.stopHistorySampling();
+    // A hold recorded moments before shutdown must be on disk, or the restart would release the
+    // account's queues and announce the same sign-out a second time.
+    await signedOutAccounts.flush();
     hostedIdleRelease.stop();
     idleSessionRelease.stop();
     step("detach hosted sessions");
@@ -3559,6 +3787,7 @@ export async function createPaseoDaemon(
     serviceProxy,
     scriptRuntimeStore,
     browserToolsBroker,
+    computerUseBroker,
     start,
     stop,
     getListenTarget: () => boundListenTarget,

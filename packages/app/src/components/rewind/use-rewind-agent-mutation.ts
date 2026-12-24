@@ -34,7 +34,8 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
       if (!input.client || !input.agentId || !input.messageId) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
       }
-      await input.client.rewindAgent(input.agentId, input.messageId, mode);
+      const response = await input.client.rewindAgent(input.agentId, input.messageId, mode);
+      if (response.stopped) return false;
       if (mode !== "files") {
         const cursor = input.serverId
           ? useSessionStore
@@ -47,8 +48,10 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
           ...(cursor ? { cursor: { epoch: cursor.epoch, seq: cursor.endSeq } } : {}),
         });
       }
+      return true;
     },
-    onSuccess: (_data, variables) => {
+    onSuccess: (finished, variables) => {
+      if (!finished) return;
       if (!shouldRestoreComposerForRewindMode(variables.mode)) {
         return;
       }

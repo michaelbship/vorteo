@@ -110,6 +110,11 @@ someone picks one. The plugin is client-only, but the runtime starts a
 built-in from its server bundle, so its `index.server.ts` contributes nothing, as Factory's does. A
 client that refuses the optional theme fields gets the same two themes in eight colors.
 
+The `strata` built-in adds Strata Dark and Strata Light, the same way and client-only too:
+a docked frame (`chrome: "docked"`), hairline controls (`affordance: "hairline"`), five declared
+depth shades, compact desktop sizes and the four optional palette colours where the derived ones
+read poorly. Its themes take their names from one constant in `plugins/strata/client/themes.ts`.
+
 Desktop packaging ships the entire built-in plugin directory as an external resource,
 including declarations. The external esbuild compiler cannot read Electron's `app.asar`
 filesystem, and packaging dependencies excludes `.d.ts` files needed for import validation.
@@ -840,14 +845,31 @@ for the runtime-patching rules the appearance settings share.
 Optional fields refine the expansion. Extra `colors` set derived tones the small palette otherwise
 infers (among them `selection`, which tints the selected sidebar row and the active tab through
 `surfaceSidebarSelected` and `surfaceSelectedTab`, `panel`, the cards' `surfacePanel`, and
-`accentHover`, the primary button's hover fill, which otherwise follows `accentBright`),
+`accentHover`, the primary button's hover fill, which otherwise follows `accentBright`;
+`accentText`, `sidebarHover`, `selectedTab` and `destructiveForeground`, for accent-coloured text,
+the hovered sidebar row, the active tab apart from `selection` (a docked frame's active tab takes the thread shade, joining the thread below it) and the label on destructive
+buttons, where the derived value reads poorly; a plugin theme's logo is a gradient from its text
+colour to its accent text, in a light theme only once it sets `accentText`),
 `status` replaces the status family (badge tints derive from it), `signalMarks: "colored"`
 maps the [signal tokens](design.md#1-character) to that status family (agent-state marks keep
-the built-in status mark colours, which a plugin theme cannot set yet), `projectIcons: "color"`
+the built-in status mark colours, except `status.held`, the mark of a thread paused until its
+account's usage resets, which otherwise takes the warning mark's colour), `projectIcons: "color"`
 drops the grayscale filter, and `font: "system"` uses the platform's interface font instead of the
 app's. `shape` sets the desktop [shape tokens](design.md#1-character): each field may only shrink its
 default, within 24px and the default height, with a header of at least 28px that fits its controls;
-undefined fields keep their defaults. Every field defaults to the value the palette derived before,
+undefined fields keep their defaults. `chrome: "docked"` sits the panels flush, separated by 1px
+lines, with the tab row and headers in the sidebar tone; only the frame changes, never which
+controls exist or where. `affordance: "hairline"` gives clickable controls a quiet 1px frame at
+rest and flattens passive counts and badges; the shared controls read their resting colours from
+derived tokens (`buttonOutlineBorder`, `countBadgeBackground` and the like) whose stock values are
+what they painted before. Layout code reads both through `useIsDockedChrome()` and
+`useIsHairlineAffordance()`. `depth` declares five surface shades, from the outside of the app
+to the innermost card (`install`, `workspace`, `thread`, `card`, `subagent`), all five or none, each opaque.
+With it, a task card takes the shade of its level (`TaskCard`'s `depth` prop, `card` unless a
+card sits inside another, such as a helper's), light themes lift cards and the active tab with a
+soft shadow, and the sidebar and workspace surfaces take the `workspace` shade. Without it the five
+`depth*` tokens alias the theme's own surfaces and every card keeps the one card surface, whatever
+its level. Every field defaults to the value the palette derived before,
 so existing plugins render unchanged. The parser drops fields it does not know at every level, so a
 theme that only adds fields still loads with the fields this version supports; a new option for an
 existing field or a value outside this version's bounds still fails it. Every installed theme is
@@ -859,6 +881,20 @@ math: the default on touch and compact layouts, and on pointer layouts the theme
 heights grown by the interface text size, never past the default. The
 theme carries no plugin-supplied free text: on web, Unistyles writes every theme string into one
 shared stylesheet, where an unbalanced quote would break the rules after it.
+
+A theme may also suggest layout: `layout` names values for the
+[layout settings](vorteo-customizations.md), which decide where things sit rather than how they are
+painted (`homeLinks`, `sidebarRows`, `threadOrder`, `rowDrag`, `composer`; the words of
+each are in `PluginThemeLayout`). A suggestion is not paint and never reaches the stylesheet. It
+applies to a setting only while the user has not set that setting on their device: the value set on
+the device wins, then the selected theme's suggestion, then the layout the app has without either.
+Resetting the layout group in the appearance settings returns to the suggestions. Built-in themes
+suggest nothing. Previewing a theme does not apply its suggestions; selecting it does, and the
+remembered startup copy carries them, so the layout is right from the first frame. Unlike the paint
+fields, an unknown setting or an unknown word only drops that one suggestion and the theme still
+loads, so a theme that uses a newer word degrades to the stock layout for that setting on an older
+app. Layout code reads a setting through `useLayoutSetting(key)` and never asks which theme is
+selected.
 
 `addTheme` is a client registration and belongs in `index.client.tsx`. A client that predates it
 cannot evaluate that entry. Daemons advertise
@@ -902,5 +938,6 @@ Existing plugin authors should follow the standalone [v0.8 runtime-entry migrati
 
 See `plugin-examples/local-plugin` for a native surface, `plugin-examples/linear` for a complete
 attachment-source example, `plugin-examples/timeline-items` for timeline projection,
-`plugin-examples/catppuccin` for a theme, and `plugins/classic` for a theme that uses the optional
-fields.
+`plugin-examples/catppuccin` for a theme, `plugins/classic` for a theme that uses the optional
+fields, and `plugins/strata` for one that also docks its frame, frames its controls and declares
+depth.

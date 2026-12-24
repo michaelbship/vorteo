@@ -1,4 +1,4 @@
-import { expect, test } from "../support/fixtures";
+import { expect, test } from "@playwright/test";
 
 test("retired focus mode cannot hide workspace controls or split panes", async ({ page }, info) => {
   await page.setViewportSize({ width: 1800, height: 1000 });
@@ -20,7 +20,7 @@ test("retired focus mode cannot hide workspace controls or split panes", async (
     sessionStorage.setItem("focus-removal-seeded", "true");
   });
   await page.goto("/?demo=1");
-  const row = page.getByTestId("sidebar-workspace-row-vorteo-demo:demo-workspace-0-0");
+  const row = page.getByTestId("sidebar-workspace-thread-demo-agent-0");
   await expect(row).toBeVisible({ timeout: 30_000 });
   await row.click();
   const cards = page.getByTestId("workspace-supporting-cards");

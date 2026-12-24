@@ -5,7 +5,7 @@ import { Pressable, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
-import { X } from "lucide-react-native";
+import { Download, ExternalLink, ChevronLeft, ChevronRight, X } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { useAttachmentPreviewUrl } from "@/attachments/use-attachment-preview-url";
@@ -15,60 +15,141 @@ import { WindowChromeRootRegion } from "@/utils/desktop-window";
 import { ZoomableImage } from "@/components/zoomable-viewport/image";
 import type { ViewportSize } from "@/components/zoomable-viewport/geometry";
 import { useGlobalOverlayLayer } from "@/lib/overlay-root";
+import { downloadImage, openImage } from "./lightbox-file";
+import type { ZoomableViewportAction } from "./zoomable-viewport/types";
+
+export interface LightboxImage {
+  uri: string;
+  fileName: string;
+}
 
 export type ImageLightboxSource =
   | { type: "attachment"; metadata: AttachmentMetadata }
-  | { type: "uri"; uri: string; contentSize?: ViewportSize };
+  | { type: "uri"; uri: string; gallery?: LightboxImage[]; contentSize?: ViewportSize };
 
 interface AttachmentLightboxProps {
   source: ImageLightboxSource | null;
   onClose: () => void;
+  reviewAction?: ZoomableViewportAction;
 }
 
 const ModalRoot = isNative ? GestureHandlerRootView : View;
-const LIGHTBOX_FIT = { padding: SPACING[4], maxWidth: 960, maxHeight: 640 };
+const LIGHTBOX_FIT = { padding: SPACING[2] };
 
-export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps) {
-  const { t } = useTranslation();
+function resolveFileName(selected: LightboxImage | undefined, metadata: AttachmentMetadata | null) {
+  return selected?.fileName || metadata?.fileName || "image";
+}
+
+function useLightboxImage(source: ImageLightboxSource | null) {
   const metadata = source?.type === "attachment" ? source.metadata : null;
   const attachmentUrl = useAttachmentPreviewUrl(metadata);
-  const url = source?.type === "uri" ? source.uri : attachmentUrl;
-  const contentSize = source?.type === "uri" ? source.contentSize : undefined;
+  const direct = source?.type === "uri" ? source : null;
+  const gallery = direct?.gallery;
+  const [selection, setSelection] = useState<LightboxImage | null>(null);
+  const uri = direct?.uri ?? attachmentUrl;
+  const selected =
+    selection && gallery?.includes(selection)
+      ? selection
+      : gallery?.find((entry) => entry.uri === uri);
+  const url = selected?.uri ?? uri;
+  const fileName = resolveFileName(selected, metadata);
+
+  const navigate = useCallback(
+    (direction: number) => {
+      if (!gallery || !selected) return;
+      setSelection(
+        gallery[(gallery.indexOf(selected) + direction + gallery.length) % gallery.length],
+      );
+    },
+    [gallery, selected],
+  );
+  const multiple = Boolean(gallery && gallery.length > 1);
+  const contentSize = direct?.contentSize;
+  return { url, fileName, navigate, multiple, contentSize };
+}
+
+export function AttachmentLightbox({ source, onClose, reviewAction }: AttachmentLightboxProps) {
+  const { t } = useTranslation();
+  const { url, fileName, navigate, multiple, contentSize } = useLightboxImage(source);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [errored, setErrored] = useState(false);
   const modalLayer = useGlobalOverlayLayer("modal", source !== null);
 
   useEffect(() => {
+    setActionError(null);
     setErrored(false);
-  }, [metadata?.id, url]);
+  }, [url]);
 
   const handleOverlayKeyDown = useCallback(
     (event: KeyboardInputEvent) => {
-      if (event.key !== "Escape") return false;
+      const step = Number(event.key === "ArrowRight") - Number(event.key === "ArrowLeft");
+      if (event.key !== "Escape" && !(step && multiple)) return false;
       event.preventDefault();
       event.stopPropagation();
-      onClose();
+      if (step) navigate(step);
+      else onClose();
       return true;
     },
-    [onClose],
+    [multiple, navigate, onClose],
   );
   const setOverlayScope = useOverlayRegistration({
-    keys: ["Escape"],
+    keys: multiple ? ["Escape", "ArrowLeft", "ArrowRight"] : ["Escape"],
     active: source !== null,
     layer: modalLayer,
     onKeyDown: handleOverlayKeyDown,
   });
 
-  const actions = useMemo(
-    () => [
-      {
-        icon: X,
-        label: t("message.attachments.closeImage"),
-        onPress: onClose,
-        testID: "attachment-lightbox-close",
-      },
-    ],
-    [onClose, t],
-  );
+  const actions = useMemo(() => {
+    const buttons: ZoomableViewportAction[] = [];
+    if (multiple)
+      buttons.push(
+        {
+          icon: ChevronLeft,
+          label: "Previous image",
+          onPress: () => navigate(-1),
+          testID: "attachment-lightbox-previous",
+        },
+        {
+          icon: ChevronRight,
+          label: "Next image",
+          onPress: () => navigate(1),
+          testID: "attachment-lightbox-next",
+        },
+      );
+    if (url) {
+      buttons.push({
+        icon: Download,
+        label: isNative ? "Save or share image" : "Download image",
+        testID: "attachment-lightbox-download",
+        onPress: () => {
+          setActionError(null);
+          void downloadImage(url, fileName).catch(() =>
+            setActionError("Could not save this image."),
+          );
+        },
+      });
+      if (!isNative || /^https?:/i.test(url))
+        buttons.push({
+          icon: ExternalLink,
+          label: "Open in browser",
+          testID: "attachment-lightbox-browser",
+          onPress: () => {
+            setActionError(null);
+            void openImage(url, fileName).catch(() =>
+              setActionError("Could not open this image in a browser."),
+            );
+          },
+        });
+    }
+    if (reviewAction) buttons.push(reviewAction);
+    buttons.push({
+      icon: X,
+      label: t("message.attachments.closeImage"),
+      onPress: onClose,
+      testID: "attachment-lightbox-close",
+    });
+    return buttons;
+  }, [fileName, multiple, navigate, onClose, reviewAction, t, url]);
 
   const handleImageError = useCallback(() => setErrored(true), []);
 
@@ -98,6 +179,8 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
                   <Text style={styles.errorText}>{t("message.attachments.imageLoadFailed")}</Text>
                 ) : (
                   <ZoomableImage
+                    key={url}
+                    onSwipe={multiple ? navigate : undefined}
                     accessibilityLabel={t("composer.attachments.openImage")}
                     actions={actions}
                     contentSize={contentSize}
@@ -110,6 +193,11 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
                   />
                 )}
               </LightboxImageArea>
+              {actionError && (
+                <Text accessibilityRole="alert" style={styles.errorText}>
+                  {actionError}
+                </Text>
+              )}
             </View>
           </WindowChromeRootRegion>
         </SafeAreaProvider>

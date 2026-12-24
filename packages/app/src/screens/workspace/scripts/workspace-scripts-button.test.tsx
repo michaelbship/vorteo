@@ -481,13 +481,14 @@ describe("WorkspaceScriptsButton", () => {
     expect(startWorkspaceScriptMock).toHaveBeenCalledWith("workspace-1", "dev");
   });
 
-  it("keeps the trigger caret in split presentation", () => {
+  it("omits a split-button chevron when the whole trigger only opens the menu", () => {
     current = renderScripts([script({ scriptName: "dev" }), script({ scriptName: "build" })], {
       presentation: "split",
     });
 
     const trigger = document.querySelector('[data-testid="workspace-scripts-button"]');
-    expect(trigger?.querySelector('[data-icon="ChevronDown"]')).not.toBeNull();
+    expect(trigger?.querySelector('[data-icon="Play"]')).not.toBeNull();
+    expect(trigger?.querySelector('[data-icon="ChevronDown"]')).toBeNull();
   });
 
   it("persists the selected route for the host", () => {

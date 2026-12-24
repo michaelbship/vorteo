@@ -10,9 +10,12 @@ import { assertClientGatewayEdits } from "./gateway/gateway-entry.js";
 import { type SpeechSecretSite } from "@getpaseo/protocol/provider-secrets";
 import { writeAccountOrderMovesFile } from "./agent/account-order/moves-file.js";
 import { writePaidUsageFile } from "./agent/account-order/paid-usage-file.js";
+import { writeUsageRolloverFile } from "./agent/account-order/usage-rollover-file.js";
 import {
   UNSET_ACCOUNT_ORDER_MOVES,
   UNSET_PAID_USAGE,
+  UNSET_USAGE_ROLLOVER,
+  type UsageRolloverPatch,
 } from "@getpaseo/protocol/installation-settings";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import {
@@ -125,6 +128,8 @@ interface SupportedMutableConfigPatch {
   accountOrderMoves?: MutableDaemonConfig["accountOrderMoves"];
   /** Kept in memory and in its own file (paid-usage-file.ts); never merged into config.json. */
   paidUsage?: MutableDaemonConfig["paidUsage"];
+  /** Only the controls changed; merged into the current choice (pickUsageRolloverPatch). */
+  usageRollover?: UsageRolloverPatch;
   agentProfiles?: MutableDaemonConfig["agentProfiles"];
   sharedProviderPreferences?: MutableDaemonConfig["sharedProviderPreferences"];
   skills?: MutableDaemonConfig["skills"];
@@ -489,6 +494,32 @@ function pickPaidUsagePatch(patch: {
     : { paidUsage: { mode: paid.mode, accounts: { ...paid.accounts } } };
 }
 
+/** The rollover change as sent; it is merged into the current choice when it is applied. */
+function passUsageRolloverPatch(patch: {
+  usageRollover?: UsageRolloverPatch;
+}): SupportedMutableConfigPatch {
+  return patch.usageRollover === undefined ? {} : { usageRollover: { ...patch.usageRollover } };
+}
+
+/**
+ * "When a thread runs out of usage": only the controls the patch names change; the rest keep the
+ * value in force at this write, so two screens never overwrite each other's choice.
+ */
+function pickUsageRolloverPatch(
+  patch: { usageRollover?: UsageRolloverPatch },
+  current: MutableDaemonConfig["usageRollover"],
+): SupportedMutableConfigPatch {
+  const change = patch.usageRollover;
+  if (change === undefined) return {};
+  const base = current ?? UNSET_USAGE_ROLLOVER;
+  return {
+    usageRollover: {
+      nextModel: change.nextModel ?? base.nextModel,
+      gateways: change.gateways ?? base.gateways,
+    },
+  };
+}
+
 function pickProjectPolicies(patch: MutableDaemonConfigPatch): SupportedMutableConfigPatch {
   return patch.installationProjectPolicies === undefined
     ? {}
@@ -582,6 +613,7 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
     ...(patch.sharedProviderPreferences !== undefined
       ? { sharedProviderPreferences: patch.sharedProviderPreferences }
       : {}),
+    ...passUsageRolloverPatch(patch),
     ...pickPluginPatch(patch),
     ...pickAccountQuotaPolicyPatch(patch),
   };
@@ -719,6 +751,9 @@ export class DaemonConfigStore {
       paidUsage:
         initial.paidUsage ??
         (managedByCoordinator ? { mode: "wait", accounts: {} } : structuredClone(UNSET_PAID_USAGE)),
+      // Always present, so clients see this daemon follows the setting. Read at startup from
+      // usage-rollover.json (usage-rollover-file.ts); the daemon's own, under a coordinator too.
+      usageRollover: initial.usageRollover ?? structuredClone(UNSET_USAGE_ROLLOVER),
       relay: initial.relay ?? { enabled: true },
       ...this.readSpeech(this.lastKnownPersisted),
     });
@@ -1306,6 +1341,7 @@ export class DaemonConfigStore {
     Object.assign(merged, pickTimeZonePatch(parsedPatch));
     Object.assign(merged, pickAccountOrderMovesPatch(parsedPatch));
     Object.assign(merged, pickPaidUsagePatch(parsedPatch));
+    Object.assign(merged, pickUsageRolloverPatch(parsedPatch, this.current.usageRollover));
     Object.assign(merged, replacementProviderPreferences(parsedPatch));
     replaceAccountQuotaPolicy(merged, parsedPatch);
     const next = MutableDaemonConfigSchema.parse(
@@ -1341,8 +1377,12 @@ export class DaemonConfigStore {
         const previousPaidUsage = this.current.paidUsage;
         const paidUsageChanged =
           next.paidUsage !== undefined && !isEqualValue(next.paidUsage, previousPaidUsage);
+        const previousRollover = this.current.usageRollover;
+        const rolloverChanged =
+          next.usageRollover !== undefined && !isEqualValue(next.usageRollover, previousRollover);
         let movesWritten = false;
         let paidUsageWritten = false;
+        let rolloverWritten = false;
         try {
           // Inside the rollback: a failed setting write restores config.json too.
           if (movesChanged) {
@@ -1352,6 +1392,10 @@ export class DaemonConfigStore {
           if (paidUsageChanged) {
             paidUsageWritten = true;
             writePaidUsageFile(this.paseoHome, next.paidUsage!);
+          }
+          if (rolloverChanged) {
+            rolloverWritten = true;
+            writeUsageRolloverFile(this.paseoHome, next.usageRollover!);
           }
           this.applyReplacement(
             next,
@@ -1366,6 +1410,8 @@ export class DaemonConfigStore {
               writeAccountOrderMovesFile(this.paseoHome, previousMoves);
             if (previousPaidUsage && paidUsageWritten)
               writePaidUsageFile(this.paseoHome, previousPaidUsage);
+            if (previousRollover && rolloverWritten)
+              writeUsageRolloverFile(this.paseoHome, previousRollover);
           } catch (rollbackError) {
             throw new ConfigWriterError("uncertain", true, {
               cause: new AggregateError([error, rollbackError], "Configuration rollback failed"),
@@ -1424,6 +1470,7 @@ export class DaemonConfigStore {
         const desired = MutableDaemonConfigSchema.parse({
           ...resolved.mutable,
           providers: { ...this.registeredProviderDefaults, ...resolved.mutable.providers },
+          usageRollover: this.current.usageRollover,
           plugins: this.current.plugins,
           accountOrderMoves: this.current.accountOrderMoves,
           paidUsage: this.current.paidUsage,

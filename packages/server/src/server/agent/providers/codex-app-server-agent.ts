@@ -1,4 +1,12 @@
 import {
+  assertToolLessCodexCommand,
+  CODEX_TOOL_LESS_MIN_VERSION,
+  CODEX_TOOL_LESS_VERSION_REFUSAL,
+  TOOL_LESS_CODEX_DENIAL,
+  toolLessCodexArgs,
+  toolLessCodexConfig,
+} from "./codex/tool-less.js";
+import {
   factoryCodexArgs,
   factoryCodexConfig,
   factoryCodexThread,
@@ -20,6 +28,7 @@ import {
 } from "../private-acceptance-workspace.js";
 import {
   applySkillSnapshot,
+  replaceSessionSkillSnapshot,
   resolveSkillSnapshot,
   sessionSkillSnapshot,
   verifySkillSnapshot,
@@ -41,12 +50,15 @@ import {
 import type { SkillSnapshot } from "@getpaseo/protocol/skill-library";
 import type { QuotaObservation } from "@getpaseo/protocol/quota-governor";
 import {
+  codexSignInUnchanged,
   isCodexRefreshRejection,
   readCodexAuthGeneration,
   recordCodexRefreshRejection,
   type CodexAuthGeneration,
 } from "./codex/refresh-rejection.js";
+import { SIGN_IN_REQUIRED_CODE } from "../sign-in/signed-out-accounts.js";
 import { CodexLoginSession } from "./codex/login.js";
+import { CODEX_HELPER_FEATURES, codexHelperArgs, delegationDisabled } from "../program-helpers.js";
 import {
   getAgentStreamEventTurnId,
   type AgentPermissionAction,
@@ -89,6 +101,7 @@ import {
   type ResolveAgentDefaultModeInput,
 } from "../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../provider-session-import.js";
+import { hasInternalPaseoMcpServer } from "../runtime-mcp-config.js";
 import { ProviderQuotaExhaustedError } from "../quota-error.js";
 import { CodexResetCreditError, CodexResetCreditSession } from "./codex/reset-credits.js";
 import { CodexQuotaObservationSession } from "./codex/quota-observation.js";
@@ -214,6 +227,21 @@ function assertChildWithPipes(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === "object" && !Array.isArray(value);
+}
+
+function withCodexHelperSwitch(
+  config: Record<string, unknown>,
+  disabled: boolean,
+): Record<string, unknown> {
+  if (!disabled) return config;
+  const existing = isRecord(config.features) ? config.features : {};
+  return {
+    ...config,
+    features: {
+      ...existing,
+      ...Object.fromEntries(CODEX_HELPER_FEATURES.map((key) => [key, false])),
+    },
+  };
 }
 
 function isArchivedCodexThreadResumeError(error: unknown, threadId: string): boolean {
@@ -468,6 +496,22 @@ function shouldPromoteThreadResponseToAutoReview(params: {
     params.approvalPolicy === "on-request" &&
     params.sandbox === "workspace-write"
   );
+}
+
+function resolveInitialCodexMode(config: AgentSessionConfig): {
+  currentMode: string;
+  hasWorkflowModeOverride: boolean;
+} {
+  if (config.modeId !== undefined) {
+    validateCodexMode(config.modeId);
+  }
+  if (config.toolAccess === "none") {
+    return { currentMode: "read-only", hasWorkflowModeOverride: true };
+  }
+  return {
+    currentMode: config.modeId ?? DEFAULT_CODEX_MODE_ID,
+    hasWorkflowModeOverride: config.modeId !== undefined,
+  };
 }
 
 function validateCodexMode(modeId: string): void {
@@ -3748,6 +3792,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   } | null = null;
   private skillFilter: Array<{ path: string; enabled: boolean }> | null = null;
   private readonly skillCatalogPaths = new Map<SkillSnapshot["skills"][number], string>();
+  /** Skills changed under a thread without a recorded selection; the next listing skips the cache. */
+  private skillReloadPending = false;
   private cachedSkills: Array<{ name: string; description: string; path: string }> | null = null;
 
   private readonly usageSessionKey = randomUUID();
@@ -3785,11 +3831,9 @@ export class CodexAppServerAgentSession implements AgentSession {
       agentId: this.agentId,
     });
     this.assertFactorySessionLaunch(config, ephemeral);
-    if (config.modeId !== undefined) {
-      validateCodexMode(config.modeId);
-    }
-    this.hasWorkflowModeOverride = config.modeId !== undefined;
-    this.currentMode = config.modeId ?? DEFAULT_CODEX_MODE_ID;
+    const initialMode = resolveInitialCodexMode(config);
+    this.hasWorkflowModeOverride = initialMode.hasWorkflowModeOverride;
+    this.currentMode = initialMode.currentMode;
     this.providerOptions =
       validateProviderOptions("codex", CodexProviderOptionsSchema, config.providerOptions) ?? {};
     this.goalState = new CodexGoals({
@@ -3797,8 +3841,12 @@ export class CodexAppServerAgentSession implements AgentSession {
         if (!this.client) throw new Error("Codex session is not connected");
         return this.client.request(method, params);
       },
-      onChange: (state) =>
-        this.emitEvent({ type: "goal_changed", provider: CODEX_PROVIDER, state }),
+      onChange: (state) => {
+        // A native goal persists the rollout even if the first turn has yet to start.
+        if (state.status === "ready" && state.goal)
+          this.markCurrentThreadSaved(state.goal.threadId);
+        this.emitEvent({ type: "goal_changed", provider: CODEX_PROVIDER, state });
+      },
     });
     this.goals = this.goalsEnabled
       ? {
@@ -3845,7 +3893,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       serviceTiers: this.currentServiceTiers(),
       serviceTier: this.serviceTier ?? "default",
       planModeEnabled: this.planModeEnabled,
-      planModeAvailable: this.hasPlanCollaborationMode(),
+      planModeAvailable: this.config.toolAccess !== "none" && this.hasPlanCollaborationMode(),
       chromeAvailable: this.chromeAllowed() && isChromeAvailableForCodex(),
       chromeEnabled: this.chromeEnabled(),
     });
@@ -3897,6 +3945,9 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private async establishConnection(): Promise<void> {
+    // Reading runtime info can allocate a thread before its first turn. Its ID
+    // belongs only to the previous process until Codex writes a rollout.
+    this.currentThreadId = this.savedCurrentThreadId();
     this.verifiedQuotaThreads.clear();
     this.verifiedFactoryThreads.clear();
     this.skillCatalogPaths.clear();
@@ -3929,17 +3980,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         await client.request("initialize", buildCodexAppServerInitializeParams()),
       );
       this.threadRollbackAvailable = this.verifiedThreadRollback(initialized?.userAgent);
-      const snapshot = sessionSkillSnapshot(this.config);
-      if (!snapshot) await verifySkillSnapshot(this.config);
-      if (
-        snapshot &&
-        (typeof initialized?.userAgent !== "string" ||
-          !codexVersionAtLeast(initialized.userAgent, [0, 159, 2]))
-      ) {
-        throw new Error(
-          "Restricted skill profiles require Codex 0.159.2 or later. Update this provider or use inherited defaults.",
-        );
-      }
+      await this.verifyConnectionSkills(initialized?.userAgent);
       client.notify("initialized", {});
 
       if (this.quotaGovernance) await this.verifyGovernedConnection(client);
@@ -3977,6 +4018,27 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
+  private async verifyConnectionSkills(userAgent: unknown): Promise<void> {
+    if (this.config.toolAccess === "none") {
+      if (
+        typeof userAgent !== "string" ||
+        !codexVersionAtLeast(userAgent, CODEX_TOOL_LESS_MIN_VERSION)
+      )
+        throw new Error(CODEX_TOOL_LESS_VERSION_REFUSAL);
+      return;
+    }
+    const snapshot = sessionSkillSnapshot(this.config);
+    if (!snapshot) await verifySkillSnapshot(this.config);
+    if (
+      snapshot &&
+      (typeof userAgent !== "string" || !codexVersionAtLeast(userAgent, [0, 159, 2]))
+    ) {
+      throw new Error(
+        "Restricted skill profiles require Codex 0.159.2 or later. Update this provider or use inherited defaults.",
+      );
+    }
+  }
+
   private verifiedThreadRollback(userAgent: unknown): boolean {
     if (!this.config.factoryCodexBoundary) return codexServerHasThreadRollback(userAgent);
     const product = typeof userAgent === "string" ? userAgent.trim().split(/\s+/u)[0] : undefined;
@@ -3989,7 +4051,10 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private async loadOpeningDefaults(): Promise<void> {
     if (this.config.factoryCodexBoundary) {
-      if (sessionSkillSnapshot(this.config)) await this.loadSkills();
+      if (this.needsSkillReload()) await this.loadSkills();
+      return;
+    }
+    if (this.config.toolAccess === "none") {
       return;
     }
     await this.loadResolvedWorkspaceWrite();
@@ -4188,15 +4253,37 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.refreshResolvedCollaborationMode();
   }
 
+  /** The client to list skills with; none for a thread without tools. */
+  private skillsClient(): CodexAppServerClient | null {
+    return this.config.toolAccess === "none" ? null : this.client;
+  }
+
+  private needsSkillReload(): boolean {
+    return (
+      this.config.toolAccess !== "none" &&
+      (Boolean(sessionSkillSnapshot(this.config)) || this.skillReloadPending)
+    );
+  }
+
+  private async fetchSkillCatalog(
+    client: CodexAppServerClient,
+  ): Promise<Record<string, unknown> | undefined> {
+    const reloadRequested = this.skillReloadPending;
+    const response = toObjectRecord(
+      await client.request("skills/list", {
+        cwds: [this.config.cwd],
+        forceReload: Boolean(sessionSkillSnapshot(this.config)) || reloadRequested,
+      }),
+    );
+    if (reloadRequested) this.skillReloadPending = false;
+    return response;
+  }
+
   private async loadSkills(): Promise<void> {
-    if (!this.client) return;
+    const client = this.skillsClient();
+    if (!client) return;
     try {
-      const response = toObjectRecord(
-        await this.client.request("skills/list", {
-          cwds: [this.config.cwd],
-          forceReload: Boolean(sessionSkillSnapshot(this.config)),
-        }),
-      );
+      const response = await this.fetchSkillCatalog(client);
       const entries = Array.isArray(response?.data) ? response.data : [];
       const allSkills: unknown[] = [];
       let catalogIncomplete = !Array.isArray(response?.data);
@@ -4352,6 +4439,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   private applyFeatureValue(featureId: "plan_mode", value: boolean): void {
     if (value && this.config.factoryCodexBoundary)
       throw new Error("Factory Codex cannot leave Default collaboration mode.");
+    if (value && this.config.toolAccess === "none")
+      throw new Error("Plan mode is not available in a thread without tools.");
     this.config.featureValues = { ...this.config.featureValues, [featureId]: value };
     this.planModeEnabled = value;
     this.refreshResolvedCollaborationMode();
@@ -4361,8 +4450,17 @@ export class CodexAppServerAgentSession implements AgentSession {
   // Codex reads MCP servers when it loads a thread, so a change takes effect when the next turn
   // starts a fresh app-server and resumes the same thread with the new configuration.
   private applyChromeFeature(enabled: boolean): void {
-    if (enabled && (this.config.factoryCodexBoundary || !this.chromeAllowed())) {
-      throw new Error("Chrome is not available to quota-managed workers.");
+    if (
+      enabled &&
+      (this.config.factoryCodexBoundary ||
+        this.config.toolAccess === "none" ||
+        !this.chromeAllowed())
+    ) {
+      throw new Error(
+        this.config.toolAccess === "none"
+          ? "Chrome is not available in a thread without tools."
+          : "Chrome is not available to quota-managed workers.",
+      );
     }
     if (enabled && !isChromeAvailableForCodex()) {
       throw new Error("Google Chrome is not installed on this machine.");
@@ -4377,11 +4475,12 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private chromeEnabled(): boolean {
+    if (this.config.toolAccess === "none") return false;
     return this.config.featureValues?.[CODEX_CHROME_FEATURE_ID] === true;
   }
 
   private chromeAllowed(): boolean {
-    return !this.quotaGovernance?.processCustody;
+    return this.config.toolAccess !== "none" && !this.quotaGovernance?.processCustody;
   }
 
   private rememberPlanResult(item: ToolCallTimelineItem): void {
@@ -4542,7 +4641,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private async readThreadHistory(
     client: CodexAppServerClientLike | null,
   ): Promise<CodexThreadHistory> {
-    if (!client || !this.currentThreadId) {
+    if (!client || !this.currentThreadId || !this.savedCurrentThreadId()) {
       return { timeline: [], providerSubagentEvents: [] };
     }
     const { timeline, subAgentRoutes } = await loadCodexThreadHistoryTimeline({
@@ -4693,6 +4792,18 @@ export class CodexAppServerAgentSession implements AgentSession {
     Object.assign(params, factoryCodexThread(boundary, this.config.cwd));
   }
 
+  private applyToolLessThreadSettings(
+    params: Record<string, unknown>,
+    codexConfig: Record<string, unknown> | null | undefined,
+  ): void {
+    if (this.config.factoryCodexBoundary || this.config.toolAccess !== "none") return;
+    delete params.permissions;
+    params.sandbox = "read-only";
+    params.approvalPolicy = "on-request";
+    params.approvalsReviewer = "user";
+    params.config = codexConfig ?? toolLessCodexConfig();
+  }
+
   private loadedThreadVerified(threadId: string): boolean {
     if (this.config.factoryCodexBoundary) return this.verifiedFactoryThreads.has(threadId);
     return !this.quotaGovernance || this.verifiedQuotaThreads.has(threadId);
@@ -4727,6 +4838,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       params.config = codexConfig;
     }
     this.applyFactoryThreadSettings(params);
+    this.applyToolLessThreadSettings(params, codexConfig);
     try {
       const loaded = toObjectRecord(await this.client.request("thread/loaded/list", {}));
       const ids = Array.isArray(loaded?.data) ? loaded.data : [];
@@ -4814,6 +4926,9 @@ export class CodexAppServerAgentSession implements AgentSession {
   private async resolveSlashCommandInvocation(
     prompt: AgentPromptInput,
   ): Promise<{ commandName: string; args?: string } | null> {
+    if (this.config.toolAccess === "none") {
+      return null;
+    }
     if (this.deps.resolveSlashCommandInvocation) {
       return this.deps.resolveSlashCommandInvocation(prompt);
     }
@@ -4840,6 +4955,9 @@ export class CodexAppServerAgentSession implements AgentSession {
     commandName: string,
     args?: string,
   ): Promise<CodexPromptInput> {
+    if (this.config.toolAccess === "none") {
+      return args ? `/${commandName} ${args}` : `/${commandName}`;
+    }
     if (commandName.startsWith("prompts:")) {
       const promptName = commandName.slice("prompts:".length);
       const promptPath = path.join(this.codexHome, "prompts", `${promptName}.md`);
@@ -4929,6 +5047,13 @@ export class CodexAppServerAgentSession implements AgentSession {
         delete params.sandboxPolicy;
       }
       Object.assign(params, factoryCodexTurn(this.config.factoryCodexBoundary, this.config.cwd));
+    } else if (this.config.toolAccess === "none") {
+      delete params.collaborationMode;
+      delete params.permissions;
+      params.approvalPolicy = "on-request";
+      params.approvalsReviewer = "user";
+      params.sandboxPolicy = { type: "readOnly", networkAccess: false };
+      params.config = this.buildCodexInnerConfig();
     }
     return {
       params,
@@ -5153,7 +5278,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         throw new Error("Codex client not initialized");
       }
 
-      if (sessionSkillSnapshot(this.config)) await this.loadSkills();
+      if (this.needsSkillReload()) await this.loadSkills();
       const effectivePrompt = await this.prepareOpeningPrompt(prompt);
 
       if (this.currentThreadId) {
@@ -5391,6 +5516,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   async setMode(modeId: string): Promise<void | AgentProviderNotice> {
     if (this.config.factoryCodexBoundary && modeId !== DEFAULT_CODEX_MODE_ID)
       throw new Error("Factory Codex cannot change its permission mode.");
+    if (this.config.toolAccess === "none" && modeId !== "read-only")
+      throw new Error("A thread without tools cannot change its Codex permission mode.");
     validateCodexMode(modeId);
     if (this.quotaAdmissionGuard && modeId === "auto-review") {
       throw new Error("Native automatic review is unavailable for quota-governed sessions.");
@@ -5418,6 +5545,21 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.reconcileServiceTier();
     this.refreshResolvedCollaborationMode();
     this.cachedRuntimeInfo = null;
+  }
+
+  /**
+   * A thread with a recorded selection lists its skills again before every turn, so the refreshed
+   * selection applies from the next turn. Without one, the next turn's listing skips Codex's cache.
+   */
+  async refreshSkills(selection: SkillSnapshot | null): Promise<void> {
+    if (this.config.toolAccess === "none") return;
+    if (!selection) {
+      this.skillReloadPending = true;
+      return;
+    }
+    replaceSessionSkillSnapshot(this.config, selection);
+    // The next listing is checked against the refreshed selection instead of the launch one.
+    this.skillCatalogPaths.clear();
   }
 
   async setThinkingOption(thinkingOptionId: string | null): Promise<void | AgentProviderNotice> {
@@ -5468,10 +5610,20 @@ export class CodexAppServerAgentSession implements AgentSession {
     return [...this.pendingPermissions.values(), ...this.asyncQuestions.pending()];
   }
 
+  private coerceToolLessPermissionResponse(
+    response: AgentPermissionResponse,
+  ): AgentPermissionResponse {
+    if (this.config.toolAccess === "none" && response.behavior === "allow") {
+      return { behavior: "deny", message: TOOL_LESS_CODEX_DENIAL };
+    }
+    return response;
+  }
+
   async respondToPermission(
     requestId: string,
-    response: AgentPermissionResponse,
+    rawResponse: AgentPermissionResponse,
   ): Promise<AgentPermissionResult | void> {
+    const response = this.coerceToolLessPermissionResponse(rawResponse);
     if (this.asyncQuestions.hasPending(requestId)) {
       return this.respondToAsyncQuestion(requestId, response);
     }
@@ -5827,6 +5979,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         model: this.config.model ?? null,
         thinkingOptionId,
         toolPolicy: this.config.toolPolicy,
+        ...(this.config.toolAccess === "none" ? { toolAccess: "none" as const } : {}),
         systemPrompt: this.config.systemPrompt,
         mcpServers: this.config.mcpServers,
         asyncQuestions: this.asyncQuestions.serialize(),
@@ -6156,6 +6309,9 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   async listCommands(): Promise<AgentSlashCommand[]> {
+    if (this.config.toolAccess === "none") {
+      return [];
+    }
     const prompts = await listCodexCustomPrompts(this.codexHome);
     if (this.connectionState === "disconnected") {
       await this.connect();
@@ -6416,6 +6572,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     const responseApprovalsReviewer =
       typeof response?.approvalsReviewer === "string" ? response.approvalsReviewer : undefined;
     if (
+      this.config.toolAccess !== "none" &&
       shouldPromoteThreadResponseToAutoReview({
         approvalsReviewer: responseApprovalsReviewer,
         approvalPolicy: approvalPolicy ?? String(this.providerOptions.approval_policy ?? ""),
@@ -6466,10 +6623,19 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (this.quotaGovernance) params.approvalsReviewer = "user";
     this.applyGovernedPermissionProfile(params);
     this.applyFactoryThreadSettings(params);
+    if (!this.config.factoryCodexBoundary && this.config.toolAccess === "none") {
+      delete params.permissions;
+      params.approvalPolicy = "on-request";
+      params.sandbox = "read-only";
+      params.approvalsReviewer = "user";
+      params.config = innerConfig ?? toolLessCodexConfig();
+      return { params, approvalPolicy: "on-request", sandbox: "read-only" };
+    }
     return { params, approvalPolicy, sandbox };
   }
 
   private buildCodexMcpServers(): Record<string, CodexMcpServerConfig> | undefined {
+    if (this.config.toolAccess === "none") return undefined;
     const chrome = this.chromeEnabled() && this.chromeAllowed();
     if (!this.config.mcpServers && !chrome) return undefined;
     const mcpServers: Record<string, CodexMcpServerConfig> = {};
@@ -6483,14 +6649,19 @@ export class CodexAppServerAgentSession implements AgentSession {
   private buildCodexInnerConfig(): Record<string, unknown> | null {
     if (this.config.factoryCodexBoundary)
       return factoryCodexConfig(this.config.factoryCodexBoundary);
-    const innerConfig: Record<string, unknown> = {};
-    Object.assign(innerConfig, this.providerOptions);
-    if (this.deps.customCodexConfig) {
-      Object.assign(innerConfig, this.deps.customCodexConfig);
+    const innerConfig: Record<string, unknown> = {
+      ...this.providerOptions,
+      ...this.deps.customCodexConfig,
+    };
+    if (this.config.toolAccess === "none") {
+      return toolLessCodexConfig(innerConfig);
     }
     const mcpServers = this.buildCodexMcpServers();
     if (mcpServers) innerConfig.mcp_servers = mcpServers;
-    const configured = applyCodexToolPolicy(innerConfig, this.config.toolPolicy);
+    const configured = withCodexHelperSwitch(
+      applyCodexToolPolicy(innerConfig, this.config.toolPolicy),
+      delegationDisabled(this.config),
+    );
     if (this.quotaGovernance?.processCustody) {
       // Worker candidates and provider overrides cannot add native tools or
       // weaken the startup boundary through per-thread configuration.
@@ -6537,6 +6708,13 @@ export class CodexAppServerAgentSession implements AgentSession {
         goals: false,
         multi_agent: false,
         multi_agent_v2: false,
+      };
+    }
+    if (hasInternalPaseoMcpServer(this.config)) {
+      delete configured["features.default_mode_request_user_input"];
+      configured.features = {
+        ...toObjectRecord(configured.features),
+        default_mode_request_user_input: false,
       };
     }
     if (this.skillFilter) {
@@ -6586,7 +6764,16 @@ export class CodexAppServerAgentSession implements AgentSession {
     ) {
       // Capture the generation before this asynchronous write or any later turn starts.
       const message = isCodexRefreshRejection(event.error) ? event.error : event.diagnostic;
-      void this.recordRefreshRejection(message, this.turnAuthGeneration);
+      const generation = this.turnAuthGeneration;
+      void this.recordRefreshRejection(message, generation);
+      // The daemon holds the account's other work only while the refused sign-in is still the
+      // stored one. Reconnected since the turn began, or no generation to compare (a Factory
+      // boundary session): the failure stands, uncoded, and the usage check is the evidence.
+      const stillRefused = generation !== null && codexSignInUnchanged(this.codexHome, generation);
+      this.notifySubscribers(
+        stillRefused ? { ...event, code: event.code ?? SIGN_IN_REQUIRED_CODE } : event,
+      );
+      return;
     }
     this.notifySubscribers(event);
   }
@@ -8361,6 +8548,9 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private handleCommandApprovalRequest(params: unknown): Promise<unknown> {
+    if (this.config.toolAccess === "none") {
+      return Promise.resolve({ decision: "decline" });
+    }
     const parsed = z
       .object({
         itemId: z.string(),
@@ -8414,6 +8604,9 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private async handleFileChangeApprovalRequest(params: unknown): Promise<unknown> {
+    if (this.config.toolAccess === "none") {
+      return { decision: "decline" };
+    }
     await this.pendingNotifications;
     const parsed = z
       .object({
@@ -8457,6 +8650,9 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private handleToolApprovalRequest(params: unknown): Promise<unknown> {
+    if (this.config.toolAccess === "none") {
+      return Promise.resolve({ answers: {} });
+    }
     const parsed = z
       .object({
         itemId: z.string(),
@@ -8465,8 +8661,23 @@ export class CodexAppServerAgentSession implements AgentSession {
         questions: z.array(z.unknown()),
       })
       .parse(params);
-    const requestId = `permission-${parsed.itemId}`;
     const questions = normalizeCodexQuestionPrompts(parsed.questions);
+    if (hasInternalPaseoMcpServer(this.config)) {
+      const redirectMessage =
+        "Use the Paseo update_questions MCP tool instead of request_user_input so your question appears in Open questions.";
+      this.emitEvent({
+        type: "timeline",
+        provider: CODEX_PROVIDER,
+        item: mapCodexQuestionRequestToToolCall({
+          callId: parsed.itemId,
+          questions,
+          status: "failed",
+          error: { message: redirectMessage },
+        }),
+      });
+      return Promise.reject(new Error(redirectMessage));
+    }
+    const requestId = `permission-${parsed.itemId}`;
     const request: AgentPermissionRequest = {
       id: requestId,
       provider: CODEX_PROVIDER,
@@ -8508,6 +8719,9 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private handleMcpElicitationRequest(params: unknown, serverRequestId: number): Promise<unknown> {
+    if (this.config.toolAccess === "none") {
+      return Promise.resolve({ action: "decline", content: null, _meta: null });
+    }
     const parsed = z
       .object({
         threadId: z.string(),
@@ -8679,25 +8893,23 @@ export class CodexAppServerAgentClient implements AgentClient {
     return { launchPrefix, args: [...launchPrefix.args, "app-server"] };
   }
 
-  private async spawnAppServer(
-    launchEnv?: Record<string, string>,
+  private appendCodexSpawnPolicyArgs(
+    args: string[],
     options?: {
-      environment?: Record<string, string>;
       goalsEnabled?: boolean;
-      agentId?: string;
       quotaGoverned?: boolean;
       workerCwd?: string;
-      processCwd?: string;
       processCustody?: QuotaGovernedSessionInput["processCustody"];
       factoryBoundary?: FactoryCodexBoundary;
-      factoryOpening?: FactoryCodexOpening;
+      toolLess?: boolean;
+      helpersDisabled?: boolean;
     },
-  ): Promise<ChildProcessWithoutNullStreams> {
-    const { launchPrefix, args } = await this.nativeStartCommand(
-      options?.factoryBoundary,
-      options?.factoryOpening,
-    );
-    if (options?.goalsEnabled) {
+  ): void {
+    if (options?.toolLess && !options?.factoryBoundary) {
+      assertToolLessCodexCommand(this.runtimeSettings);
+      args.push(...toolLessCodexArgs());
+    }
+    if (options?.goalsEnabled && !options?.toolLess) {
       args.push("--enable", "goals");
     }
     if (options?.quotaGoverned) {
@@ -8711,6 +8923,8 @@ export class CodexAppServerAgentClient implements AgentClient {
         "-c",
         'approvals_reviewer="user"',
       );
+    } else if (!options?.toolLess) {
+      args.push(...codexHelperArgs(options));
     }
     if (options?.processCustody) {
       for (const feature of QUOTA_WORKER_DISABLED_FEATURES) args.push("--disable", feature);
@@ -8725,6 +8939,29 @@ export class CodexAppServerAgentClient implements AgentClient {
         'web_search="disabled"',
       );
     }
+  }
+
+  private async spawnAppServer(
+    launchEnv?: Record<string, string>,
+    options?: {
+      environment?: Record<string, string>;
+      goalsEnabled?: boolean;
+      agentId?: string;
+      quotaGoverned?: boolean;
+      workerCwd?: string;
+      processCwd?: string;
+      processCustody?: QuotaGovernedSessionInput["processCustody"];
+      factoryBoundary?: FactoryCodexBoundary;
+      factoryOpening?: FactoryCodexOpening;
+      toolLess?: boolean;
+      helpersDisabled?: boolean;
+    },
+  ): Promise<ChildProcessWithoutNullStreams> {
+    const { launchPrefix, args } = await this.nativeStartCommand(
+      options?.factoryBoundary,
+      options?.factoryOpening,
+    );
+    this.appendCodexSpawnPolicyArgs(args, options);
     this.logger.trace(
       {
         agentId: options?.agentId,
@@ -8850,8 +9087,9 @@ export class CodexAppServerAgentClient implements AgentClient {
     }
     const sessionConfig: AgentSessionConfig = { ...config, provider: CODEX_PROVIDER };
     const boundary = sessionConfig.factoryCodexBoundary;
-    const goalsEnabled = !boundary && (await this.resolveGoalsEnabled());
-    const autoReviewEnabled = !boundary && (await this.resolveAutoReviewEnabled());
+    const toolLess = sessionConfig.toolAccess === "none";
+    const goalsEnabled = !boundary && !toolLess && (await this.resolveGoalsEnabled());
+    const autoReviewEnabled = !boundary && !toolLess && (await this.resolveAutoReviewEnabled());
     const factoryOpening = await this.openFactoryCodex(sessionConfig, launchContext?.agentId);
     const environment =
       factoryOpening?.environment ??
@@ -8867,6 +9105,8 @@ export class CodexAppServerAgentClient implements AgentClient {
           environment,
           factoryBoundary: boundary,
           factoryOpening,
+          toolLess,
+          helpersDisabled: delegationDisabled(sessionConfig),
         }),
       this.openingSessionDeps(launchContext?.env, environment, factoryOpening),
       options?.persistSession === false,
@@ -8877,6 +9117,19 @@ export class CodexAppServerAgentClient implements AgentClient {
     );
     await session.connect();
     return session;
+  }
+
+  private async resolveSessionFeatureFlags(config: AgentSessionConfig): Promise<{
+    goalsEnabled: boolean;
+    autoReviewEnabled: boolean;
+  }> {
+    if (config.factoryCodexBoundary || config.toolAccess === "none") {
+      return { goalsEnabled: false, autoReviewEnabled: false };
+    }
+    return {
+      goalsEnabled: await this.resolveGoalsEnabled(),
+      autoReviewEnabled: await this.resolveAutoReviewEnabled(),
+    };
   }
 
   async resumeSession(
@@ -8900,8 +9153,7 @@ export class CodexAppServerAgentClient implements AgentClient {
     }
     this.restoreFactoryBoundary(handle.metadata, merged, overrides);
     const boundary = merged.factoryCodexBoundary;
-    const goalsEnabled = !boundary && (await this.resolveGoalsEnabled());
-    const autoReviewEnabled = !boundary && (await this.resolveAutoReviewEnabled());
+    const { goalsEnabled, autoReviewEnabled } = await this.resolveSessionFeatureFlags(merged);
     const factoryOpening = await this.openFactoryCodex(merged, launchContext?.agentId, {
       identity: handle.metadata?.factoryAccountIdentity,
     });
@@ -8919,6 +9171,8 @@ export class CodexAppServerAgentClient implements AgentClient {
           environment,
           factoryBoundary: boundary,
           factoryOpening,
+          toolLess: merged.toolAccess === "none",
+          helpersDisabled: delegationDisabled(merged),
         }),
       this.openingSessionDeps(launchContext?.env, environment, factoryOpening),
       false,
@@ -8936,6 +9190,9 @@ export class CodexAppServerAgentClient implements AgentClient {
     config: AgentSessionConfig,
     overrides: Partial<AgentSessionConfig> | undefined,
   ): void {
+    if (metadata?.toolAccess === "none") {
+      config.toolAccess = "none";
+    }
     const stored = metadata?.factoryCodexBoundary;
     if (stored === "checkout-write" || stored === "no-tool-effects") {
       if (overrides?.factoryCodexBoundary && overrides.factoryCodexBoundary !== stored)

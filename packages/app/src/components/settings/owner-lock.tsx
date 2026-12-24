@@ -386,6 +386,39 @@ function PeekPreview({ title, children }: { title: string; children: ReactNode }
   );
 }
 
+/**
+ * Says at the top of a page that its settings need the owner, with the way to unlock. Draws
+ * nothing once unlocked, and nothing where the installation has no owner lock.
+ */
+export function OwnerLockNotice() {
+  const access = useOwnerAccess();
+  const [open, setOpen] = useState(false);
+  const openDialog = useCallback(() => setOpen(true), []);
+  const closeDialog = useCallback(() => setOpen(false), []);
+  if (access.status !== "locked") return null;
+  return (
+    <View style={settingsStyles.section} testID="owner-lock-notice">
+      <SettingsCard>
+        <SettingsRow
+          label="Settings are locked"
+          hint="These settings belong to the installation's owner. Unlock with the owner password to change anything on this page."
+        >
+          <Button
+            variant="outline"
+            size="sm"
+            leftIcon={LockIcon}
+            onPress={openDialog}
+            testID="installation-owner-unlock"
+          >
+            Unlock
+          </Button>
+        </SettingsRow>
+      </SettingsCard>
+      <OwnerUnlockDialog visible={open} onClose={closeDialog} />
+    </View>
+  );
+}
+
 /** Safe default for panes whose children start owner queries on mount. */
 export function OwnerSettingsGate({
   title,
@@ -534,7 +567,7 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.foregroundMuted,
   },
   segmentPressed: { backgroundColor: theme.colors.surface3 },
-  segmentHover: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  segmentHover: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   segmentDisabled: { opacity: 0.5 },
   segmentLabel: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   segmentLabelChecked: { color: theme.colors.foreground, fontWeight: theme.fontWeight.medium },

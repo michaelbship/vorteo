@@ -2,6 +2,7 @@ import { X } from "lucide-react-native";
 import { createContext, useContext, useCallback, useMemo, type ReactNode } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { CARD_NO_SHADOW } from "@/styles/depth";
 import type { Theme } from "@/styles/theme";
 import { LinkedText } from "@/components/ui/linked-text";
 import { isWeb } from "@/constants/platform";
@@ -194,10 +195,10 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[3],
     backgroundColor: theme.colors.surface2,
     borderWidth: 1,
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.appearance ? theme.colors.popoverBorder : theme.colors.borderAccent,
     borderRadius: 12,
     marginBottom: 8,
-    ...theme.shadow.md,
+    ...(theme.appearance ? CARD_NO_SHADOW : theme.shadow.md),
   },
   floatingError: { borderColor: theme.colors.destructive },
   container: {

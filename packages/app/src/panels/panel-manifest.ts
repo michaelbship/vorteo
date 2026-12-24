@@ -102,8 +102,8 @@ const manifests = {
   },
   files: {
     kind: "files",
-    supportedHosts: ["explorer"],
-    showCloseButton: false,
+    supportedHosts: ["main"],
+    showCloseButton: true,
     singleton: true,
     compactSheet: { openAsTab: false, preferSheet: true },
     resourceKey: () => "files",

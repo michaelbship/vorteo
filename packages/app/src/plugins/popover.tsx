@@ -39,7 +39,17 @@ export function PluginEnvironmentProvider({
 
 type PluginPopoverSurfaceProps = Pick<
   MenuSurfaceProps,
-  "children" | "pages" | "sheetTitle" | "sheetTrailing" | "side" | "align" | "offset" | "testID"
+  | "children"
+  | "pages"
+  | "sheetTitle"
+  | "sheetTrailing"
+  | "side"
+  | "align"
+  | "offset"
+  | "testID"
+  | "minWidth"
+  | "maxWidth"
+  | "maxHeight"
 >;
 
 /**
@@ -47,7 +57,16 @@ type PluginPopoverSurfaceProps = Pick<
  * sheet on compact ones when the enclosing `MenuRoot` uses `compactMode="sheet"`.
  */
 export function PluginPopoverSurface(props: PluginPopoverSurfaceProps) {
-  return <MenuSurface {...props} minWidth={280} maxWidth={420} maxHeight={440} scrollable />;
+  const { minWidth = 280, maxWidth = 420, maxHeight = 440, ...rest } = props;
+  return (
+    <MenuSurface
+      {...rest}
+      minWidth={minWidth}
+      maxWidth={maxWidth}
+      maxHeight={maxHeight}
+      scrollable
+    />
+  );
 }
 
 export function PluginPopoverContent({ children }: { children: ReactNode }) {

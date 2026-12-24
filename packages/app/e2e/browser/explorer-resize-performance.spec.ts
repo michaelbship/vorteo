@@ -5,6 +5,7 @@ import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-
 interface DragMeasurement {
   observer: MutationObserver;
   stylesheetMutations: number;
+  restoreSheet: () => void;
 }
 
 declare global {
@@ -27,12 +28,42 @@ async function beginResizeMeasurement(page: Page): Promise<void> {
     const stylesheet = document.getElementById("unistyles-web");
     if (!stylesheet) throw new Error("Shared stylesheet is missing");
     globalThis.__PASEO_RESET_RENDER_PROFILE__!();
+    const sheet = (stylesheet as HTMLStyleElement).sheet;
+    const originalInsertRule = sheet?.insertRule.bind(sheet);
+    const originalDeleteRule = sheet?.deleteRule.bind(sheet);
+    const hadOwnInsertRule = sheet ? Object.hasOwn(sheet, "insertRule") : false;
+    const hadOwnDeleteRule = sheet ? Object.hasOwn(sheet, "deleteRule") : false;
+    const ownInsertRule = hadOwnInsertRule ? sheet?.insertRule : undefined;
+    const ownDeleteRule = hadOwnDeleteRule ? sheet?.deleteRule : undefined;
     const measurement: DragMeasurement = {
       stylesheetMutations: 0,
       observer: new MutationObserver((records) => {
         measurement.stylesheetMutations += records.length;
       }),
+      restoreSheet: () => {
+        if (!sheet) return;
+        if (hadOwnInsertRule && ownInsertRule) {
+          sheet.insertRule = ownInsertRule;
+        } else {
+          delete (sheet as Partial<CSSStyleSheet>).insertRule;
+        }
+        if (hadOwnDeleteRule && ownDeleteRule) {
+          sheet.deleteRule = ownDeleteRule;
+        } else {
+          delete (sheet as Partial<CSSStyleSheet>).deleteRule;
+        }
+      },
     };
+    if (sheet && originalInsertRule && originalDeleteRule) {
+      sheet.insertRule = (...args: Parameters<CSSStyleSheet["insertRule"]>) => {
+        measurement.stylesheetMutations += 1;
+        return originalInsertRule(...args);
+      };
+      sheet.deleteRule = (...args: Parameters<CSSStyleSheet["deleteRule"]>) => {
+        measurement.stylesheetMutations += 1;
+        return originalDeleteRule(...args);
+      };
+    }
     measurement.observer.observe(stylesheet, {
       childList: true,
       subtree: true,
@@ -64,6 +95,7 @@ async function previewExplorerResize(page: Page, distance: number) {
   const measurement = await page.evaluate(() => {
     const state = window.__PASEO_EXPLORER_DRAG_MEASUREMENT__!;
     state.observer.disconnect();
+    state.restoreSheet();
     return {
       stylesheetMutations: state.stylesheetMutations,
       paneRenders: Object.entries(globalThis.__PASEO_RENDER_PROFILE_REASONS__ ?? {})

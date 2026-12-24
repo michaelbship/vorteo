@@ -88,6 +88,8 @@ export const PERMISSION_MODE_TABLE: readonly ModeRow[] = [
   { provider: "omp", mode: "ask", tier: "attended" },                    // always-ask: write and exec prompt.
   { provider: "omp", mode: "write", tier: "unresolved" },                // "writes require approval"; exec behaviour unverified.
   { provider: "omp", mode: "full", tier: "unattended" },                 // yolo.
+  // Antigravity: ACP autoAcceptMode in plugins/antigravity-provider/server/provider.ts (isUnattended: true).
+  { provider: "antigravity", mode: "full-access", tier: "unattended" },  // Approves tool requests without asking.
 ];
 
 /**

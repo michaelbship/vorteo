@@ -3,13 +3,15 @@ import type { GestureResponderEvent } from "react-native";
 import * as Haptics from "expo-haptics";
 import { isWeb as platformIsWeb } from "@/constants/platform";
 import { decideLongPressMove } from "@/utils/sidebar-gesture-arbitration";
+import { getNativeDragPickup, type DragPickup } from "@/components/drag-reorder/pointer-activation";
 import type { useContextMenu } from "@/components/ui/context-menu";
 
 export function useLongPressDragInteraction(input: {
+  pickup?: DragPickup;
   drag?: () => void;
   menuController: ReturnType<typeof useContextMenu> | null;
 }) {
-  const { drag, menuController } = input;
+  const { drag, menuController, pickup = "atOnce" } = input;
   const didLongPressRef = useRef(false);
   const dragArmedRef = useRef(false);
   const dragActivatedRef = useRef(false);
@@ -55,7 +57,7 @@ export function useLongPressDragInteraction(input: {
     return () => {
       clearTimers();
     };
-  }, [clearTimers]);
+  }, [clearTimers, pickup]);
 
   const armTimers = useCallback(() => {
     clearTimers();
@@ -63,9 +65,7 @@ export function useLongPressDragInteraction(input: {
       return;
     }
 
-    const DRAG_ARM_DELAY_MS = 180;
-    const DRAG_ARM_STATIONARY_SLOP_PX = 4;
-    const CONTEXT_MENU_DELAY_MS = 450;
+    const { armDelayMs, armTolerance, menuDelayMs } = getNativeDragPickup(pickup);
     const CONTEXT_MENU_STATIONARY_SLOP_PX = 6;
 
     dragArmTimerRef.current = setTimeout(() => {
@@ -80,7 +80,7 @@ export function useLongPressDragInteraction(input: {
       const dx = current.x - start.x;
       const dy = current.y - start.y;
       const distance = Math.sqrt(dx * dx + dy * dy);
-      if (distance > DRAG_ARM_STATIONARY_SLOP_PX) {
+      if (distance > armTolerance) {
         return;
       }
       dragArmedRef.current = true;
@@ -88,9 +88,9 @@ export function useLongPressDragInteraction(input: {
       didLongPressRef.current = true;
       void Haptics.selectionAsync().catch(() => {});
       drag();
-    }, DRAG_ARM_DELAY_MS);
+    }, armDelayMs);
 
-    if (!menuController) {
+    if (!menuController || menuDelayMs === null) {
       return;
     }
 
@@ -111,8 +111,8 @@ export function useLongPressDragInteraction(input: {
       }
       void Haptics.selectionAsync().catch(() => {});
       openContextMenuAtStartPoint();
-    }, CONTEXT_MENU_DELAY_MS);
-  }, [clearTimers, drag, menuController, openContextMenuAtStartPoint]);
+    }, menuDelayMs);
+  }, [clearTimers, drag, menuController, openContextMenuAtStartPoint, pickup]);
 
   const handleDragIntent = useCallback(
     (_details: { dx: number; dy: number; distance: number }) => {
@@ -184,11 +184,15 @@ export function useLongPressDragInteraction(input: {
       const dx = current.x - start.x;
       const dy = current.y - start.y;
       const distance = Math.sqrt(dx * dx + dy * dy);
+      const holdTolerance =
+        pickup === "pressAndHold" ? getNativeDragPickup(pickup).armTolerance : undefined;
       const decision = decideLongPressMove({
         dragArmed: dragArmedRef.current,
         didStartDrag: didStartDragRef.current,
         startPoint: start,
         currentPoint: current,
+        cancelSlopPx: holdTolerance,
+        scrollSlopPx: holdTolerance,
       });
 
       if (decision === "vertical_scroll") {
@@ -205,7 +209,7 @@ export function useLongPressDragInteraction(input: {
         handleDragIntent({ dx, dy, distance });
       }
     },
-    [handleDragIntent, handleScrollIntent, handleSwipeIntent],
+    [handleDragIntent, handleScrollIntent, handleSwipeIntent, pickup],
   );
 
   const handlePressOut = useCallback(() => {

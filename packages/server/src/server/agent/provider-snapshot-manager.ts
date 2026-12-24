@@ -29,6 +29,7 @@ import {
   runProviderRefreshWithDeadline,
 } from "./provider-refresh-deadline.js";
 import { ClaudeAuthenticationError } from "./providers/claude/authentication.js";
+import { checkProviderHarnessUpdate } from "./providers/harness-update-checker.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import type { WorkspaceGitService } from "../workspace-git-service.js";
 import type { ManagedProcessRegistry } from "../managed-processes/managed-processes.js";
@@ -468,6 +469,10 @@ export class ProviderSnapshotManager {
     return this.generation.definitions[provider];
   }
 
+  deviceLoginProviders(): string[] {
+    return this.pluginProviders.deviceLoginProviders();
+  }
+
   getAgentManagerProviderState(): AgentManagerProviderState {
     return this.createAgentManagerState(this.generation.definitions, this.providerClients);
   }
@@ -807,8 +812,8 @@ export class ProviderSnapshotManager {
         // Switching a found sign-in on or off from no choice keeps its configuration but changes
         // how its check is published, so it is checked again.
         if (
-          this.foundKind(provider, this.providerOverrides) !==
-          this.foundKind(provider, providerOverrides)
+          this.signInKind(provider, this.providerOverrides) !==
+          this.signInKind(provider, providerOverrides)
         )
           changed.add(provider);
       }
@@ -1081,17 +1086,26 @@ export class ProviderSnapshotManager {
     return undefined;
   }
 
-  /** A provider's own sign-in on an installation daemon, and whether the owner chose it. */
+  // Only an explicit sign-in requirement establishes that a plugin CLI is installed.
+  // Missing executables and ordinary plugin failures keep their existing behavior.
   private foundKind(
     provider: AgentProvider,
     overrides: Record<string, ProviderOverride> | undefined = this.providerOverrides,
+    detection?: ProviderDetection,
+  ): FoundKind | null {
+    if (this.pluginProviders.has(provider) && detection !== "signed-out") return null;
+    return this.signInKind(provider, overrides);
+  }
+
+  /** A provider's own sign-in on an installation daemon, and whether the owner chose it. */
+  private signInKind(
+    provider: AgentProvider,
+    overrides: Record<string, ProviderOverride> | undefined,
   ): FoundKind | null {
     const override = overrides?.[provider];
-    // Built-in providers only: plugin providers keep their own behaviour.
     if (
       !this.isInstallation() ||
-      !BUILTIN_PROVIDER_IDS.includes(provider) ||
-      this.pluginProviders.has(provider) ||
+      !(BUILTIN_PROVIDER_IDS.includes(provider) || this.pluginProviders.has(provider)) ||
       !isFoundAccount(provider, override)
     )
       return null;
@@ -1298,7 +1312,7 @@ export class ProviderSnapshotManager {
       binding.failure = identifyEntry(
         keyFailureEntry(
           this.generation.providerStates.get(provider)!.initial.entry,
-          this.foundKind(provider),
+          this.foundKind(provider, this.providerOverrides, detectionOf(error)),
           error,
         ),
       );
@@ -1422,6 +1436,12 @@ export class ProviderSnapshotManager {
           "Provider catalog contains repeated model IDs; retaining the first definition",
         );
       }
+      const cliUpdate = await this.resolveHarnessUpdate(
+        provider,
+        definition.label,
+        catalog.cliUpdate,
+        catalogOptions.force,
+      );
       setEntry({
         ...base,
         defaultModeId:
@@ -1430,14 +1450,16 @@ export class ProviderSnapshotManager {
         enabled: true,
         models,
         modes: catalog.modes,
-        cliUpdate: catalog.cliUpdate,
+        cliUpdate,
         fetchedAt: new Date().toISOString(),
       });
     } catch (error) {
       // Kept on a found sign-in too, so the grant's expiry rechecks it (resolveCatalog).
       const host = hostCredentialFields(error);
-      if (found === "found-only") {
-        notThere(detectionOf(error), host);
+      const detected = detectionOf(error);
+      const signIn = this.foundKind(provider, this.providerOverrides, detected);
+      if (signIn === "found-only") {
+        notThere(detected, host);
         return;
       }
       const emitted = setEntry({
@@ -1445,7 +1467,7 @@ export class ProviderSnapshotManager {
         status: "error",
         enabled: true,
         error: toErrorMessage(error),
-        ...(found ? { detected: detectionOf(error) } : {}),
+        ...(signIn ? { detected } : {}),
         ...providerFailureDetail(error),
         ...host,
       });
@@ -1456,6 +1478,38 @@ export class ProviderSnapshotManager {
         );
       }
     }
+  }
+
+  private async resolveHarnessUpdate(
+    provider: AgentProvider,
+    cliLabel: string,
+    existing: ProviderSnapshotEntry["cliUpdate"],
+    force?: boolean,
+  ): Promise<ProviderSnapshotEntry["cliUpdate"]> {
+    if (existing) return existing;
+    const providerOverride = this.providerOverrides?.[provider];
+    const providerType = providerOverride?.extends ?? provider;
+    const runtimeForHarness =
+      this.runtimeSettings?.[provider] ?? this.runtimeSettings?.[providerType];
+    const rawCommand = runtimeForHarness?.command ?? providerOverride?.command;
+    const env = runtimeForHarness?.env ?? providerOverride?.env;
+    let commandOverride: string | undefined;
+    let commandArgs: string[] | undefined;
+    if (Array.isArray(rawCommand)) {
+      commandOverride = rawCommand[0];
+      commandArgs = rawCommand.slice(1);
+    } else if (rawCommand?.mode === "replace") {
+      commandOverride = rawCommand.argv[0];
+      commandArgs = rawCommand.argv.slice(1);
+    }
+    return checkProviderHarnessUpdate({
+      providerType,
+      cliLabel,
+      commandOverride,
+      commandArgs,
+      env,
+      force,
+    });
   }
 
   private publishTargets(cwds: Iterable<string>): void {

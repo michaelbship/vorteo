@@ -1,4 +1,4 @@
-import { expect, test } from "../support/fixtures";
+import { expect, test } from "@playwright/test";
 
 test("persists demo edits across reload, updates Changes live and resets only demo data", async ({
   page,
@@ -7,7 +7,7 @@ test("persists demo edits across reload, updates Changes live and resets only de
   await page.setViewportSize({ width: 1800, height: 1000 });
   await page.goto("/?demo=1");
   await page.evaluate(() => sessionStorage.setItem("demo-persistence-control", "untouched"));
-  await page.getByTestId("sidebar-workspace-row-vorteo-demo:demo-workspace-0-1").click();
+  await page.getByTestId("sidebar-workspace-thread-demo-agent-1").click();
   const mac = await page.evaluate(() => /Mac/.test(navigator.platform));
   await page.keyboard.press(mac ? "Meta+Shift+E" : "Control+Shift+E");
   const files = page.getByTestId("supporting-card-files");
@@ -37,7 +37,7 @@ test("persists demo edits across reload, updates Changes live and resets only de
     )
     .toBeGreaterThanOrEqual(32);
   await page.getByTestId("demo-reset").click();
-  await page.getByTestId("sidebar-workspace-row-vorteo-demo:demo-workspace-0-1").click();
+  await page.getByTestId("sidebar-workspace-thread-demo-agent-1").click();
   await page.keyboard.press(mac ? "Meta+Shift+E" : "Control+Shift+E");
   await files.getByText("README.md", { exact: true }).click();
   await expect(

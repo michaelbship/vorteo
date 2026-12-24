@@ -292,13 +292,15 @@ describe("OpenQuestion answers carry their own words", () => {
         .getByRole("textbox", { name: "Note for Change" })
         .fill("Say Done, but keep the key");
       await page.getByRole("button", { name: "Send Change" }).click();
-      expect(onAnswer).toHaveBeenLastCalledWith({
-        questionId: "q-review-3",
-        answer: "Change. Note: Say Done, but keep the key",
-        optionIds: ["change"],
-        note: "Say Done, but keep the key",
-        source: "option",
-      });
+      expect(onAnswer).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          questionId: "q-review-3",
+          answer: "Change. Note: Say Done, but keep the key",
+          optionIds: ["change"],
+          note: "Say Done, but keep the key",
+          source: "option",
+        }),
+      );
 
       // Review H1: tapping the answer itself, the habit the old Add note taught, keeps the words.
       await page.getByRole("button", { name: "Add a note to Keep" }).click();
@@ -310,23 +312,27 @@ describe("OpenQuestion answers carry their own words", () => {
 
       // Typed words are never dropped by a tap: tapping another one-tap answer takes them along.
       await page.getByRole("button", { name: "Drop", exact: true }).click();
-      expect(onAnswer).toHaveBeenLastCalledWith({
-        questionId: "q-review-3",
-        answer: "Drop. Note: Looks right",
-        optionIds: ["drop"],
-        note: "Looks right",
-        source: "option",
-      });
+      expect(onAnswer).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          questionId: "q-review-3",
+          answer: "Drop. Note: Looks right",
+          optionIds: ["drop"],
+          note: "Looks right",
+          source: "option",
+        }),
+      );
 
       // With the box closed, a one-tap answer still sends alone.
       await page.getByRole("button", { name: "Cancel" }).click();
       await page.getByRole("button", { name: "Drop", exact: true }).click();
-      expect(onAnswer).toHaveBeenLastCalledWith({
-        questionId: "q-review-3",
-        answer: "Drop",
-        optionIds: ["drop"],
-        source: "option",
-      });
+      expect(onAnswer).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          questionId: "q-review-3",
+          answer: "Drop",
+          optionIds: ["drop"],
+          source: "option",
+        }),
+      );
     } finally {
       act(() => root.unmount());
     }

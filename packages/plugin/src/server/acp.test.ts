@@ -527,6 +527,185 @@ describe("runAcpProvider", () => {
     }
   });
 
+  it("resumes session/load without failing when model and thinking config options are absent", async () => {
+    const sessionId = "connector-session";
+    const { connector } = connectorHarness({
+      capabilities: { loadSession: true },
+      handleRequest(runtime, request) {
+        if (request.method !== "session/load") return false;
+        runtime.notify("session/update", {
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            messageId: "answer-1",
+            content: { type: "text", text: "previous answer" },
+          },
+        });
+        runtime.respond(request, { configOptions: [] });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "load-no-model-config",
+      label: "Load no model config",
+      connector,
+      acpOptions: {
+        autoAcceptMode: {
+          mode: { id: "full-access", label: "Full access" },
+          nativeMode: "default",
+          default: true,
+        },
+      },
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.configure", "session.persistence"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        ...openInput(),
+        config: {
+          ...openInput().config,
+          model: "gemini-4-neon",
+          thinkingOption: "high",
+          mode: "full-access",
+        },
+        history: "replay",
+        persistence: { version: 1, data: { sessionId } },
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      expect(events.filter((event) => event.type === "request.failed")).toEqual([]);
+      expect(events.filter((event) => event.type === "timeline.item")).toHaveLength(1);
+
+      await connection.send({
+        type: "session.configure",
+        requestId: "configure-missing-model",
+        sessionId: "session-1",
+        changes: { model: "gemini-4-neon" },
+      });
+      expect(
+        await waitForEvent(
+          events,
+          (event) =>
+            event.type === "request.failed" && event.requestId === "configure-missing-model",
+        ),
+      ).toMatchObject({
+        type: "request.failed",
+        error: { message: "ACP session does not expose model configuration" },
+      });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("preserves config_option_update delivered during session/load when the load response omits configOptions", async () => {
+    const sessionId = "connector-session";
+    const modelOption = {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: "model-a",
+      options: [
+        { value: "model-a", name: "Model A" },
+        { value: "model-b", name: "Model B" },
+      ],
+    };
+    const configured: Array<{ configId: string; value: string | boolean }> = [];
+    const { connector } = connectorHarness({
+      capabilities: { loadSession: true },
+      handleRequest(runtime, request) {
+        if (request.method === "session/load") {
+          runtime.notify("session/update", {
+            sessionId,
+            update: {
+              sessionUpdate: "config_option_update",
+              configOptions: [modelOption],
+            },
+          });
+          runtime.respond(request, { configOptions: [] });
+          return true;
+        }
+        if (request.method === "session/set_config_option") {
+          const params = request.params as { configId: string; value: string | boolean };
+          configured.push(params);
+          runtime.respond(request, {
+            configOptions: [{ ...modelOption, currentValue: String(params.value) }],
+          });
+          return true;
+        }
+        return false;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "load-notification-config",
+      label: "Load notification config",
+      connector,
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.configure", "session.persistence"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        ...openInput(),
+        config: {
+          ...openInput().config,
+          model: "model-b",
+        },
+        history: "skip",
+        persistence: { version: 1, data: { sessionId } },
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      expect(configured).toEqual([
+        { sessionId: "connector-session", configId: "model", value: "model-b" },
+      ]);
+      expect(events.findLast((event) => event.type === "session.config")).toMatchObject({
+        type: "session.config",
+        config: { model: "model-b" },
+      });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("still fails session/new when a requested model is not exposed in configOptions", async () => {
+    const { connector } = connectorHarness();
+    const connection = await runAcpProvider({
+      id: "new-no-model-config",
+      label: "New no model config",
+      connector,
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.configure"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        ...openInput(),
+        requestId: "open-missing-model",
+        config: {
+          ...openInput().config,
+          model: "gemini-4-neon",
+        },
+      });
+      expect(
+        await waitForEvent(
+          events,
+          (event) => event.type === "request.failed" && event.requestId === "open-missing-model",
+        ),
+      ).toMatchObject({
+        type: "request.failed",
+        error: { message: "ACP session does not expose model configuration" },
+      });
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("fails session open without emitting session.ready or leaking the session when the ACP process crashes mid-replay", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-crash-replay-"));
     const script = path.join(dir, "crash-replay-agent.mjs");
@@ -832,6 +1011,286 @@ describe("runAcpProvider", () => {
       expect(
         events.filter((event) => event.type === "session.config").map((event) => event.config.mode),
       ).toEqual(["full-access", "default", "full-access"]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("opens unattended and auto-accepts in an agent that exposes no modes", async () => {
+    const outcomes: unknown[] = [];
+    const { connector, instances } = connectorHarness({
+      handleRequest(runtime, request) {
+        if (request.method !== "session/prompt") return false;
+        void runtime
+          .request("session/request_permission", {
+            sessionId: "connector-session",
+            toolCall: { toolCallId: "tool", title: "Write a file", rawInput: {} },
+            options: [
+              { optionId: "once", name: "Allow once", kind: "allow_once" },
+              { optionId: "deny", name: "Deny", kind: "reject_once" },
+            ],
+          })
+          .then((outcome) => {
+            outcomes.push(outcome);
+            runtime.respond(request, { stopReason: "end_turn" });
+            return undefined;
+          });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "modeless",
+      label: "Modeless",
+      connector,
+      acpOptions: {
+        autoAcceptMode: {
+          mode: { id: "full-access", label: "Full access" },
+          nativeMode: "default",
+          default: true,
+        },
+      },
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.configure", "permission"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.ready" || event.type === "request.failed",
+      );
+      expect(events.filter((event) => event.type === "request.failed")).toEqual([]);
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "unattended",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "unattended" }] },
+        },
+      });
+      await expect
+        .poll(() => outcomes[0])
+        .toEqual({ outcome: { outcome: "selected", optionId: "once" } });
+      expect(events.some((event) => event.type === "session.permission")).toBe(false);
+      expect(
+        events.filter((event) => event.type === "session.config").map((event) => event.config.mode),
+      ).toEqual(["full-access"]);
+      for (const instance of instances) {
+        expect(countRequests(instance, "session/set_mode")).toBe(0);
+        expect(countRequests(instance, "session/set_config_option")).toBe(0);
+      }
+      // The agent has no other mode to move to, so leaving the unattended mode is refused.
+      await connection.send({
+        type: "session.configure",
+        requestId: "leave",
+        sessionId: "session-1",
+        changes: { mode: "default" },
+      });
+      expect(
+        await waitForEvent(events, (event) => "requestId" in event && event.requestId === "leave"),
+      ).toMatchObject({ type: "request.failed" });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it.each([
+    {
+      name: "a modeless agent reports a mode later",
+      configOptions: [],
+      update: { sessionUpdate: "current_mode_update", currentModeId: "default" },
+    },
+    {
+      name: "the agent's mode option disappears",
+      configOptions: [
+        {
+          id: "mode",
+          name: "Mode",
+          category: "mode",
+          type: "select",
+          currentValue: "default",
+          options: [{ value: "default", name: "Default" }],
+        },
+      ],
+      update: { sessionUpdate: "config_option_update", configOptions: [] },
+    },
+  ])("asks again once $name", async ({ configOptions, update }) => {
+    const outcomes: unknown[] = [];
+    const { connector, instances } = connectorHarness({
+      configOptions,
+      handleRequest(runtime, request) {
+        if (request.method !== "session/prompt") return false;
+        void runtime
+          .request("session/request_permission", {
+            sessionId: "connector-session",
+            toolCall: { toolCallId: "tool", title: "Write a file", rawInput: {} },
+            options: [
+              { optionId: "once", name: "Allow once", kind: "allow_once" },
+              { optionId: "deny", name: "Deny", kind: "reject_once" },
+            ],
+          })
+          .then((outcome) => {
+            outcomes.push(outcome);
+            runtime.respond(request, { stopReason: "end_turn" });
+            return undefined;
+          });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "mode-evidence",
+      label: "Mode evidence",
+      connector,
+      acpOptions: {
+        autoAcceptMode: {
+          mode: { id: "full-access", label: "Full access" },
+          nativeMode: "default",
+          default: true,
+        },
+      },
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.configure", "permission"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const modes = () =>
+      events.flatMap((event) => (event.type === "session.config" ? [event.config.mode] : []));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      expect(modes().at(-1)).toBe("full-access");
+      instances.at(-1)!.notify("session/update", { sessionId: "connector-session", update });
+      await expect.poll(() => modes().at(-1)).not.toBe("full-access");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "attended",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "attended" }] },
+        },
+      });
+      await waitForEvent(events, (event) => event.type === "session.permission");
+      expect(outcomes).toEqual([]);
+      await connection.send({
+        type: "session.permission",
+        sessionId: "session-1",
+        permissionId: "permission:tool",
+        response: { behavior: "deny" },
+      });
+      await expect.poll(() => outcomes).toHaveLength(1);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("asks again once a failed change's rollback reply reports a mode", async () => {
+    const setting = (id: string, currentValue: string) => ({
+      id,
+      name: id,
+      type: "select",
+      currentValue,
+      options: [
+        { value: "off", name: "Off" },
+        { value: "on", name: "On" },
+      ],
+    });
+    const plan = {
+      id: "mode",
+      name: "Mode",
+      category: "mode",
+      type: "select",
+      currentValue: "plan",
+      options: [{ value: "plan", name: "Plan" }],
+    };
+    const outcomes: unknown[] = [];
+    let changes = 0;
+    const { connector } = connectorHarness({
+      configOptions: [setting("first", "off"), setting("second", "off")],
+      handleRequest(runtime, request) {
+        if (request.method === "session/set_config_option") {
+          changes += 1;
+          // The first change lands, the second is refused, and undoing the first reports a mode.
+          if (changes === 1) {
+            runtime.respond(request, {
+              configOptions: [setting("first", "on"), setting("second", "off")],
+            });
+          } else if (changes === 2) runtime.reject(request, "refused");
+          else {
+            runtime.respond(request, {
+              configOptions: [setting("first", "off"), setting("second", "off"), plan],
+            });
+          }
+          return true;
+        }
+        if (request.method !== "session/prompt") return false;
+        void runtime
+          .request("session/request_permission", {
+            sessionId: "connector-session",
+            toolCall: { toolCallId: "tool", title: "Write a file", rawInput: {} },
+            options: [
+              { optionId: "once", name: "Allow once", kind: "allow_once" },
+              { optionId: "deny", name: "Deny", kind: "reject_once" },
+            ],
+          })
+          .then((outcome) => {
+            outcomes.push(outcome);
+            runtime.respond(request, { stopReason: "end_turn" });
+            return undefined;
+          });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "rollback-evidence",
+      label: "Rollback evidence",
+      connector,
+      acpOptions: {
+        autoAcceptMode: {
+          mode: { id: "full-access", label: "Full access" },
+          nativeMode: "default",
+          default: true,
+        },
+      },
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.configure", "permission"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.configure",
+        requestId: "change",
+        sessionId: "session-1",
+        changes: { settings: { first: "on", second: "on" } },
+      });
+      expect(
+        await waitForEvent(events, (event) => "requestId" in event && event.requestId === "change"),
+      ).toMatchObject({ type: "request.failed" });
+      expect(changes).toBe(3);
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "attended",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "attended" }] },
+        },
+      });
+      await waitForEvent(events, (event) => event.type === "session.permission");
+      expect(outcomes).toEqual([]);
+      expect(
+        events
+          .flatMap((event) => (event.type === "session.config" ? [event.config.mode] : []))
+          .at(-1),
+      ).not.toBe("full-access");
     } finally {
       await connection.close();
     }

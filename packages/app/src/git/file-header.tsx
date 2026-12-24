@@ -404,7 +404,9 @@ const styles = StyleSheet.create((theme) => ({
     paddingRight: WORKSPACE_PANE_TRAILING_GLYPH_RAIL,
   },
   documentActive: { backgroundColor: theme.colors.surface1 },
-  documentHover: hoverStyle({ backgroundColor: theme.colors.surface1 }),
+  documentHover: hoverStyle({
+    backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface1,
+  }),
   treeHover: hoverGroup(
     "file-header",
     hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover })._web,

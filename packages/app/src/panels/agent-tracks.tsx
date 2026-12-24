@@ -9,6 +9,7 @@ import { ChecklistCard } from "@/task-checklist/card";
 import { JournalCard } from "@/journal/card";
 import { OpenQuestionsCard } from "@/open-questions/card";
 import { PreviewsCard } from "@/previews/card";
+import { SetupSkillsCard } from "@/agent-skills/setup-skills-card";
 import { ContextCard } from "@/components/context-breakdown/card";
 import { BuildQueueCard } from "@/build-queue/card";
 import { BackgroundWorkCard } from "@/background-work/card";
@@ -22,6 +23,7 @@ import { useSessionStore } from "@/stores/session-store";
 import {
   type ArchiveFinishedResult,
   type ArchiveFinishedStatus,
+  type BulkArchiveMode,
   useArchiveSubagent,
   useDetachSubagent,
   useSubagentSheetTab,
@@ -46,6 +48,7 @@ export const AgentTracks = memo(function AgentTracks({
   archiveFinishedStatus,
   archiveFinishedResult,
   onArchiveFinished,
+  onArchiveBulkStopped,
   archiveFinishedReady,
   onDismissArchiveFinishedResult,
   hasPluginComposerPills,
@@ -59,6 +62,7 @@ export const AgentTracks = memo(function AgentTracks({
   archiveFinishedStatus: ArchiveFinishedStatus;
   archiveFinishedResult?: ArchiveFinishedResult | null;
   onArchiveFinished: (addresses: readonly AgentAddress[]) => void;
+  onArchiveBulkStopped?: (mode: BulkArchiveMode, addresses: readonly AgentAddress[]) => void;
   archiveFinishedReady: boolean;
   onDismissArchiveFinishedResult?: () => void;
   hasPluginComposerPills: boolean;
@@ -134,6 +138,7 @@ export const AgentTracks = memo(function AgentTracks({
       <JournalCard key={agentId} serverId={serverId} agentId={agentId} />
       <BuildQueueCard key={`build-queue:${agentId}`} serverId={serverId} agentId={agentId} />
       <ContextCard key={`context:${agentId}`} serverId={serverId} agentId={agentId} />
+      <SetupSkillsCard key={`setup-skills:${agentId}`} serverId={serverId} agentId={agentId} />
       <SubagentsTrack
         inline
         serverId={serverId}
@@ -143,6 +148,7 @@ export const AgentTracks = memo(function AgentTracks({
         sheetTabFor={sheetTabFor}
         onArchiveSubagent={archiveSubagent}
         onArchiveFinished={onArchiveFinished}
+        onArchiveBulkStopped={onArchiveBulkStopped}
         archiveFinishedStatus={archiveFinishedStatus}
         archiveFinishedReady={archiveFinishedReady}
         archiveFinishedResult={archiveFinishedResult}
@@ -228,6 +234,10 @@ export function AgentHistoryTracks({
     rows: managedRows,
   });
   const hasPluginComposerPills = useHasPluginComposerPills(serverId, workspaceId, agentId);
+  // COMPAT(bulkWorkerArchive): an older host cannot decide a bulk archive, so it offers none.
+  const bulkArchive = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.bulkWorkerArchive === true,
+  );
   return (
     <AgentTracks
       serverId={serverId}
@@ -239,6 +249,7 @@ export function AgentHistoryTracks({
       archiveFinishedStatus={archive.status}
       archiveFinishedResult={archive.result}
       onArchiveFinished={archive.archiveFinished}
+      onArchiveBulkStopped={bulkArchive ? archive.archiveBulkStopped : undefined}
       archiveFinishedReady={archive.ready}
       onDismissArchiveFinishedResult={archive.dismissResult}
       hasPluginComposerPills={hasPluginComposerPills}

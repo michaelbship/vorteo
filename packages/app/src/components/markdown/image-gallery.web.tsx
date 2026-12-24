@@ -14,10 +14,15 @@ import { resolveMarkdownPreviewImageSource } from "./image-source";
 import type { MarkdownGalleryContext } from "./image-gallery-context";
 import { isImageFileLink, type GalleryImage } from "./image-galleries";
 import { MediaPreviewHeader } from "../media-preview-header.web";
-import "../clip-player.css";
-import "./image-gallery.css";
+import { addStyleSheet } from "@/utils/add-style-sheet";
+import { CLIP_PLAYER_CSS, CLIP_PLAYER_STYLE_ID } from "../clip-player-styles";
+import { IMAGE_GALLERY_CSS } from "./image-gallery-styles";
 
-type Context = NonNullable<ContextType<typeof MarkdownGalleryContext>>;
+// The gallery's rules refine the clip frame's, so they follow them in the page.
+addStyleSheet(CLIP_PLAYER_STYLE_ID, CLIP_PLAYER_CSS);
+addStyleSheet("vorteo-image-gallery-styles", IMAGE_GALLERY_CSS);
+
+type Context = Omit<NonNullable<ContextType<typeof MarkdownGalleryContext>>, "galleries">;
 interface ImageAsset {
   uri?: string;
   fileName: string;
@@ -112,6 +117,7 @@ function useImageAssets(images: GalleryImage[], context: Context) {
 }
 
 function imageFilename(image: GalleryImage, asset?: ImageAsset) {
+  if (image.fileName) return image.fileName;
   const actual = asset?.fileName || sourceName(image.source);
   if (
     /^https?:\/\//i.test(image.source) &&
@@ -185,7 +191,10 @@ export function ImageGallery({ images, context }: { images: GalleryImage[]; cont
   const image = images[current]!;
   const asset = assets[image.source];
   const fileName = imageFilename(image, asset);
-  const caption = image.caption || image.title || fileName;
+  const caption =
+    image.caption && !/^image$/i.test(image.caption.trim())
+      ? image.caption
+      : image.title || fileName;
   const [saving, setSaving] = useState(false);
   const [failedSave, setFailedSave] = useState("");
   const [broken, setBroken] = useState<string>();
@@ -213,8 +222,13 @@ export function ImageGallery({ images, context }: { images: GalleryImage[]; cont
     [images.length, next, previous],
   );
   const expand = useCallback(() => {
-    if (uri) context.expand(uri);
-  }, [context, uri]);
+    if (!uri) return;
+    const gallery = images.flatMap((entry) => {
+      const resolved = assets[entry.source];
+      return resolved?.uri ? [{ uri: resolved.uri, fileName: imageFilename(entry, resolved) }] : [];
+    });
+    context.expand(uri, gallery);
+  }, [context, uri, images, assets]);
   const failImage = useCallback(() => setBroken(uri), [uri]);
   const save = useCallback(async () => {
     if (!uri) return;

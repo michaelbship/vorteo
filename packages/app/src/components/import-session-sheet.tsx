@@ -963,7 +963,9 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.border,
   },
-  filterTriggerHovered: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  filterTriggerHovered: hoverStyle({
+    backgroundImage: `linear-gradient(${theme.colors.hoverFill}, ${theme.colors.hoverFill})`,
+  }),
   filterTriggerPressed: {
     backgroundColor: theme.colors.surface3,
   },
@@ -1012,7 +1014,9 @@ const styles = StyleSheet.create((theme) => ({
     marginHorizontal: -theme.spacing[2],
     borderRadius: theme.borderRadius.lg,
   },
-  rowHovered: hoverStyle({ backgroundColor: theme.colors.surface1 }),
+  rowHovered: hoverStyle({
+    backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface1,
+  }),
   rowPressed: {
     backgroundColor: theme.colors.surface2,
   },

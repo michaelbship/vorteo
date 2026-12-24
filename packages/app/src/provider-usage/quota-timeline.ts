@@ -1,6 +1,18 @@
+import {
+  DEFAULT_PROVIDER_MARK,
+  providerLab,
+  providerLabAndApp,
+  type ProviderMark,
+} from "@/components/provider-lab";
 import { bestChoice, rankedRows } from "./best-account";
 import type { QuotaAccount } from "./global-quota";
-import { formatShortMoment, runwaySummary, type Runway } from "./runway";
+import {
+  formatShortMoment,
+  modelLimits,
+  runwaySummary,
+  type ModelLimitLane,
+  type Runway,
+} from "./runway";
 
 /**
  * One account's week for the sidebar footer: the same lane the quotas card draws, at a size
@@ -9,15 +21,23 @@ import { formatShortMoment, runwaySummary, type Runway } from "./runway";
  */
 export interface QuotaCellSeries {
   key: string;
-  /** Two or three characters under the cell, such as "C1". */
+  /** Two or three characters under the cell, such as "C1" or "A1". */
   label: string;
   name: string;
   family: string;
+  /** What narrow cells gather by: the provider family, or its lab when accounts show by lab. */
+  group: string;
+  /** The label's letter: the app's, or the lab's when accounts show by lab and it is known. */
+  letter: string;
+  /** Lab and app for the hover, such as "Anthropic Claude": the same whichever the letter shows. */
+  maker: string;
   runway: Runway;
   /** The account's line for speech, such as "54% left · resets Thu 6:00 AM". */
   summary: string;
   /** The account Best now would name. */
   best: boolean;
+  /** Models whose own limit is below the account's, least left first. */
+  models: ModelLimitLane[];
 }
 
 /** A cell as drawn: one account, or a provider family shown by its riskiest account. */
@@ -54,31 +74,46 @@ function familyLetter(family: string): string {
   return FAMILY_LETTERS[family] ?? family.charAt(0).toUpperCase();
 }
 
-function shortLabel(family: string, name: string, index: number): string {
+function shortLabel(letter: string, name: string, index: number): string {
   const number = /(\d+)(?!.*\d)/.exec(name)?.[1] ?? String(index + 1);
-  return `${familyLetter(family)}${number}`;
+  return `${letter}${number}`;
 }
 
-/** Every signed-in account whose usage is known, in the quotas card's own order. */
-export function quotaCellSeries(accounts: readonly QuotaAccount[], now: number): QuotaCellSeries[] {
+/**
+ * Every signed-in account whose usage is known, in the quotas card's own order. Shown by lab,
+ * an account takes its lab's letter and is numbered among that lab's accounts; a provider with
+ * no known lab keeps its app's letter.
+ */
+export function quotaCellSeries(
+  accounts: readonly QuotaAccount[],
+  now: number,
+  mark: ProviderMark = DEFAULT_PROVIDER_MARK,
+): QuotaCellSeries[] {
   const rows = rankedRows(accounts, now);
   const best = bestChoice(rows, now)?.best.account.providerId ?? null;
-  const perFamily = new Map<string, number>();
+  const perGroup = new Map<string, number>();
   return accounts.flatMap((account): QuotaCellSeries[] => {
     const runway = rows.find((row) => row.account === account)?.runway;
     if (!runway || account.disconnected || runway.state === "unknown") return [];
     const family = quotaProviderFamily(account.providerId);
-    const index = perFamily.get(family) ?? 0;
-    perFamily.set(family, index + 1);
+    const lab = mark === "lab" ? providerLab(family) : null;
+    const group = lab ?? family;
+    const letter = lab ? lab.charAt(0).toUpperCase() : familyLetter(family);
+    const index = perGroup.get(group) ?? 0;
+    perGroup.set(group, index + 1);
     return [
       {
         key: account.providerId,
-        label: shortLabel(family, account.name, index),
+        label: shortLabel(letter, account.name, index),
         name: account.name,
         family,
+        group,
+        letter,
+        maker: providerLabAndApp(family),
         runway,
         summary: footerSummary(account, runway, now),
         best: account.providerId === best,
+        models: modelLimits(account, runway, now).models,
       },
     ];
   });
@@ -139,8 +174,8 @@ export function quotaChartWidth(
 
 /**
  * Every account shares the width while each cell stays legible. When they do not fit, each
- * provider family takes one cell showing its riskiest account. Only when even the families do
- * not fit do the riskiest stay and the rest become a +N count.
+ * provider family (or lab, when accounts show by lab) takes one cell showing its riskiest
+ * account. Only when even those do not fit do the riskiest stay and the rest become a +N count.
  */
 export function quotaCellLayout(
   series: readonly QuotaCellSeries[],
@@ -158,13 +193,13 @@ export function quotaCellLayout(
   }
   const families = new Map<string, QuotaCellSeries[]>();
   for (const entry of series)
-    families.set(entry.family, [...(families.get(entry.family) ?? []), entry]);
+    families.set(entry.group, [...(families.get(entry.group) ?? []), entry]);
   const groups = [...families.entries()]
-    .map(([family, members]): QuotaCell => {
+    .map(([group, members]): QuotaCell => {
       const worst = [...members].sort(riskOrder)[0]!;
       return {
-        key: family,
-        label: members.length > 1 ? `${familyLetter(family)}·${members.length}` : worst.label,
+        key: group,
+        label: members.length > 1 ? `${worst.letter}·${members.length}` : worst.label,
         series: worst,
         count: members.length,
       };

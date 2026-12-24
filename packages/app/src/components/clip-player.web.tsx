@@ -10,7 +10,10 @@ import {
 } from "react";
 import { triggerBrowserDownload } from "@/stores/browser-download";
 import { MediaPreviewHeader } from "./media-preview-header.web";
-import "./clip-player.css";
+import { addStyleSheet } from "@/utils/add-style-sheet";
+import { CLIP_PLAYER_CSS, CLIP_PLAYER_STYLE_ID } from "./clip-player-styles";
+
+addStyleSheet(CLIP_PLAYER_STYLE_ID, CLIP_PLAYER_CSS);
 
 export interface ClipPlayerProps {
   uri: string;

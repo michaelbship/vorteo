@@ -102,7 +102,7 @@ An existing setup-token Claude account can switch to full sign-in without becomi
 1. **Start.** The coordinator requires a managed, non-removed setup-token definition bound to its deterministic provider ID in every environment, with no setup-token or full sign-in attempt running. It asks the Host daemon for the account's exact directory through `/api/installation/claude/oauth/upgrade-binding`, which answers only for a setup-token definition whose local binding uses the managed home. It then runs `claude auth login --claudeai` in that directory, with the same session machinery and states as any full sign-in. While it runs, the setup-token connect flow refuses to start.
 2. **Verify.** After the CLI saves the grant, the coordinator reads the account’s credential storage and identity metadata from its own `.claude.json`, without starting another CLI process. It refuses an account without a readable grant or identity. If the coordinator already records an email for this definition from an earlier full sign-in, a different email, compared without case, is refused. Setup tokens expose no identity, so an account that has only ever used one has nothing of its own to compare; the coordinator then refuses an email that another Claude definition already records, so a first upgrade cannot land on a login another account uses. It also checks again that every daemon advertises the upgrade before switching. A refusal or any failure before the switch runs that directory's `auth logout` and leaves the definition unchanged.
 3. **Switch.** One revisioned settings update sets `accountSetup.signIn` to `"full"`. A stale revision fails the attempt and changes nothing. Cancelling while the attempt is verifying is ignored so a half-reported switch cannot occur.
-4. **Follow-up.** The coordinator records the identity for Host-owned refresh, then reconciles settings, setup tokens and refresh. Each daemon applies `provider.claude.upgrade_account`, which adds `VORTEO_CLAUDE_SIGN_IN=full` and the full-account isolation env to the existing binding, keeps other env entries such as delivered provider keys, invalidates its usage cache and refreshes the provider. A daemon applies it only when its installation authority already records `signIn: "full"`, so no client can drop a working setup token without a verified sign-in. The setup-token authority treats an upgraded definition as holding no token: it clears its canonical copy and delivers withdrawals, which Host and Dev accept for full definitions once their own binding has switched to full sign-in, and use to delete `claude-setup-token.json`. Until then an environment refuses the withdrawal and keeps its token, because it cannot accept access projections yet, and the authority retries. Dev refuses access projections until its own binding has switched, then receives them like any full sign-in account.
+4. **Follow-up.** The coordinator records the identity for Host-owned refresh, then reconciles settings, setup tokens and refresh. Each daemon applies `provider.claude.upgrade_account`, which adds `VORTEO_CLAUDE_SIGN_IN=full` and the full-account isolation env to the existing binding, keeps other env entries such as delivered provider keys, invalidates its usage cache and refreshes the provider. The coordinator repeats the request on every settings pass, about every five seconds; a repeat for a binding already on full sign-in changes nothing and leaves the usage cache and the provider as they are. If the provider catalog fails right after a real switch, the daemon retries it after 1 and 5 minutes, then every 15 minutes while the request keeps coming. A daemon applies it only when its installation authority already records `signIn: "full"`, so no client can drop a working setup token without a verified sign-in. The setup-token authority treats an upgraded definition as holding no token: it clears its canonical copy and delivers withdrawals, which Host and Dev accept for full definitions once their own binding has switched to full sign-in, and use to delete `claude-setup-token.json`. Until then an environment refuses the withdrawal and keeps its token, because it cannot accept access projections yet, and the authority retries. Dev refuses access projections until its own binding has switched, then receives them like any full sign-in account.
 
 A cancelled, failed or expired sign-in changes nothing; the setup token keeps working. An offline environment catches up through the settings, setup-token and refresh reconcilers, and its old binding cannot use the setup token once that binding switches, because full sign-in bindings never inject one. The delivery journal, the `.vorteo-auth/secure` storage directory and conversation history stay in place.
 
@@ -244,6 +244,36 @@ The optional snapshot field also survives compact encoding; older clients ignore
 daemons can omit it. This check describes known model compatibility, not whether every installed
 CLI matches its vendor's latest release. An unreadable version does not establish that a CLI is
 outdated. Providers with replacement model catalogs retain their existing discovery behavior.
+
+## Claude instructions across resumes
+
+Claude Code records a thread's system prompt and tool descriptions on the thread's first request
+and sends that record on every later request and resume, whatever a later launch passes. Claude
+Code 2.1.330+ does this by default; 2.1.246 does not record. The record travels with the
+transcript, so a fork, an account move, a LiteLLM gateway thread, an import, and a thread moved
+to another folder keep it too. Left alone, the instructions the daemon appends at launch
+would reach only new threads, and a resumed thread would keep its first day's instructions, tool
+descriptions, and memory folder until a compaction in a launch that already had the new ones.
+
+Every Claude and Claude-backed gateway thread launch therefore passes Claude Code's own
+`--system-prompt-snapshot off`. Claude Code then renders the prompt from the current launch on
+each request and leaves a record already in the transcript unread. Nothing in the transcript is
+edited. The argument must be on every launch: one launch without it brings the first record back.
+
+- **Cost.** A prompt that is unchanged stays byte-identical across turns and across a resume, so
+  the prompt cache is unaffected. After an update that changes the appended instructions, or a
+  Claude Code update, each open thread's next turn reads its context uncached once.
+- **Older Claude Code.** An executable that does not know the argument refuses to start when
+  given it. The daemon reads the executable's own help once per executable file, shares the
+  answer between launches, and sends the argument only when the help lists it. An executable that
+  cannot be read, fails, or takes longer than five seconds counts as not accepting it, launches
+  as before, and is named once in the daemon log; an unreadable answer is asked again after a
+  minute.
+- **Opting out.** A `system-prompt-snapshot` entry in a provider's `extraArgs` wins, so `on`
+  restores Claude Code's default for that provider.
+- **Later.** `systemPrompt.snapshot: false` in the Claude Agent SDK does the same from 0.3.330
+  and is ignored by older Claude Code. When the SDK dependency reaches that version the option
+  can replace the argument and the help check.
 
 ## Provider-native session options
 
@@ -444,6 +474,29 @@ Use `paseo schedule quota --provider <configured-account>` to inspect authentica
 Clients use `provider.quota.get_observation.request` after checking `server_info.features.providerQuotaObservation`. Both request and response require `daemon.read`. A configured provider name alone is not authenticated account identity. Bind schedule policy to the returned account, and revalidate that binding at execution admission.
 
 Window occupancy and token activity do not establish gross daily consumption in quota percentage points. Missing consumption meters remain unavailable. Inspection is evidence for configuration; a launch still requires fresh quota checks, execution authority and a governed dispatch permit.
+
+### Signed-out accounts
+
+The daemon holds an account once its provider refuses the sign-in, and releases it on evidence that the sign-in works again. An adapter reports a refused sign-in by failing the live turn with `code: "sign_in_required"`. Claude sets it from Claude Code's `authentication_failed` reply tag. Codex has no such tag, so its adapter matches Codex's own message for a rejected token refresh, and sets the code only while `auth.json` is still the file the turn started on. A refusal that arrives after a reconnect replaced that file describes a sign-in that is already gone, so it fails the turn without the code. Never set the code from a missing credential file, a transport failure or loosely matched wording, because the hold pauses every queue on the account and alerts every device.
+
+Once an account has signed in again, a failed turn counts only when it is known to have started afterwards. A turn still dying on the old sign-in cannot hold the new one. Skipping a real failure this way costs one more failed turn, which then holds the account.
+
+A usage source reports the same thing by returning `authRecovery` on a fresh read. Two consecutive fresh reads are needed, since one 401 can be a refresh in flight. A cached reading is never evidence in either direction: that covers a reading rebuilt from past limit messages and the last good reading a source repeats while it backs off from a rate limit (a detail id ending in `-rate-limited`). A read that was invalidated while it was in flight, as a reconnect does, is discarded before the registry sees it.
+
+The hold lifts when the daemon's own sign-in flow connects the account, when a setup-token delivery stores a different token, when a turn that started after the hold completes, or when a fresh usage read works again after usage had gone dark. A ready provider snapshot does not lift it. Held accounts are saved in `signed-out-accounts.json` in the daemon home; the file names accounts and times and holds no credentials. Shutdown waits for the last write.
+
+While an account is held, its usage reading is handed out with `signedOutSince` and `authRecovery`, and the cache is left alone. `signedOutSince` is the hold itself, and the app's notice reads only that. `authRecovery` alone also appears after a single refused usage read, before anything is held, so it offers Reconnect without claiming work has stopped.
+
+What a hold stops, beyond queues and schedules:
+
+- A new thread or worker started by an agent or Factory is refused with `signed-out`. A thread the owner starts is not. A schedule waits at the usage gate before it gets that far.
+- A turn started by an agent or by the daemon (`origin: "agent"`: `send_agent_prompt`, restart recovery, blocked-work reviews, Factory runs) is refused before it reaches the provider. Factory treats the refusal as busy and comes back.
+- A new message from another thread is refused with the reason, so its sender knows. One already accepted waits and is retried.
+- A finish notification for a thread on the held account joins that thread's queue.
+
+The owner's own sends and Send now always go through, and prompts already queued stay queued. One of those completing is how a wrongly held account gets out.
+
+Each sign-out raises one alert. An alert raised during startup, before the notification sender exists, is kept and sent once the sender is ready.
 
 ### Governed native process custody
 

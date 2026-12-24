@@ -86,7 +86,6 @@ export function useSharedProviderProfiles(serverId: string, provider: string) {
         providerType,
         profile,
         config?.providers ?? {},
-        Boolean(installation),
       );
       const workflows = [...previous.workflows];
       const index = workflows.findIndex((item) => item.id === workflow.id);
@@ -98,7 +97,7 @@ export function useSharedProviderProfiles(serverId: string, provider: string) {
         defaultWorkflowId: previous.defaultWorkflowId ?? workflow.id,
       });
     },
-    [providerType, config?.providers, installation, saveGroup],
+    [providerType, config?.providers, saveGroup],
   );
   const deleteWorkflow = useCallback(
     async (id: string, snapshot: SharedProviderPreferences) => {

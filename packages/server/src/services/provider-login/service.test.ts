@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { ProviderLoginRefusal, ProviderLoginService } from "./service.js";
+import { ProviderLoginAccessError, ProviderLoginRefusal, ProviderLoginService } from "./service.js";
 import type { ProviderLoginSession } from "./session.js";
 
 class LoginSession implements ProviderLoginSession {
@@ -244,4 +244,64 @@ it("supports plugin sessions without readAccountLabel and client startFailureMes
     .toMatchObject({ status: "succeeded", accountLabel: null });
   expect(connected).toEqual(["plugin-account"]);
   await service.dispose();
+});
+
+it("runs a CLI's own login only for the fenced owner app, and ends it with that connection", async () => {
+  const session = new LoginSession();
+  const open = vi.fn(async () => session);
+  const warnings: unknown[] = [];
+  const service = new ProviderLoginService({
+    getClient: () => ({ openDeviceLoginSession: open }),
+    onConnected: vi.fn(),
+    logger: { warn: (details, message) => warnings.push(details, message) },
+  });
+  // Session.canRunHostDeviceLogin decides ownerAppOnHost; session.test.ts covers that fence.
+  const owner = { connection: {}, ownerApp: true, ownerAppOnHost: true };
+  const refused = { connection: {}, ownerApp: true, ownerAppOnHost: false };
+  expect(service.canAccess("grok", refused)).toBe(false);
+  expect(() => service.start("grok", refused)).toThrow(ProviderLoginAccessError);
+  expect(() => service.start("grok")).toThrow(ProviderLoginAccessError);
+  expect(open).not.toHaveBeenCalled();
+
+  service.start("grok", owner);
+  await expect.poll(() => service.read("grok").status).toBe("waiting");
+  // Another owner app may not read the code or start a second login while this one runs.
+  const other = { connection: {}, ownerApp: true, ownerAppOnHost: true };
+  expect(service.canAccess("grok", other)).toBe(false);
+  service.start("grok", owner);
+  expect(open).toHaveBeenCalledTimes(1);
+  await service.disconnect(other.connection);
+  expect(service.read("grok").status).toBe("waiting");
+  await service.disconnect(owner.connection);
+  expect(service.read("grok").status).toBe("cancelled");
+  expect(session.disposals).toBe(1);
+  expect(service.canAccess("grok", other)).toBe(true);
+
+  // A CLI failure can carry its output; neither the state nor the log may repeat it.
+  open.mockRejectedValueOnce(new Error("refresh_token=fixture-secret"));
+  service.start("grok", other);
+  await expect.poll(() => service.read("grok").status).toBe("failed");
+  expect(JSON.stringify([service.read("grok"), warnings])).not.toContain("fixture-secret");
+  // A plugin's own login may hand the app only an https link.
+  const plain = new LoginSession();
+  plain.start = async () => ({ verificationUrl: "http://example.test/device", userCode: "AB12" });
+  open.mockResolvedValueOnce(plain);
+  service.start("grok", other);
+  await expect.poll(() => service.read("grok").status).toBe("failed");
+  await service.dispose();
+
+  // Account sign-ins keep their full start error in the log, as before.
+  const accounts = new ProviderLoginService({
+    getClient: () => ({ openAccountLoginSession: async () => Promise.reject(new Error("detail")) }),
+    onConnected: vi.fn(),
+    logger: { warn: (details, message) => warnings.push(details, message) },
+  });
+  accounts.start("codex");
+  await expect.poll(() => accounts.read("codex").status).toBe("failed");
+  expect(
+    JSON.stringify(warnings.at(-2), (_key, value) =>
+      value instanceof Error ? value.message : value,
+    ),
+  ).toContain("detail");
+  await accounts.dispose();
 });

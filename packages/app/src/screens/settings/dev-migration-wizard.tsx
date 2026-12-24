@@ -11,6 +11,7 @@ import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { useInstallationOwnerClient } from "@/execution-installation/panel";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
 import {
@@ -21,9 +22,9 @@ import {
   formatMigrationBytes as formatBytes,
   initialStepFor,
   keptFromHostLines,
+  retiredDevEnvironmentId,
   unacknowledgedKeptFromHost,
   shouldAutoInspectOnOpen,
-  type NodeProfileChoice,
   type WizardStep,
 } from "./dev-migration-model";
 
@@ -75,9 +76,10 @@ function MoveProgress({ progress }: { progress: DevMigrationProgress | null }) {
   if (progress?.conversations)
     details.push(progress.conversations.toLocaleString() + " conversations identified");
   if (progress?.bytesCopied) details.push(formatBytes(progress.bytesCopied) + " copied");
-  const label = progress
-    ? phases[progress.phase] + " " + groups[progress.group]
-    : "Preparing Dev operation";
+  let label = "Preparing Dev operation";
+  if (progress?.removalStep === "image") label = "Saving the Docker recovery image";
+  else if (progress?.removalStep === "remove") label = "Removing the Dev container";
+  else if (progress) label = phases[progress.phase] + " " + groups[progress.group];
   return (
     <View style={styles.progressPanel}>
       <View style={styles.statRow}>
@@ -224,6 +226,8 @@ function InventorySummary({
 }
 
 function receiptTitle(blocked: boolean, result: DevMigrationResult) {
+  if (result.registryImportError || result.registryImportSkippedCount)
+    return "Host import needs attention";
   if (blocked) return "Import blocked. Conversations have not been applied.";
   return result.registryImportPending
     ? "Data staged for the next Host restart"
@@ -283,7 +287,7 @@ function MigrationReceipt({
         ))}
       {keptFromHost.length > 0 ? (
         <Text style={styles.hint} testID="dev-migration-kept-from-host">
-          {`Changed in Dev after the Host imported them, so the Host's copy was kept and Dev's newer copy and newer journal entries are only in the backup: ${keptFromHost.join("; ")}. Dev's newer session transcript is on the Host with no thread pointing at it. Vorteo asks before deleting or converting.`}
+          {`Changed in Dev after the Host imported them, so the Host's copy was kept and Dev's newer copy and newer journal entries are only in the backup: ${keptFromHost.join("; ")}. Dev's newer session transcript is on the Host with no thread pointing at it. Vorteo asks before removal.`}
         </Text>
       ) : null}
       {(hasBlockers && canExcludeAll && onLeaveOutConflicts) ||
@@ -326,7 +330,7 @@ function StepBar({ step }: { step: WizardStep }) {
   const steps: { id: WizardStep; label: string }[] = [
     { id: "inspect", label: "1. Inspect" },
     { id: "migrate", label: "2. Move to Host" },
-    { id: "dispose", label: "3. Container" },
+    { id: "dispose", label: "3. Remove" },
     { id: "done", label: "4. Done" },
   ];
   return (
@@ -393,7 +397,7 @@ function InspectStep({
         ) : null}
         {!isUnavailable && canSkip ? (
           <Button variant="default" size="sm" onPress={onNextDispose} disabled={busy}>
-            Continue to container options
+            Continue to removal
           </Button>
         ) : null}
         {!isUnavailable && !canSkip ? (
@@ -482,7 +486,12 @@ function MigrateStep({
 
 function hasUnresolvedMigrationIssues(result?: DevMigrationResult): boolean {
   if (!result) return false;
-  return moveBlocked(result) || (result.registryImportSkippedCount ?? 0) > 0;
+  return (
+    moveBlocked(result) ||
+    !!result.registryImportPending ||
+    !!result.registryImportError ||
+    (result.registryImportSkippedCount ?? 0) > 0
+  );
 }
 
 function getDeleteButtonLabel(busy: boolean, isRemoving: boolean): string {
@@ -560,37 +569,31 @@ function BlockedMove({
 function DisposeStep({
   migrationResult,
   backupDir,
-  profile,
   busy,
   isRemoving,
   withoutDataMigration,
   canExcludeAll,
-  onSelectScoped,
-  onSelectFull,
   onDelete,
   onRetryRemove,
+  onRefresh,
   onRerunMigrate,
   onLeaveOutConflicts,
   onClearExclusions,
-  onConvert,
   interruptedConversion,
 }: {
   migrationResult?: DevMigrationResult;
   backupDir?: string;
   interruptedConversion?: DevEnvironmentStatus["interruptedConversion"];
-  profile: NodeProfileChoice;
   busy: boolean;
   isRemoving: boolean;
   withoutDataMigration: boolean;
   canExcludeAll: boolean;
-  onSelectScoped: () => void;
-  onSelectFull: () => void;
   onDelete: () => void;
   onRetryRemove: () => void;
+  onRefresh: () => void;
   onRerunMigrate: () => void;
   onLeaveOutConflicts: () => void;
   onClearExclusions: () => void;
-  onConvert: () => void;
 }) {
   const receipt = migrationResult ? (
     <MigrationReceipt
@@ -615,8 +618,30 @@ function DisposeStep({
       </BlockedMove>
     );
   }
+  if (migrationResult?.registryImportPending && !migrationResult.registryImportError) {
+    return (
+      <View style={styles.section}>
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Waiting for the Host to load your data</Text>
+          <Text style={styles.hint}>
+            Restart the Host through Installation controls. After it reconnects, check the import
+            here. Your data is already staged. You do not need to move it again.
+          </Text>
+          <Button
+            variant="default"
+            size="sm"
+            onPress={onRefresh}
+            disabled={busy}
+            testID="dev-migration-check-import"
+          >
+            Check import
+          </Button>
+        </View>
+        {receipt}
+      </View>
+    );
+  }
   const hasUnresolvedIssues = hasUnresolvedMigrationIssues(migrationResult);
-  const convertDisabled = busy || hasUnresolvedIssues || isRemoving || withoutDataMigration;
   const deleteButtonLabel = getDeleteButtonLabel(busy, isRemoving);
   return (
     <View style={styles.section}>
@@ -626,8 +651,8 @@ function DisposeStep({
           <Text style={styles.cardTitle}>An earlier conversion did not finish</Text>
           <Text style={styles.hint}>
             {interruptedConversion.restoreProblem
-              ? `It changed the Dev container's supervisor configuration, and Vorteo could not put the original back (${interruptedConversion.restoreProblem}). Choose Replace with Node to decide whether to keep the edited configuration.`
-              : "It left the legacy Dev service switched off inside the container. Choose Replace with Node: Vorteo stops the container if it is running, puts the original configuration back, moves anything that changed and converts again."}
+              ? `It changed the Dev container's supervisor configuration, and Vorteo could not put the original back (${interruptedConversion.restoreProblem}). The recovery image will include that configuration.`
+              : "It left the legacy Dev service switched off inside the container. Check the backup before removing this container."}
           </Text>
         </View>
       ) : null}
@@ -643,10 +668,8 @@ function DisposeStep({
         </View>
       ) : null}
 
-      <Text style={styles.lead}>Choose what happens to your legacy Dev container</Text>
-
       <View style={styles.card}>
-        <Text style={styles.cardTitle}>Option A: Delete Dev container (Recommended)</Text>
+        <Text style={styles.cardTitle}>Remove the legacy Dev container</Text>
         <Text style={styles.hint}>
           Stops the container, saves a local Docker recovery image, removes the container, and
           eliminates Docker as a Host dependency.
@@ -661,48 +684,11 @@ function DisposeStep({
           >
             {deleteButtonLabel}
           </Button>
-          {!withoutDataMigration ? (
+          {!withoutDataMigration && !isRemoving ? (
             <Button variant="ghost" size="sm" onPress={onRerunMigrate} disabled={busy}>
               Re-run data migration
             </Button>
           ) : null}
-        </View>
-      </View>
-
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Option B: Keep container as a Node</Text>
-        <Text style={styles.hint}>
-          Retires the legacy Dev server and replaces it with the lightweight vorteo-node daemon. All
-          primary conversations live on Home while isolated Linux work runs in the container.
-        </Text>
-        <View style={styles.actions}>
-          <Button
-            variant={profile === "scoped-user" ? "default" : "outline"}
-            size="sm"
-            onPress={onSelectScoped}
-            disabled={convertDisabled}
-          >
-            Workspace only (confined folders)
-          </Button>
-          <Button
-            variant={profile === "full-user" ? "default" : "outline"}
-            size="sm"
-            onPress={onSelectFull}
-            disabled={convertDisabled}
-          >
-            Full access (shell + files)
-          </Button>
-        </View>
-        <View style={styles.actions}>
-          <Button
-            variant="secondary"
-            size="sm"
-            onPress={onConvert}
-            disabled={convertDisabled}
-            testID="dev-migration-convert-node"
-          >
-            {busy ? "Converting…" : "Replace with Node"}
-          </Button>
         </View>
       </View>
     </View>
@@ -787,7 +773,6 @@ function DoneStep({
 function WizardStepBody({
   step,
   status,
-  profile,
   busy,
   withoutDataMigration,
   onInspect,
@@ -795,20 +780,17 @@ function WizardStepBody({
   onNextDispose,
   onRetireWithoutData,
   onMigrate,
-  onSelectScoped,
-  onSelectFull,
   onDelete,
   onRetryRemove,
+  onRefresh,
   onLeaveOutConflicts,
   onClearExclusions,
-  onConvert,
   dockerQuit,
   onQuitDocker,
   onClose,
 }: {
   step: WizardStep;
   status: DevEnvironmentStatus | null;
-  profile: NodeProfileChoice;
   busy: boolean;
   withoutDataMigration: boolean;
   onInspect: () => void;
@@ -816,13 +798,11 @@ function WizardStepBody({
   onNextDispose: () => void;
   onRetireWithoutData: () => void;
   onMigrate: () => void;
-  onSelectScoped: () => void;
-  onSelectFull: () => void;
   onDelete: () => void;
   onRetryRemove: () => void;
+  onRefresh: () => void;
   onLeaveOutConflicts: () => void;
   onClearExclusions: () => void;
-  onConvert: () => void;
   dockerQuit: boolean;
   onQuitDocker: () => void;
   onClose: () => void;
@@ -858,20 +838,17 @@ function WizardStepBody({
         migrationResult={status?.migration?.result}
         backupDir={status?.migration?.backupDir}
         interruptedConversion={status?.interruptedConversion}
-        profile={profile}
         busy={busy}
         isRemoving={status?.state === "removing"}
         withoutDataMigration={withoutDataMigration}
         // COMPAT(devMigrationExcludeAllConflicts): older Hosts reject the option.
         canExcludeAll={status?.capabilities?.excludeAllConflicts === true}
-        onSelectScoped={onSelectScoped}
-        onSelectFull={onSelectFull}
         onDelete={onDelete}
         onRetryRemove={onRetryRemove}
+        onRefresh={onRefresh}
         onRerunMigrate={onNextMigrate}
         onLeaveOutConflicts={onLeaveOutConflicts}
         onClearExclusions={onClearExclusions}
-        onConvert={onConvert}
       />
     );
   }
@@ -898,11 +875,18 @@ export function DevMigrationWizard({
   const client = useInstallationOwnerClient();
   const [status, setStatus] = useState<DevEnvironmentStatus | null>(null);
   const [step, setStep] = useState<WizardStep>("inspect");
-  const [profile, setProfile] = useState<NodeProfileChoice>("scoped-user");
   const [withoutDataMigration, setWithoutDataMigration] = useState(false);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<DevMigrationProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const syncRetiredHostProfile = useCallback((next: DevEnvironmentStatus | null) => {
+    const retiredId = retiredDevEnvironmentId(next);
+    if (!retiredId) return;
+    void getHostRuntimeStore()
+      .retireExecutionEnvironment(retiredId)
+      .catch(() => undefined);
+  }, []);
 
   const runAction = useCallback(
     async (fn: () => Promise<void>) => {
@@ -915,12 +899,16 @@ export function DevMigrationWizard({
         // A request can fail after the Host changed the environment's revision. Read it again,
         // so the next button is not refused as stale and the owner is never stuck on a step.
         const current = await client?.devEnvironment().catch(() => null);
-        if (current) setStatus(current);
+        if (current) {
+          setStatus(current);
+          syncRetiredHostProfile(current);
+          if (current.state === "removed") setStep("done");
+        }
       } finally {
         setBusy(false);
       }
     },
-    [client],
+    [client, syncRetiredHostProfile],
   );
 
   const loadAndInspect = useCallback(async () => {
@@ -928,6 +916,7 @@ export function DevMigrationWizard({
     await runAction(async () => {
       const current = await client.devEnvironment();
       setStatus(current);
+      syncRetiredHostProfile(current);
       if (!current) return;
       if (
         current.state === "removing" &&
@@ -948,7 +937,7 @@ export function DevMigrationWizard({
       }
       setStep(nextStep);
     });
-  }, [client, runAction]);
+  }, [client, runAction, syncRetiredHostProfile]);
 
   useEffect(() => {
     if (visible) void loadAndInspect();
@@ -1021,41 +1010,6 @@ export function DevMigrationWizard({
   );
 
   /**
-   * Moves anything that changed since the last move, right before a cutover. A Dev that ran, or
-   * a stopped one whose files changed, would otherwise have the cutover refused for changed
-   * data; a repeat move copies only what differs. Stops Dev first when the owner confirmed it.
-   * Returns null, with the reason shown, when the move leaves items that need a decision.
-   */
-  const moveChangesBeforeCutover = useCallback(
-    async (
-      prepared: { status: DevEnvironmentStatus; stop: StopConfirmation },
-      doing: "converting" | "deleting",
-    ): Promise<DevEnvironmentStatus | null> => {
-      // COMPAT(devMigrationStopContainer): an older Host is left to its own refusals.
-      if (!client || prepared.status.capabilities?.stopContainer !== true) return prepared.status;
-      if (prepared.status.migration?.stage !== "migrated") return prepared.status;
-      const moved = await client.changeDevEnvironment(
-        {
-          action: "migrate-data",
-          ...(prepared.status.capabilities?.recoverLegacyHistory
-            ? { recoverLegacyHistory: true as const }
-            : {}),
-          revision: prepared.status.revision,
-          ...prepared.stop,
-        },
-        setProgress,
-      );
-      setStatus(moved);
-      if (!hasUnresolvedMigrationIssues(moved.migration?.result)) return moved;
-      setError(
-        `Dev's changes were moved, but some items need a decision before ${doing}. Resolve them below, then try again.`,
-      );
-      return null;
-    },
-    [client],
-  );
-
-  /**
    * Before a cutover: when the last move kept the Host's copy of conversations that changed in
    * Dev afterwards, the owner is shown which ones and where Dev's copies are, and must agree.
    * Returns the field the request carries, or null when the owner declines.
@@ -1063,7 +1017,6 @@ export function DevMigrationWizard({
   const acknowledgeKeptFromHost = useCallback(
     async (
       current: DevEnvironmentStatus,
-      doing: "converting" | "deleting",
     ): Promise<{ acknowledgeKeptFromHost?: string[] } | null> => {
       // The whole set the Host still holds, not only what the last move found; one the owner
       // already agreed to is recorded on the Host, so a retry is not asked again.
@@ -1073,7 +1026,7 @@ export function DevMigrationWizard({
       const backup = current.migration?.backupDir ?? "the migration backup";
       const confirmed = await confirmDialog({
         title: "Keep the Host's copies?",
-        message: `These conversations changed in Dev after the Host imported them. The Host keeps its own copy; Dev's newer copy, and its newer journal entries, stay only in ${backup}. Dev's newer session transcript is on the Host, but no thread points at it; resume it by hand with the session and folder shown:\n\n${lines.join("\n")}\n\nContinue ${doing} the Dev container?`,
+        message: `These conversations changed in Dev after the Host imported them. The Host keeps its own copy; Dev's newer copy, and its newer journal entries, stay only in ${backup}. Dev's newer session transcript is on the Host, but no thread points at it; resume it by hand with the session and folder shown:\n\n${lines.join("\n")}\n\nContinue deleting the Dev container?`,
         confirmLabel: "Keep Host copies and continue",
         destructive: true,
       });
@@ -1159,6 +1112,7 @@ export function DevMigrationWizard({
   const applyRemovalStatus = useCallback(
     (next: DevEnvironmentStatus) => {
       setStatus(next);
+      syncRetiredHostProfile(next);
       if (next.state === "removed") {
         setStep("done");
         onCompleted?.(next);
@@ -1166,7 +1120,7 @@ export function DevMigrationWizard({
         setError(next.detail);
       }
     },
-    [onCompleted],
+    [onCompleted, syncRetiredHostProfile],
   );
 
   const handleDeleteContainer = useCallback(() => {
@@ -1189,12 +1143,11 @@ export function DevMigrationWizard({
         confirmLabel: "Stop and delete Dev",
       });
       if (!prepared) return;
-      // Retiring without data has nothing to move; otherwise pick up what changed first.
-      const current = withoutDataMigration
-        ? prepared.status
-        : await moveChangesBeforeCutover(prepared, "deleting");
-      if (!current) return;
-      const kept = await acknowledgeKeptFromHost(current, "deleting");
+      // Removal verifies the source, backup and applied receipt again on the Host.
+      // A new transfer here would replace the receipt we just verified.
+      const current = prepared.status;
+      if (hasUnresolvedMigrationIssues(current.migration?.result)) return;
+      const kept = await acknowledgeKeptFromHost(current);
       if (!kept) return;
       applyRemovalStatus(
         await client.changeDevEnvironment(
@@ -1217,7 +1170,6 @@ export function DevMigrationWizard({
     busy,
     withoutDataMigration,
     prepareStop,
-    moveChangesBeforeCutover,
     acknowledgeKeptFromHost,
     runAction,
   ]);
@@ -1233,7 +1185,7 @@ export function DevMigrationWizard({
       if (!prepared) return;
       // Already agreed to on the first attempt: the Host recorded it, so nothing is asked.
       // Anything the Host has listed since is shown here.
-      const kept = await acknowledgeKeptFromHost(prepared.status, "deleting");
+      const kept = await acknowledgeKeptFromHost(prepared.status);
       if (!kept) return;
       applyRemovalStatus(
         await client.changeDevEnvironment(
@@ -1259,69 +1211,6 @@ export function DevMigrationWizard({
     runAction,
   ]);
 
-  const handleConvertToNode = useCallback(() => {
-    if (!client || !status || busy) return;
-    void runAction(async () => {
-      const confirmed = await confirmDialog({
-        title: "Keep container as a Node?",
-        message:
-          "Vorteo retires the legacy Dev server inside this container, keeps all primary conversations on Home, and installs the lightweight Node daemon. The legacy Dev service is switched off in that container for good: the recovery image Vorteo saves is taken with it already off, and after a successful conversion there is no way back to the legacy daemon in that container. Conversion works on a stopped container: if Dev is running, Vorteo asks before stopping it and moves anything that changed since the last move, then starts the container again to install the Node.",
-        confirmLabel: "Convert to Node",
-      });
-      if (!confirmed) return;
-      // Conversion has one path, from a stopped container whose data is already on the Host.
-      // A Dev that has run since the move has rewritten its own records, so it is stopped and
-      // moved again here, in the same flow, instead of letting the conversion be refused.
-      const prepared = await prepareStop(status, {
-        title: "Stop the Dev container?",
-        lead: "Dev has been running since its data was moved, so converting it needs it stopped and anything that changed moved again.",
-        confirmLabel: "Stop Dev, move changes and convert",
-      });
-      if (!prepared) return;
-      const current = await moveChangesBeforeCutover(prepared, "converting");
-      if (!current) return;
-      const kept = await acknowledgeKeptFromHost(current, "converting");
-      if (!kept) return;
-      // An earlier conversion's config change that cannot be undone: the owner chooses.
-      const restoreProblem = current.interruptedConversion?.restoreProblem;
-      if (restoreProblem) {
-        const keep = await confirmDialog({
-          title: "Keep the edited supervisor configuration?",
-          message: `An earlier conversion changed the Dev container's supervisor configuration and Vorteo cannot put the original back (${restoreProblem}). Keeping the edited one means the legacy Dev service will not start by itself in that container. Convert with the edited configuration?`,
-          confirmLabel: "Keep it and convert",
-          destructive: true,
-        });
-        if (!keep) return;
-      }
-      const next = await client.changeDevEnvironment(
-        {
-          action: "convert-to-node",
-          revision: current.revision,
-          confirmConvert: true,
-          nodeProfile: profile,
-          ...kept,
-          ...(restoreProblem ? { keepEditedSupervisorConfig: true as const } : {}),
-        },
-        setProgress,
-      );
-      setStatus(next);
-      setStep("done");
-      onCompleted?.(next);
-    });
-  }, [
-    client,
-    status,
-    busy,
-    profile,
-    onCompleted,
-    prepareStop,
-    moveChangesBeforeCutover,
-    acknowledgeKeptFromHost,
-    runAction,
-  ]);
-
-  const selectScoped = useCallback(() => setProfile("scoped-user"), []);
-  const selectFull = useCallback(() => setProfile("full-user"), []);
   const goToMigrate = useCallback(() => {
     setWithoutDataMigration(false);
     setStep("migrate");
@@ -1370,7 +1259,6 @@ export function DevMigrationWizard({
           <WizardStepBody
             step={step}
             status={status}
-            profile={profile}
             busy={busy}
             withoutDataMigration={withoutDataMigration}
             onInspect={handleInspect}
@@ -1378,13 +1266,11 @@ export function DevMigrationWizard({
             onNextDispose={goToDispose}
             onRetireWithoutData={goToRetireWithoutData}
             onMigrate={handleMigrateData}
-            onSelectScoped={selectScoped}
-            onSelectFull={selectFull}
             onDelete={handleDeleteContainer}
             onRetryRemove={handleRetryRemoval}
+            onRefresh={loadAndInspect}
             onLeaveOutConflicts={handleLeaveOutConflicts}
             onClearExclusions={handleClearExclusions}
-            onConvert={handleConvertToNode}
             dockerQuit={dockerQuit}
             onQuitDocker={handleQuitDocker}
             onClose={onClose}

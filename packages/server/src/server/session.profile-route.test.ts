@@ -282,6 +282,8 @@ async function launchFromSession(
     paidUsage?: DaemonPaidUsage;
     /** The worker's create request (asWorkerOfOwnerLaunch) also carries accountChosenByOwner. */
     workerClaimsOwnerPick?: boolean;
+    /** After the create, a profile switch of the new thread with these fields (given its id). */
+    thenSwitch?: (threadId: string) => Record<string, unknown>;
   } = {},
 ) {
   const workdir = mkdtempSync(path.join(tmpdir(), "session-profile-route-"));
@@ -371,6 +373,7 @@ async function launchFromSession(
   const ownerRequest = (requestId: string) =>
     ownerCreateRequest(requestId, cwd, setup.profileId, options.request);
   const replies = () => repliesOf(emitted);
+  let factsReadCount = 0;
   try {
     const session = new Session({
       workspaceRuntimeStore: createWorkspaceRuntimeStore(),
@@ -435,6 +438,7 @@ async function launchFromSession(
         routableAccounts,
       }) => {
         if (options.factsReads) options.factsReads.count += 1;
+        factsReadCount += 1;
         return readProfileRouteFacts({
           options: setup.turns,
           choices,
@@ -458,6 +462,30 @@ async function launchFromSession(
     for (const [index, prepare] of (options.retries ?? []).entries()) {
       prepare();
       await session.handleMessage(ownerRequest(`req-owner-retry-${index + 1}`), connection);
+    }
+    if (options.thenSwitch) {
+      const [thread] = agentManager.listAgents();
+      const readsBefore = factsReadCount;
+      await session.handleMessage(
+        {
+          type: "agent.profile.switch.request",
+          requestId: "req-switch",
+          agentId: thread!.id,
+          provider: "claude-home",
+          profileId: setup.profileId,
+          ...options.thenSwitch(thread!.id),
+        } as never,
+        connection,
+      );
+      return {
+        switchReplies: emitted.flatMap((message) => {
+          const { type, payload } = message as { type?: string; payload?: Record<string, unknown> };
+          return type === "agent.profile.switch.response"
+            ? [{ accepted: payload?.accepted, error: payload?.error }]
+            : [];
+        }),
+        switchFactsReads: factsReadCount - readsBefore,
+      };
     }
     if (options.asWorkerOfOwnerLaunch) {
       // The owner's thread then creates a worker through the same session, as a subagent does.
@@ -528,15 +556,50 @@ test("the owner's composer launch of a shared profile follows the account order"
   expect(await launchFromSession("mobile")).toMatchObject({ provider: "claude-home", model: OPUS });
 });
 
-test("a create request from a command-line client keeps the account it names", async () => {
-  expect(await launchFromSession("cli")).toMatchObject({ provider: "claude-work", model: OPUS });
+test("a create request from a command-line client follows the profile's order", async () => {
+  // It names Work, which is not the owner's pick: Work is out of Opus, so Home runs it.
+  expect(await launchFromSession("cli")).toMatchObject({ provider: "claude-home", model: OPUS });
 });
 
-test("an agent creating a worker through the owner's session keeps the account it names", async () => {
-  // The path a subagent or Factory-like tool uses: a create request carrying its caller agent.
+test("an agent creating a helper through the owner's session follows the profile's order", async () => {
+  // The path a subagent uses: a create request carrying its caller agent, which has no worker.
   expect(
     await launchFromSession("mobile", plannerSetup, { asWorkerOfOwnerLaunch: true }),
-  ).toMatchObject({ provider: "claude-work", model: OPUS });
+  ).toMatchObject({ provider: "claude-home", model: OPUS });
+});
+
+describe("B1: only the owner's own app may make a switch use account order", () => {
+  // assertProfileSwitchRouteRequest: refused before any account fact is read.
+  test.each([
+    { name: "a command-line client", client: "cli" as const, fields: { routeProfile: true } },
+    {
+      name: "a request with callerAgentId",
+      client: "mobile" as const,
+      fields: (threadId: string) => ({ routeProfile: true, callerAgentId: threadId }),
+    },
+    {
+      name: "no profile",
+      client: "mobile" as const,
+      fields: { routeProfile: true, profileId: undefined },
+    },
+    { name: "a dry run", client: "mobile" as const, fields: { routeProfile: true, dryRun: true } },
+    {
+      name: "an owner's pick without routing",
+      client: "mobile" as const,
+      fields: { accountChosenByOwner: true },
+    },
+  ])("$name is refused", async ({ client, fields }) => {
+    expect(
+      await launchFromSession(client, plannerSetup, {
+        thenSwitch: (threadId) => (typeof fields === "function" ? fields(threadId) : fields),
+      }),
+    ).toEqual({
+      switchReplies: [
+        { accepted: false, error: "This request cannot use account order to switch profiles." },
+      ],
+      switchFactsReads: 0,
+    });
+  });
 });
 
 describe("B1: only the owner's own app tap may take an account past its plan", () => {
@@ -567,7 +630,8 @@ describe("B1: only the owner's own app tap may take an account past its plan", (
           asWorkerOfOwnerLaunch: true,
           workerClaimsOwnerPick: true,
         }),
-      ).toMatchObject({ provider: "claude-work", queuedTurnRuns: false });
+        // The claim neither keeps Work (the profile's order places it) nor unlocks paid usage.
+      ).toMatchObject({ provider: "claude-home", queuedTurnRuns: false });
     });
 
     test(`${name}: the owner app's own tap runs (control)`, async () => {

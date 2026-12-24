@@ -1,5 +1,4 @@
 import {
-  decorateStandingWorkspaces,
   reuseEqualScheduleStates,
   scheduledWorkspaceStates,
 } from "@/workspace/lifecycle/scheduled-workspaces";
@@ -182,7 +181,7 @@ it("shows Paused only when all remaining workspace schedules are paused", () => 
   expect(project([]).size).toBe(0);
 });
 
-it("keeps schedule and standing identities until a state or standing value changes", () => {
+it("keeps schedule states identical until a state changes", () => {
   const target = { type: "agent" as const, agentId: "agent" };
   const project = (status: "active" | "paused") =>
     scheduledWorkspaceStates(
@@ -202,41 +201,4 @@ it("keeps schedule and standing identities until a state or standing value chang
   expect(paused).not.toBe(states);
   expect(paused.get("host:workspace")).toBe("paused");
   expect(reuseEqualScheduleStates(states, new Map())).not.toBe(states);
-
-  const scheduledEntry = { name: "scheduled" };
-  const entries = new Map<string, { name: string; protected?: boolean }>([
-    ["host:workspace", scheduledEntry],
-    ["host:other", { name: "other" }],
-  ]);
-  const first = decorateStandingWorkspaces({ entries, scheduleStates: states });
-  expect([...first.decorated]).toEqual([
-    ["host:workspace", { name: "scheduled", standing: true }],
-    ["host:other", { name: "other", standing: false }],
-  ]);
-  const unrelated = decorateStandingWorkspaces({
-    entries: new Map(entries),
-    scheduleStates: new Map(states),
-    previous: first,
-  });
-  expect(unrelated.decorated).toBe(first.decorated);
-
-  const unscheduled = decorateStandingWorkspaces({
-    entries,
-    scheduleStates: new Map(),
-    previous: unrelated,
-  });
-  expect(unscheduled.decorated).not.toBe(first.decorated);
-  expect(unscheduled.decorated.get("host:workspace")).toEqual({
-    name: "scheduled",
-    standing: false,
-  });
-  expect(unscheduled.decorated.get("host:other")).toBe(first.decorated.get("host:other"));
-
-  const renamed = decorateStandingWorkspaces({
-    entries: new Map([...entries, ["host:workspace", { name: "renamed" }]]),
-    scheduleStates: states,
-    previous: first,
-  });
-  expect(renamed.decorated.get("host:workspace")).toEqual({ name: "renamed", standing: true });
-  expect(renamed.decorated.get("host:other")).toBe(first.decorated.get("host:other"));
 });

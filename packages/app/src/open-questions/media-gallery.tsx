@@ -4,22 +4,47 @@ import {
   type QuestionMediaItem,
   type QuestionOption,
 } from "@getpaseo/protocol/agent-questions";
-import { Check, ChevronLeft, ChevronRight, Grid2X2, Image as ImageIcon } from "lucide-react-native";
-import { useCallback, useMemo, useState } from "react";
-import { Image, Text, View, type GestureResponderEvent } from "react-native";
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Grid2X2,
+  Image as ImageIcon,
+  PanelBottomClose,
+  PanelBottomOpen,
+  PanelRightClose,
+  PanelRightOpen,
+} from "lucide-react-native";
+import { useCallback, useMemo, useReducer, useState } from "react";
+import {
+  Image,
+  Text,
+  View,
+  type GestureResponderEvent,
+  type LayoutChangeEvent,
+} from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ClipPlayer } from "@/components/clip-player";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { AdaptiveModalSheet, FULL_SHEET_SNAP_POINTS } from "@/components/adaptive-modal-sheet";
+import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
+import { ArtifactLinkContext, useArtifactLinkOpener } from "@/previews/artifact-link-context";
 import { Button } from "@/components/ui/button";
 import { LinkedText } from "@/components/ui/linked-text";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { useGlobalOverlayLayer } from "@/lib/overlay-root";
 import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
+import {
+  resolveAdaptiveMediaChromeLayout,
+  type AdaptiveMediaChromePlacement,
+  type MediaDimensions,
+} from "@/utils/adaptive-media-layout";
+import { ZoomableImage } from "@/components/zoomable-viewport/image";
 import { useVortonTouch } from "@/vorton-touch";
 import { optionButtonLabel } from "./model";
 
@@ -28,8 +53,15 @@ const ThemedImageIcon = withUnistyles(ImageIcon);
 const ThemedChevronLeft = withUnistyles(ChevronLeft);
 const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedGrid = withUnistyles(Grid2X2);
+const ThemedPanelRightClose = withUnistyles(PanelRightClose);
+const ThemedPanelRightOpen = withUnistyles(PanelRightOpen);
+const ThemedPanelBottomClose = withUnistyles(PanelBottomClose);
+const ThemedPanelBottomOpen = withUnistyles(PanelBottomOpen);
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const fgIcon = (theme: Theme) => ({ color: theme.colors.foreground });
+const GALLERY_SIDE_PANEL_WIDTH = 316;
+const GALLERY_BOTTOM_DOCK_HEIGHT_WITH_STRIP = 132;
+const GALLERY_BOTTOM_DOCK_HEIGHT_SINGLE = 84;
 
 export interface QuestionGallerySlide {
   key: string;
@@ -219,12 +251,14 @@ function GalleryStripTile({
   slide,
   idx,
   active,
+  variant,
   httpBase,
   onChooseSlide,
 }: {
   slide: QuestionGallerySlide;
   idx: number;
   active: boolean;
+  variant: AdaptiveMediaChromePlacement;
   httpBase: string | null;
   onChooseSlide: (idx: number) => void;
 }) {
@@ -233,10 +267,11 @@ function GalleryStripTile({
     [httpBase, slide.mediaId],
   );
   const press = useCallback(() => onChooseSlide(idx), [idx, onChooseSlide]);
+  const tileStyle = variant === "side" ? styles.sideStripTile : styles.stripTile;
   return (
     <PressHighlight
       onPress={press}
-      style={[styles.stripTile, active && styles.stripTileActive]}
+      style={[tileStyle, active && styles.stripTileActive]}
       accessibilityRole="button"
       accessibilityLabel={`Show ${slide.optionLabel}${slide.caption ? ` ${slide.caption}` : ""}`}
       testID={`question-gallery-thumb-${idx}`}
@@ -268,33 +303,48 @@ function GalleryStage({
   canNavigate,
   onPrev,
   onNext,
+  onImageDimensions,
 }: {
   current: QuestionGallerySlide;
   httpBase: string | null;
   canNavigate: boolean;
   onPrev: () => void;
   onNext: () => void;
+  onImageDimensions: (mediaId: string, dimensions: MediaDimensions) => void;
 }) {
   const source = useMemo(
     () => (httpBase ? { uri: questionMediaUrl(httpBase, current.mediaId) } : null),
     [current.mediaId, httpBase],
   );
+  const handleImageDimensions = useCallback(
+    (dims: MediaDimensions) => {
+      onImageDimensions(current.mediaId, dims);
+    },
+    [current.mediaId, onImageDimensions],
+  );
+  const isClip = /^(audio|video)\//.test(current.mimeType ?? "");
+  const prevButtonStyle = isClip
+    ? [styles.navButton, styles.navPrevInline]
+    : [styles.navButton, styles.navButtonOverlay, styles.navPrevOverlay];
+  const nextButtonStyle = isClip
+    ? [styles.navButton, styles.navNextInline]
+    : [styles.navButton, styles.navButtonOverlay, styles.navNextOverlay];
   return (
     <View style={styles.stageContainer}>
       {canNavigate ? (
         <PressHighlight
           onPress={onPrev}
-          style={[styles.navButton, styles.navPrev]}
+          style={prevButtonStyle}
           accessibilityRole="button"
           accessibilityLabel="Previous image"
           testID="question-gallery-prev"
         >
-          <ThemedChevronLeft size={24} uniProps={fgIcon} />
+          <ThemedChevronLeft size={22} uniProps={fgIcon} />
         </PressHighlight>
       ) : null}
 
       <View style={styles.stageImageWrap}>
-        {source && /^(audio|video)\//.test(current.mimeType ?? "") ? (
+        {source && isClip ? (
           <ClipPlayer
             key={current.mediaId}
             uri={source.uri}
@@ -302,34 +352,36 @@ function GalleryStage({
             label={current.caption || current.optionLabel}
           />
         ) : null}
-        {source && !/^(audio|video)\//.test(current.mimeType ?? "") && (
-          <Image
-            source={source}
+        {source && !isClip ? (
+          <ZoomableImage
+            key={current.mediaId}
+            uri={source.uri}
             style={styles.stageImage}
-            resizeMode="contain"
-            accessibilityIgnoresInvertColors
+            minScale={1}
+            onDimensions={handleImageDimensions}
             accessibilityLabel={`${current.optionLabel}${current.caption ? ` — ${current.caption}` : ""}`}
+            testID="question-gallery-image"
           />
-        )}
-        {!source && (
+        ) : null}
+        {!source ? (
           <View style={styles.stageFallback}>
             <ThemedImageIcon size={36} uniProps={mutedIcon} />
             <Text style={styles.headerMeta}>
               Connect directly to this host to view full-resolution images.
             </Text>
           </View>
-        )}
+        ) : null}
       </View>
 
       {canNavigate ? (
         <PressHighlight
           onPress={onNext}
-          style={[styles.navButton, styles.navNext]}
+          style={nextButtonStyle}
           accessibilityRole="button"
           accessibilityLabel="Next image"
           testID="question-gallery-next"
         >
-          <ThemedChevronRight size={24} uniProps={fgIcon} />
+          <ThemedChevronRight size={22} uniProps={fgIcon} />
         </PressHighlight>
       ) : null}
     </View>
@@ -370,6 +422,8 @@ function useGalleryArrowNav({
     keys: GALLERY_NAV_KEYS,
     active: canNavigate,
     layer: modalLayer,
+    focusBehavior: "none",
+    manageFocus: false,
     onKeyDown: handleKeyDown,
   });
 }
@@ -411,21 +465,55 @@ function GalleryGridToggleButton({
   );
 }
 
-function GalleryFooter({
-  current,
-  slides,
-  safeIndex,
-  showAllGrid,
-  httpBase,
-  isOpen,
-  isMulti,
-  isCurrentSelected,
-  canAnswer,
-  pending,
-  hasAction,
-  onPrimaryAction,
-  onChooseSlide,
+function detailsToggleIcon(placement: AdaptiveMediaChromePlacement, showDetails: boolean) {
+  if (placement === "side") {
+    return showDetails ? ThemedPanelRightClose : ThemedPanelRightOpen;
+  }
+  return showDetails ? ThemedPanelBottomClose : ThemedPanelBottomOpen;
+}
+
+function GalleryDetailsToggleButton({
+  placement,
+  showDetails,
+  onToggle,
 }: {
+  placement: AdaptiveMediaChromePlacement;
+  showDetails: boolean;
+  onToggle: () => void;
+}) {
+  const isTouch = useVortonTouch();
+  const buttonStyle = useMemo(
+    () => [
+      styles.iconButton,
+      isTouch ? styles.iconButtonTouch : styles.iconButtonDesktop,
+      showDetails && styles.iconButtonActive,
+    ],
+    [isTouch, showDetails],
+  );
+  const label = showDetails ? "Hide details" : "Show details";
+  const Icon = detailsToggleIcon(placement, showDetails);
+  return (
+    <Tooltip enabledOnDesktop enabledOnMobile={false}>
+      <TooltipTrigger asChild>
+        <PressHighlight
+          onPress={onToggle}
+          style={buttonStyle}
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          aria-pressed={showDetails}
+          testID="question-gallery-details-toggle"
+        >
+          <Icon size={17} uniProps={fgIcon} />
+        </PressHighlight>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" offset={6}>
+        <TooltipText label={label} />
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+interface GalleryChromeProps {
   current: QuestionGallerySlide;
   slides: readonly QuestionGallerySlide[];
   safeIndex: number;
@@ -439,17 +527,108 @@ function GalleryFooter({
   hasAction: boolean;
   onPrimaryAction: () => void;
   onChooseSlide: (idx: number) => void;
-}) {
+}
+
+function GallerySideInspector({
+  current,
+  slides,
+  safeIndex,
+  showAllGrid,
+  httpBase,
+  isOpen,
+  isMulti,
+  isCurrentSelected,
+  canAnswer,
+  pending,
+  hasAction,
+  onPrimaryAction,
+  onChooseSlide,
+}: GalleryChromeProps) {
   const detail = current.caption ?? current.optionDescription;
   return (
-    <View style={styles.footer}>
+    <View style={styles.sideInspector} testID="question-gallery-chrome-side">
+      <View style={styles.sideMetaSection}>
+        <View style={styles.sideTitleRow}>
+          <Text style={styles.footerOptionTitle} numberOfLines={2}>
+            {current.optionLabel}
+          </Text>
+          {slides.length > 1 ? (
+            <Text style={styles.sideSlideCount}>{`${safeIndex + 1} / ${slides.length}`}</Text>
+          ) : null}
+        </View>
+        {detail ? (
+          <ScrollView style={styles.sideDetailScroll} showsVerticalScrollIndicator={false}>
+            <LinkedText style={styles.footerOptionDesc}>{detail}</LinkedText>
+          </ScrollView>
+        ) : null}
+        {isOpen && hasAction ? (
+          <Button
+            variant={isMulti && isCurrentSelected ? "secondary" : "default"}
+            size="md"
+            leftIcon={isMulti && isCurrentSelected ? Check : undefined}
+            disabled={!canAnswer || pending}
+            loading={pending}
+            onPress={onPrimaryAction}
+            style={styles.sideSelectButton}
+            testID="question-gallery-select-option"
+          >
+            {selectActionLabel(isMulti, isCurrentSelected, current.optionLabel)}
+          </Button>
+        ) : null}
+      </View>
+
+      {slides.length > 1 ? (
+        <View style={styles.sideStripContainer}>
+          <ScrollView
+            style={styles.sideStripScroll}
+            contentContainerStyle={styles.sideStripContent}
+            showsVerticalScrollIndicator={false}
+            testID="question-gallery-strip"
+          >
+            {slides.map((slide, idx) => (
+              <GalleryStripTile
+                key={slide.key}
+                slide={slide}
+                idx={idx}
+                active={idx === safeIndex && !showAllGrid}
+                variant="side"
+                httpBase={httpBase}
+                onChooseSlide={onChooseSlide}
+              />
+            ))}
+          </ScrollView>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function GalleryBottomDock({
+  current,
+  slides,
+  safeIndex,
+  showAllGrid,
+  isCompact,
+  httpBase,
+  isOpen,
+  isMulti,
+  isCurrentSelected,
+  canAnswer,
+  pending,
+  hasAction,
+  onPrimaryAction,
+  onChooseSlide,
+}: GalleryChromeProps & { isCompact: boolean }) {
+  const detail = current.caption ?? current.optionDescription;
+  return (
+    <View style={styles.footer} testID="question-gallery-chrome-bottom">
       <View style={styles.footerRow}>
         <View style={styles.footerInfo}>
           <Text style={styles.footerOptionTitle} numberOfLines={1}>
             {current.optionLabel}
           </Text>
           {detail ? (
-            <LinkedText style={styles.footerOptionDesc} numberOfLines={2}>
+            <LinkedText style={styles.footerOptionDesc} numberOfLines={isCompact ? 3 : 1}>
               {detail}
             </LinkedText>
           ) : null}
@@ -483,6 +662,7 @@ function GalleryFooter({
               slide={slide}
               idx={idx}
               active={idx === safeIndex && !showAllGrid}
+              variant="bottom"
               httpBase={httpBase}
               onChooseSlide={onChooseSlide}
             />
@@ -493,10 +673,263 @@ function GalleryFooter({
   );
 }
 
+function GalleryHeaderActions({
+  slideCount,
+  showAllGrid,
+  chromePlacement,
+  showDetails,
+  onToggleGrid,
+  onToggleDetails,
+}: {
+  slideCount: number;
+  showAllGrid: boolean;
+  chromePlacement: AdaptiveMediaChromePlacement;
+  showDetails: boolean;
+  onToggleGrid: () => void;
+  onToggleDetails: () => void;
+}) {
+  return (
+    <>
+      {slideCount > 1 ? (
+        <GalleryGridToggleButton showAllGrid={showAllGrid} onToggle={onToggleGrid} />
+      ) : null}
+      {!showAllGrid ? (
+        <GalleryDetailsToggleButton
+          placement={chromePlacement}
+          showDetails={showDetails}
+          onToggle={onToggleDetails}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function formatGalleryHeaderSubtitle(
+  current: QuestionGallerySlide | undefined,
+  safeIndex: number,
+  total: number,
+): string {
+  if (!current) return "";
+  const captionPart = current.caption ? ` · ${current.caption}` : "";
+  return `${current.optionLabel}${captionPart} (${safeIndex + 1} / ${total})`;
+}
+
+function GalleryBody({
+  current,
+  slides,
+  safeIndex,
+  showAllGrid,
+  showDetails,
+  isCompact,
+  chromePlacement,
+  httpBase,
+  canNavigate,
+  isOpen,
+  isMulti,
+  isCurrentSelected,
+  canAnswer,
+  pending,
+  hasAction,
+  onBodyLayout,
+  onPrev,
+  onNext,
+  onPrimaryAction,
+  onChooseSlide,
+  onImageDimensions,
+}: GalleryChromeProps & {
+  isCompact: boolean;
+  chromePlacement: AdaptiveMediaChromePlacement;
+  showDetails: boolean;
+  canNavigate: boolean;
+  onBodyLayout: (event: LayoutChangeEvent) => void;
+  onPrev: () => void;
+  onNext: () => void;
+  onImageDimensions: (mediaId: string, dims: MediaDimensions) => void;
+}) {
+  const setArrowScope = useGalleryArrowNav({
+    canNavigate,
+    onPrev,
+    onNext,
+  });
+  const useSideInspector = !showAllGrid && showDetails && chromePlacement === "side";
+  const showBottomDock = (showAllGrid || showDetails) && !useSideInspector;
+
+  return (
+    <View
+      ref={setArrowScope}
+      onLayout={onBodyLayout}
+      style={[styles.root, useSideInspector && styles.rootRow]}
+    >
+      {showAllGrid ? (
+        <ScrollView
+          style={styles.gridScroll}
+          contentContainerStyle={styles.gridContent}
+          testID="question-gallery-grid"
+        >
+          {slides.map((slide, idx) => (
+            <GalleryGridTile
+              key={slide.key}
+              slide={slide}
+              idx={idx}
+              active={idx === safeIndex}
+              httpBase={httpBase}
+              onChooseSlide={onChooseSlide}
+            />
+          ))}
+        </ScrollView>
+      ) : (
+        <GalleryStage
+          current={current}
+          httpBase={httpBase}
+          canNavigate={canNavigate}
+          onPrev={onPrev}
+          onNext={onNext}
+          onImageDimensions={onImageDimensions}
+        />
+      )}
+
+      {useSideInspector ? (
+        <GallerySideInspector
+          current={current}
+          slides={slides}
+          safeIndex={safeIndex}
+          showAllGrid={showAllGrid}
+          httpBase={httpBase}
+          isOpen={isOpen}
+          isMulti={isMulti}
+          isCurrentSelected={isCurrentSelected}
+          canAnswer={canAnswer}
+          pending={pending}
+          hasAction={hasAction}
+          onPrimaryAction={onPrimaryAction}
+          onChooseSlide={onChooseSlide}
+        />
+      ) : null}
+
+      {showBottomDock ? (
+        <GalleryBottomDock
+          current={current}
+          slides={slides}
+          safeIndex={safeIndex}
+          showAllGrid={showAllGrid}
+          isCompact={isCompact}
+          httpBase={httpBase}
+          isOpen={isOpen}
+          isMulti={isMulti}
+          isCurrentSelected={isCurrentSelected}
+          canAnswer={canAnswer}
+          pending={pending}
+          hasAction={hasAction}
+          onPrimaryAction={onPrimaryAction}
+          onChooseSlide={onChooseSlide}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+interface GalleryLayoutState {
+  bodySize: MediaDimensions;
+  mediaDimensions: Record<string, MediaDimensions>;
+  placement: AdaptiveMediaChromePlacement | null;
+}
+
+interface GalleryLayoutContext {
+  compact: boolean;
+  showAllGrid: boolean;
+  currentMediaId: string | null;
+  currentIsClip: boolean;
+  bottomDockHeight: number;
+}
+
+type GalleryLayoutAction =
+  | { type: "bodyLayout"; size: MediaDimensions; context: GalleryLayoutContext }
+  | {
+      type: "imageDimensions";
+      mediaId: string;
+      dims: MediaDimensions;
+      context: GalleryLayoutContext;
+    }
+  | { type: "resolve"; context: GalleryLayoutContext };
+
+const INITIAL_GALLERY_LAYOUT_STATE: GalleryLayoutState = {
+  bodySize: { width: 0, height: 0 },
+  mediaDimensions: {},
+  placement: null,
+};
+
+function computeNextGalleryPlacement(
+  bodySize: MediaDimensions,
+  mediaDimensions: Record<string, MediaDimensions>,
+  previousPlacement: AdaptiveMediaChromePlacement | null,
+  context: GalleryLayoutContext,
+): AdaptiveMediaChromePlacement {
+  if (context.showAllGrid) return "bottom";
+  const dims =
+    context.currentMediaId && !context.currentIsClip
+      ? mediaDimensions[context.currentMediaId]
+      : undefined;
+  return resolveAdaptiveMediaChromeLayout({
+    compact: context.compact,
+    containerWidth: bodySize.width,
+    containerHeight: bodySize.height,
+    mediaWidth: dims?.width,
+    mediaHeight: dims?.height,
+    sidePanelWidth: GALLERY_SIDE_PANEL_WIDTH,
+    bottomBarHeight: context.bottomDockHeight,
+    previousPlacement,
+  }).placement;
+}
+
+function galleryLayoutReducer(
+  state: GalleryLayoutState,
+  action: GalleryLayoutAction,
+): GalleryLayoutState {
+  if (action.type === "bodyLayout") {
+    const unchanged =
+      Math.abs(state.bodySize.width - action.size.width) < 2 &&
+      Math.abs(state.bodySize.height - action.size.height) < 2;
+    if (unchanged && state.placement !== null) return state;
+    const bodySize = unchanged ? state.bodySize : action.size;
+    const placement = computeNextGalleryPlacement(
+      bodySize,
+      state.mediaDimensions,
+      state.placement,
+      action.context,
+    );
+    return { ...state, bodySize, placement };
+  }
+  if (action.type === "imageDimensions") {
+    const existing = state.mediaDimensions[action.mediaId];
+    if (
+      existing &&
+      existing.width === action.dims.width &&
+      existing.height === action.dims.height
+    ) {
+      return state;
+    }
+    const mediaDimensions = { ...state.mediaDimensions, [action.mediaId]: action.dims };
+    const placement = computeNextGalleryPlacement(
+      state.bodySize,
+      mediaDimensions,
+      state.placement,
+      action.context,
+    );
+    return { ...state, mediaDimensions, placement };
+  }
+  const placement = computeNextGalleryPlacement(
+    state.bodySize,
+    state.mediaDimensions,
+    state.placement,
+    action.context,
+  );
+  return placement === state.placement ? state : { ...state, placement };
+}
+
 /**
  * Full-screen gallery lightbox for all preview images associated with one Open Question.
  * Supports prev/next (buttons + arrow keys), a full tile overview / thumbnail strip of every
- * image in the question, and direct option selection from the lightbox footer.
+ * image in the question, aspect-ratio-aware inspector placement, and direct option selection.
  */
 export function QuestionMediaGalleryModal({
   question,
@@ -521,41 +954,120 @@ export function QuestionMediaGalleryModal({
   onToggleMultiOption?: (optionId: string) => void;
   onClose: () => void;
 }) {
+  const isCompact = useIsCompactFormFactor();
   const [index, setIndex] = useState(() =>
     Math.max(0, Math.min(initialIndex, Math.max(0, slides.length - 1))),
   );
   const [showAllGrid, setShowAllGrid] = useState(false);
+  const [showDetails, setShowDetails] = useState(true);
+  const [layoutState, dispatchLayout] = useReducer(
+    galleryLayoutReducer,
+    INITIAL_GALLERY_LAYOUT_STATE,
+  );
 
   const safeIndex = Math.max(0, Math.min(index, Math.max(0, slides.length - 1)));
   const current = slides[safeIndex];
   const canNavigate = slides.length > 1;
+  const bottomDockHeight = canNavigate
+    ? GALLERY_BOTTOM_DOCK_HEIGHT_WITH_STRIP
+    : GALLERY_BOTTOM_DOCK_HEIGHT_SINGLE;
+  const currentIsClip = /^(audio|video)\//.test(current?.mimeType ?? "");
+
+  const layoutContextForSlide = useCallback(
+    (slide: QuestionGallerySlide | undefined, gridOpen: boolean): GalleryLayoutContext => ({
+      compact: isCompact,
+      showAllGrid: gridOpen,
+      currentMediaId: slide?.mediaId ?? null,
+      currentIsClip: /^(audio|video)\//.test(slide?.mimeType ?? ""),
+      bottomDockHeight,
+    }),
+    [bottomDockHeight, isCompact],
+  );
 
   const goPrev = useCallback(() => {
+    const nextIdx = safeIndex <= 0 ? slides.length - 1 : safeIndex - 1;
     setShowAllGrid(false);
-    setIndex((currentIdx) => (currentIdx <= 0 ? slides.length - 1 : currentIdx - 1));
-  }, [slides.length]);
+    setIndex(nextIdx);
+    dispatchLayout({ type: "resolve", context: layoutContextForSlide(slides[nextIdx], false) });
+  }, [layoutContextForSlide, safeIndex, slides]);
 
   const goNext = useCallback(() => {
+    const nextIdx = safeIndex >= slides.length - 1 ? 0 : safeIndex + 1;
     setShowAllGrid(false);
-    setIndex((currentIdx) => (currentIdx >= slides.length - 1 ? 0 : currentIdx + 1));
-  }, [slides.length]);
+    setIndex(nextIdx);
+    dispatchLayout({ type: "resolve", context: layoutContextForSlide(slides[nextIdx], false) });
+  }, [layoutContextForSlide, safeIndex, slides]);
 
-  const toggleGrid = useCallback(() => setShowAllGrid((v) => !v), []);
-  const chooseSlide = useCallback((idx: number) => {
-    setIndex(idx);
-    setShowAllGrid(false);
-  }, []);
+  const toggleGrid = useCallback(() => {
+    const next = !showAllGrid;
+    setShowAllGrid(next);
+    dispatchLayout({ type: "resolve", context: layoutContextForSlide(current, next) });
+  }, [current, layoutContextForSlide, showAllGrid]);
+  const toggleDetails = useCallback(() => setShowDetails((v) => !v), []);
+  const chooseSlide = useCallback(
+    (idx: number) => {
+      setIndex(idx);
+      setShowAllGrid(false);
+      dispatchLayout({ type: "resolve", context: layoutContextForSlide(slides[idx], false) });
+    },
+    [layoutContextForSlide, slides],
+  );
 
-  const setArrowScope = useGalleryArrowNav({
-    canNavigate,
-    onPrev: goPrev,
-    onNext: goNext,
-  });
+  const handleBodyLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const { width, height } = event.nativeEvent.layout;
+      if (width <= 0 || height <= 0) return;
+      dispatchLayout({
+        type: "bodyLayout",
+        size: { width, height },
+        context: layoutContextForSlide(current, showAllGrid),
+      });
+    },
+    [current, layoutContextForSlide, showAllGrid],
+  );
+
+  const handleImageDimensions = useCallback(
+    (mediaId: string, dims: MediaDimensions) => {
+      dispatchLayout({
+        type: "imageDimensions",
+        mediaId,
+        dims,
+        context: layoutContextForSlide(current, showAllGrid),
+      });
+    },
+    [current, layoutContextForSlide, showAllGrid],
+  );
 
   const isMulti = question.input?.kind === "multi";
   const isOpen = question.status === "open";
   const currentOptionId = current?.optionId ?? "";
   const isCurrentSelected = Boolean(selectedOptionIds?.includes(currentOptionId));
+
+  const chromePlacement: AdaptiveMediaChromePlacement = useMemo(
+    () =>
+      computeNextGalleryPlacement(
+        layoutState.bodySize,
+        layoutState.mediaDimensions,
+        layoutState.placement,
+        {
+          compact: isCompact,
+          showAllGrid,
+          currentMediaId: current?.mediaId ?? null,
+          currentIsClip,
+          bottomDockHeight,
+        },
+      ),
+    [
+      bottomDockHeight,
+      current?.mediaId,
+      currentIsClip,
+      isCompact,
+      layoutState.bodySize,
+      layoutState.mediaDimensions,
+      layoutState.placement,
+      showAllGrid,
+    ],
+  );
 
   const handlePrimaryAction = useCallback(() => {
     if (!isOpen || !canAnswer || pending || !currentOptionId) return;
@@ -576,9 +1088,7 @@ export function QuestionMediaGalleryModal({
     pending,
   ]);
 
-  const headerSubtitle = current
-    ? `${current.optionLabel}${current.caption ? ` · ${current.caption}` : ""} (${safeIndex + 1} / ${slides.length})`
-    : "";
+  const headerSubtitle = formatGalleryHeaderSubtitle(current, safeIndex, slides.length);
 
   const header = useMemo(
     () => ({
@@ -589,12 +1099,40 @@ export function QuestionMediaGalleryModal({
           {headerSubtitle}
         </Text>
       ),
-      actions:
-        slides.length > 1 ? (
-          <GalleryGridToggleButton showAllGrid={showAllGrid} onToggle={toggleGrid} />
-        ) : undefined,
+      actions: (
+        <GalleryHeaderActions
+          slideCount={slides.length}
+          showAllGrid={showAllGrid}
+          chromePlacement={chromePlacement}
+          showDetails={showDetails}
+          onToggleGrid={toggleGrid}
+          onToggleDetails={toggleDetails}
+        />
+      ),
     }),
-    [headerSubtitle, question.question, showAllGrid, slides.length, toggleGrid],
+    [
+      chromePlacement,
+      headerSubtitle,
+      question.question,
+      showAllGrid,
+      showDetails,
+      slides.length,
+      toggleDetails,
+      toggleGrid,
+    ],
+  );
+
+  const openArtifactLink = useArtifactLinkOpener();
+  const contextBridge = useMemo<ContextBridge | null>(
+    () =>
+      openArtifactLink
+        ? (content) => (
+            <ArtifactLinkContext.Provider value={openArtifactLink}>
+              {content}
+            </ArtifactLinkContext.Provider>
+          )
+        : null,
+    [openArtifactLink],
   );
 
   if (!current) return null;
@@ -605,56 +1143,38 @@ export function QuestionMediaGalleryModal({
       onClose={onClose}
       header={header}
       snapPoints={FULL_SHEET_SNAP_POINTS}
-      desktopMaxWidth={1240}
-      desktopHeight="92%"
+      desktopMaxWidth={100_000}
+      desktopHeight="96%"
+      desktopEdgePadding="compact"
       scrollable={false}
+      enableContentPanningGesture={showAllGrid}
       contentStyle={styles.sheetContentFlush}
+      contextBridge={contextBridge}
       testID="question-media-gallery"
     >
-      <View ref={setArrowScope} style={styles.root}>
-        {showAllGrid ? (
-          <ScrollView
-            style={styles.gridScroll}
-            contentContainerStyle={styles.gridContent}
-            testID="question-gallery-grid"
-          >
-            {slides.map((slide, idx) => (
-              <GalleryGridTile
-                key={slide.key}
-                slide={slide}
-                idx={idx}
-                active={idx === safeIndex}
-                httpBase={httpBase}
-                onChooseSlide={chooseSlide}
-              />
-            ))}
-          </ScrollView>
-        ) : (
-          <GalleryStage
-            current={current}
-            httpBase={httpBase}
-            canNavigate={canNavigate}
-            onPrev={goPrev}
-            onNext={goNext}
-          />
-        )}
-
-        <GalleryFooter
-          current={current}
-          slides={slides}
-          safeIndex={safeIndex}
-          showAllGrid={showAllGrid}
-          httpBase={httpBase}
-          isOpen={isOpen}
-          isMulti={isMulti}
-          isCurrentSelected={isCurrentSelected}
-          canAnswer={canAnswer}
-          pending={pending}
-          hasAction={Boolean(onSelectOption || onToggleMultiOption)}
-          onPrimaryAction={handlePrimaryAction}
-          onChooseSlide={chooseSlide}
-        />
-      </View>
+      <GalleryBody
+        current={current}
+        slides={slides}
+        safeIndex={safeIndex}
+        showAllGrid={showAllGrid}
+        showDetails={showDetails}
+        isCompact={isCompact}
+        chromePlacement={chromePlacement}
+        httpBase={httpBase}
+        canNavigate={canNavigate}
+        isOpen={isOpen}
+        isMulti={isMulti}
+        isCurrentSelected={isCurrentSelected}
+        canAnswer={canAnswer}
+        pending={pending}
+        hasAction={Boolean(onSelectOption || onToggleMultiOption)}
+        onBodyLayout={handleBodyLayout}
+        onPrev={goPrev}
+        onNext={goNext}
+        onPrimaryAction={handlePrimaryAction}
+        onChooseSlide={chooseSlide}
+        onImageDimensions={handleImageDimensions}
+      />
     </AdaptiveModalSheet>
   );
 }
@@ -705,12 +1225,15 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "space-between",
     backgroundColor: theme.colors.surface0,
   },
+  rootRow: {
+    flexDirection: "row",
+  },
   headerMeta: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   iconButton: {
     borderRadius: theme.borderRadius.md,
     alignItems: "center",
     justifyContent: "center",
-    ...hoverStyle({ backgroundColor: theme.colors.surface2 }),
+    ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   },
   iconButtonDesktop: { width: 32, height: 32 },
   iconButtonTouch: { width: 44, height: 44 },
@@ -719,22 +1242,25 @@ const styles = StyleSheet.create((theme) => ({
   },
   stageContainer: {
     flex: 1,
+    minWidth: 0,
     minHeight: 0,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    paddingHorizontal: theme.spacing[4],
-    paddingVertical: theme.spacing[3],
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[2],
     backgroundColor: theme.colors.background,
     position: "relative",
   },
   stageImageWrap: {
     flex: 1,
+    width: "100%",
     height: "100%",
     alignItems: "center",
     justifyContent: "center",
   },
   stageImage: {
+    flex: 1,
     width: "100%",
     height: "100%",
   },
@@ -745,18 +1271,27 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.spacing[4],
   },
   navButton: {
-    width: 48,
-    height: 48,
+    width: 44,
+    height: 44,
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors.surface1,
     borderWidth: 1,
     borderColor: theme.colors.border,
     alignItems: "center",
     justifyContent: "center",
+    flexShrink: 0,
     zIndex: 2,
+    opacity: 0.9,
+    ...hoverStyle({
+      backgroundImage: `linear-gradient(${theme.colors.hoverFill}, ${theme.colors.hoverFill})`,
+      opacity: 1,
+    }),
   },
-  navPrev: { marginRight: theme.spacing[2] },
-  navNext: { marginLeft: theme.spacing[2] },
+  navButtonOverlay: { position: "absolute" },
+  navPrevOverlay: { left: theme.spacing[3] },
+  navNextOverlay: { right: theme.spacing[3] },
+  navPrevInline: { marginRight: theme.spacing[2] },
+  navNextInline: { marginLeft: theme.spacing[2] },
   gridScroll: { flex: 1 },
   gridContent: {
     flexDirection: "row",
@@ -792,13 +1327,75 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
   },
+  sideInspector: {
+    width: GALLERY_SIDE_PANEL_WIDTH,
+    flexShrink: 0,
+    minHeight: 0,
+    borderLeftWidth: 1,
+    borderLeftColor: theme.colors.divider,
+    backgroundColor: theme.colors.surface0,
+  },
+  sideMetaSection: {
+    paddingHorizontal: theme.spacing[4],
+    paddingTop: theme.spacing[4],
+    paddingBottom: theme.spacing[3],
+    gap: theme.spacing[3],
+    flexShrink: 0,
+  },
+  sideTitleRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    gap: theme.spacing[2],
+  },
+  sideSlideCount: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
+    paddingTop: 2,
+    flexShrink: 0,
+  },
+  sideDetailScroll: {
+    maxHeight: 160,
+  },
+  sideSelectButton: {
+    width: "100%",
+    minHeight: 44,
+  },
+  sideStripContainer: {
+    flex: 1,
+    minHeight: 0,
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.divider,
+  },
+  sideStripScroll: {
+    flex: 1,
+    minHeight: 0,
+  },
+  sideStripContent: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: theme.spacing[2],
+    padding: theme.spacing[3],
+  },
+  sideStripTile: {
+    width: 130,
+    height: 78,
+    borderRadius: theme.borderRadius.sm,
+    borderWidth: 2,
+    borderColor: theme.colors.border,
+    overflow: "hidden",
+    backgroundColor: theme.colors.surface2,
+    position: "relative",
+  },
   footer: {
     borderTopWidth: 1,
     borderTopColor: theme.colors.divider,
     backgroundColor: theme.colors.surface0,
     paddingHorizontal: theme.spacing[4],
-    paddingVertical: theme.spacing[3],
-    gap: theme.spacing[3],
+    paddingVertical: theme.spacing[2],
+    gap: theme.spacing[2],
+    flexShrink: 0,
   },
   footerRow: {
     flexDirection: "row",
@@ -812,6 +1409,7 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.semibold,
+    flexShrink: 1,
   },
   footerOptionDesc: {
     color: theme.colors.foregroundMuted,
@@ -824,8 +1422,8 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
   },
   stripTile: {
-    width: 112,
-    height: 70,
+    width: 92,
+    height: 54,
     borderRadius: theme.borderRadius.sm,
     borderWidth: 2,
     borderColor: theme.colors.border,

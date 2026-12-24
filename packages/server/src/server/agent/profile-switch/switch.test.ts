@@ -1,6 +1,14 @@
 import { describe, expect, test, vi } from "vitest";
 import { withProviderHome } from "../providers/test-utils/provider-home.js";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
+import {
+  withProfileModels as withRoutedProfileModels,
+  type AgentProfile,
+} from "@getpaseo/protocol/agent-profile";
+import type { ProfileAccountFacts } from "../account-order/profile-route.js";
+import { readInstallationSettings } from "../../execution-installation/settings/projection.js";
+import { readInstallationProviders } from "../../execution-installation/settings/providers.js";
+import { AgentConfigSession } from "../../session/agent-config/agent-config-session.js";
 import { SessionHostOpeningError } from "../../session-host/hosted-agent-client.js";
 import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
 import {
@@ -20,7 +28,7 @@ import {
 } from "../agent-prompt.js";
 import { createAgentCommand } from "../create-agent/create.js";
 import { buildClaudeFeatures } from "../providers/claude/feature-definitions.js";
-import { getClaudeManifestModels } from "../providers/claude/model-manifest.js";
+import { buildThinkingOptions } from "../providers/claude/model-manifest.js";
 import {
   mkdtempSync,
   rmSync,
@@ -34,16 +42,28 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { SwitchHistoryStore } from "./history-store.js";
-import { insertCarriedSwitchMarkers, splitCarriedSwitches } from "./history.js";
+import {
+  insertCarriedSwitchMarkers,
+  selectSwitchSegmentEvents,
+  splitCarriedSwitches,
+} from "./history.js";
 import { readCarriedInstructions } from "./context.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
+import { createStub } from "../../test-utils/class-mocks.js";
+import type { ExecutionNodeRegistry } from "../../nodes/registry.js";
 import { resolveAndValidateCreateAgentMode } from "../create-agent-mode.js";
 import { AgentManager } from "../agent-manager.js";
-import { formatAgentMessage, formatOwnerCommandBody } from "../agent-messages/index.js";
+import {
+  formatAgentMessage,
+  formatOwnerCommandBody,
+  projectAgentMessages,
+} from "../agent-messages/index.js";
 import { OwnerCommandLedger } from "../../owner-command/owner-command-ledger.js";
 import { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import { claudeProjectDirSync } from "../providers/claude/project-dir.js";
 import {
+  explainOutdatedAppRefusal,
+  OUTDATED_APP_SWITCH_ERROR,
   selectProfileSwitchCandidates,
   switchAgentProfileCommand,
   type ProfileSwitchTarget,
@@ -59,6 +79,7 @@ import { createAgentQueueDelivery } from "../../message-queue/agent-delivery.js"
 import { ACCOUNT_ORDER_HELD_MESSAGE } from "../account-order/hold-error.js";
 import type { QueueItem } from "@getpaseo/protocol/message-queue";
 import { AgentStorage, type StoredAgentRecord } from "../agent-storage.js";
+import { writeFileAtomic } from "../../atomic-file.js";
 import { buildStoredAgentPayload, toAgentPayload } from "../agent-projections.js";
 import type {
   AgentClient,
@@ -152,7 +173,7 @@ class FakeSession implements AgentSession {
     return { turnId: this.turnId };
   }
 
-  failTurn(error: string, code?: string): void {
+  failTurn(error: string, code?: string, usageLimit?: { unproductive?: boolean }): void {
     if (!this.turnId) return;
     for (const listener of this.listeners)
       listener({
@@ -161,6 +182,7 @@ class FakeSession implements AgentSession {
         turnId: this.turnId,
         error,
         ...(code ? { code } : {}),
+        ...(usageLimit ? { usageLimit } : {}),
       });
     this.turnId = undefined;
   }
@@ -272,6 +294,7 @@ class FakeClient implements AgentClient {
   locateNativeSession?: AgentClient["locateNativeSession"];
   carryNativeSession?: AgentClient["carryNativeSession"];
   describeServiceBackend?: AgentClient["describeServiceBackend"];
+  resumeAppliesInstructions?: boolean;
   catalog: ProviderCatalog = { models: [], modes: [] };
   features: AgentFeature[] = [];
   availabilityCalls = 0;
@@ -284,6 +307,7 @@ class FakeClient implements AgentClient {
   runtimeThinkingOptionId?: string | null;
   runtimeModel?: string | null;
   beforeCatalog?: () => Promise<void>;
+  beforeCreateSession?: () => Promise<void>;
   beforeTurn?: () => void;
 
   constructor(readonly provider: AgentProvider) {}
@@ -317,6 +341,7 @@ class FakeClient implements AgentClient {
     this.providerCalls += 1;
     if (this.createError) throw this.createError;
     this.created.push(config);
+    await this.beforeCreateSession?.();
     const session = new FakeSession(
       this.provider,
       [],
@@ -347,22 +372,25 @@ class FakeClient implements AgentClient {
 
 class TestSwitchHistory extends SwitchHistoryStore {
   beforeWrite?: () => Promise<void>;
-  testMaxBytes?: number;
 
   override async writeSegment(
     agentId: string,
     input: Parameters<SwitchHistoryStore["writeSegment"]>[1],
   ) {
     await this.beforeWrite?.();
-    return super.writeSegment(agentId, { ...input, maxBytes: this.testMaxBytes ?? input.maxBytes });
+    return super.writeSegment(agentId, input);
   }
 }
 
 class TestStorage extends AgentStorage {
   override readonly switchHistory: TestSwitchHistory;
 
-  constructor(directory: string, logger: ReturnType<typeof createTestLogger>) {
-    super(directory, logger);
+  constructor(
+    directory: string,
+    logger: ReturnType<typeof createTestLogger>,
+    writeRecordFile?: typeof writeFileAtomic,
+  ) {
+    super(directory, logger, writeRecordFile);
     this.switchHistory = new TestSwitchHistory({
       directory: (agentId) => join(directory, "..", "agent-switch-history", agentId),
       logger,
@@ -377,10 +405,64 @@ class TestStorage extends AgentStorage {
   }
 }
 
+test("switching restores a paused goal with only the remaining budget and leaves conflicts alone", async () => {
+  const { restoreSwitchedGoal } = await import("./goal.js");
+  const goal = {
+    threadId: "old",
+    objective: "Finish review",
+    status: "active" as const,
+    tokenBudget: 100,
+    tokensUsed: 78,
+    timeUsedSeconds: 1,
+    createdAt: 1,
+    updatedAt: 2,
+  };
+  const source = { status: "ready" as const, observedAt: "now", goal };
+  let state: import("@getpaseo/protocol/agent-goals").AgentGoalState = { ...source, goal: null };
+  const target: NonNullable<AgentSession["goals"]> = {
+    get state() {
+      return state;
+    },
+    read: async () => state,
+    set: async (input) =>
+      (state = { ...source, goal: { ...goal, ...input, threadId: "new", tokensUsed: 0 } }),
+    clear: async () => {
+      throw Error("unexpected clear");
+    },
+  };
+  expect(await restoreSwitchedGoal(source, target, false)).toBe("unavailable");
+  expect(await restoreSwitchedGoal(source, target, true)).toBe("paused");
+  expect(target.state.goal).toMatchObject({
+    objective: goal.objective,
+    status: "paused",
+    tokenBudget: 22,
+  });
+  expect(
+    await restoreSwitchedGoal(
+      { ...source, goal: { ...goal, objective: "different" } },
+      target,
+      true,
+    ),
+  ).toBe("existing");
+  expect(target.state.goal?.objective).toBe(goal.objective);
+});
+
 async function fixture(parent = tmpdir()) {
   const workdir = mkdtempSync(join(parent, "profile-switch-"));
   const logger = createTestLogger();
-  const storage = new TestStorage(join(workdir, "agents"), logger);
+  // Holds the record write of one thread while `release` is pending, like a slow disk.
+  const writeHold: {
+    agentId?: string;
+    release?: Promise<void>;
+    entered?: () => void;
+  } = {};
+  const storage = new TestStorage(join(workdir, "agents"), logger, async (path, text) => {
+    if (writeHold.agentId && writeHold.release && path.includes(writeHold.agentId)) {
+      writeHold.entered?.();
+      await writeHold.release;
+    }
+    return writeFileAtomic(path, text);
+  });
   await storage.initialize();
   const codex = new FakeClient("codex");
   const claude = new FakeClient("claude");
@@ -402,6 +484,7 @@ async function fixture(parent = tmpdir()) {
   return {
     workdir,
     storage,
+    writeHold,
     codex,
     claude,
     second,
@@ -409,6 +492,238 @@ async function fixture(parent = tmpdir()) {
     cleanup: () => rmSync(workdir, { recursive: true, force: true }),
   };
 }
+
+async function expectNodeAccessRefused(input: {
+  manager: AgentManager;
+  agentId: string;
+  fingerprint: string;
+}): Promise<void> {
+  const { registerExecutionNodeTools } = await import("../../nodes/agent-tools.js");
+  const { manager, agentId, fingerprint } = input;
+  const handlers = new Map<string, (input: { nodeId: string }) => Promise<unknown>>();
+  const registry = createStub<ExecutionNodeRegistry>({
+    getNode: async () => ({ nodeId: "node_a", fingerprint }),
+  });
+  registerExecutionNodeTools((name, _config, handler) => handlers.set(name, handler), registry, {
+    hostId: "srv_host",
+    callerAgentId: agentId,
+    resolveScope: () => manager.getAgent(agentId)?.config ?? {},
+  });
+  const nodeStatus = handlers.get("node_status");
+  if (!nodeStatus) throw new Error("The Node status tool was not registered");
+  await expect(nodeStatus({ nodeId: "node_a" })).rejects.toThrow(/not attached/);
+}
+
+test.each([
+  {
+    kind: "chat only",
+    nodeAccess: { mode: "none" as const },
+    expected: undefined,
+  },
+  {
+    kind: "profile selection",
+    nodeAccess: { mode: "selected" as const, nodeIds: ["node_a"] },
+    expected: ["node_a"],
+  },
+  {
+    kind: "profile with no overlap",
+    nodeAccess: { mode: "selected" as const, nodeIds: ["node_c"] },
+    expected: [],
+  },
+  {
+    kind: "explicit empty list overrides the profile",
+    nodeAccess: { mode: "selected" as const, nodeIds: ["node_a"] },
+    requested: [],
+    expected: [],
+  },
+  {
+    kind: "explicit subset without a profile selection",
+    nodeAccess: undefined,
+    requested: ["node_b"],
+    expected: ["node_b"],
+  },
+  {
+    kind: "no selection",
+    nodeAccess: undefined,
+    expected: ["node_a", "node_b"],
+  },
+  {
+    kind: "no selection after the sharing parent is deleted",
+    nodeAccess: undefined,
+    expected: ["node_a", "node_b"],
+  },
+  {
+    kind: "detached helper after its caller loses the Node during provider startup",
+    nodeAccess: { mode: "selected" as const, nodeIds: ["node_a"] },
+    expected: [],
+  },
+  {
+    kind: "detached helper whose caller closed and has its Node removal still being saved",
+    nodeAccess: { mode: "selected" as const, nodeIds: ["node_a"] },
+    expected: [],
+  },
+  {
+    kind: "stored worker from before launch selection tracking",
+    nodeAccess: undefined,
+    expected: ["node_a", "node_b"],
+  },
+])(
+  "a worker of a parent that shares its Nodes: $kind",
+  async ({ kind, nodeAccess, requested, expected }) => {
+    const { applyProfileNodeSelection } = await import("../create-agent/node-request.js");
+    const { workdir, manager, storage, writeHold, codex, cleanup } = await fixture();
+    try {
+      const parent = await manager.createAgent(
+        { provider: "codex", cwd: workdir, model: "model", modeId: "auto" },
+        undefined,
+        { workspaceId: undefined },
+      );
+      const pins = { node_a: "a".repeat(64), node_b: "b".repeat(64) };
+      await manager.updateAgentMetadata(parent.id, {
+        attachedNodeIds: ["node_a", "node_b"],
+        attachedNodeFingerprints: pins,
+        nodePolicy: { shareWithWorkers: true },
+      });
+      const detachedKinds = [
+        "detached helper after its caller loses the Node during provider startup",
+        "detached helper whose caller closed and has its Node removal still being saved",
+      ];
+      if (detachedKinds.includes(kind)) {
+        let pendingRemoval: Promise<unknown> = Promise.resolve();
+        codex.beforeCreateSession = async () => {
+          if (kind === detachedKinds[0]) {
+            await manager.updateAgentMetadata(parent.id, { attachedNodeIds: [] });
+            return;
+          }
+          // The caller closes, then its Node removal is queued but not yet on disk when the
+          // helper registers: only a read behind the queued write sees the removal.
+          await manager.closeAgent(parent.id);
+          const entered = new Promise<void>((resolve) => {
+            writeHold.entered = resolve;
+          });
+          writeHold.agentId = parent.id;
+          writeHold.release = new Promise((resolve) => setTimeout(resolve, 100));
+          pendingRemoval = manager.updateAgentMetadata(parent.id, { attachedNodeIds: [] });
+          await entered;
+        };
+        const { snapshot } = await createAgentCommand(
+          {
+            ...switchDependencies(manager, storage),
+            getAgentProfiles: () => [
+              {
+                id: "p",
+                name: "Planner",
+                provider: "codex",
+                model: "model",
+                modeId: "auto",
+                nodeAccess,
+              },
+            ],
+            executionNodes: {
+              listNodes: async () => [{ nodeId: "node_a", fingerprint: pins.node_a }],
+            },
+          },
+          {
+            kind: "mcp",
+            callerAgentId: parent.id,
+            profileId: "p",
+            provider: "codex/model",
+            title: "Detached helper",
+            workspaceId: "test-workspace",
+            detached: true,
+            notifyOnFinish: false,
+          },
+        );
+        expect(snapshot.createdByAgentId).toBeUndefined();
+        await expectNodeAccessRefused({ manager, agentId: snapshot.id, fingerprint: pins.node_a });
+        expect(snapshot.config.attachedNodeIds).toEqual(expected);
+        expect(snapshot.config.attachedNodeFingerprints).toBeUndefined();
+        await pendingRemoval;
+        return;
+      }
+      const config = await applyProfileNodeSelection({
+        config: {
+          provider: "codex",
+          cwd: workdir,
+          model: "model",
+          modeId: "auto",
+          attachedNodeIds: requested,
+          profileLaunch: { profile: { id: "p", provider: "codex", name: "Planner", nodeAccess } },
+        },
+        launch: {
+          caller: parent,
+          explicit: requested !== undefined,
+          ownerApp: false,
+          mayStartWithoutTools: true,
+        },
+        logger: createTestLogger(),
+        registry: {
+          listNodes: async () =>
+            Object.entries(pins).map(([nodeId, fingerprint]) => ({ nodeId, fingerprint })) as never,
+        },
+      });
+      const child = await manager.createAgent(config, undefined, {
+        workspaceId: undefined,
+        createdByAgentId: parent.id,
+        labels: { "paseo.parent-agent-id": parent.id },
+      });
+      await manager.flush();
+      expect(child.config.attachedNodeIds).toEqual(expected);
+      expect((await storage.get(child.id))?.config?.attachedNodeIds).toEqual(expected);
+
+      if (kind === "no selection after the sharing parent is deleted") {
+        await manager.closeAgent(child.id);
+        await manager.closeAgent(parent.id);
+        await storage.remove(parent.id);
+        const { ensureAgentLoaded } = await import("../agent-loading.js");
+        const reopened = await ensureAgentLoaded(child.id, {
+          agentManager: manager,
+          agentStorage: storage,
+          logger: createTestLogger(),
+        });
+
+        await expectNodeAccessRefused({ manager, agentId: child.id, fingerprint: pins.node_a });
+        expect(reopened.config.attachedNodeIds).toEqual([]);
+        expect(reopened.config.attachedNodeFingerprints).toBeUndefined();
+        return;
+      }
+
+      const legacyWorker = kind === "stored worker from before launch selection tracking";
+      const editedWorker = kind === "no selection";
+      if (legacyWorker) {
+        await manager.closeAgent(child.id);
+        const saved = await storage.get(child.id);
+        if (!saved) throw new Error("The worker was not saved");
+        await storage.upsert({
+          ...saved,
+          config: {
+            attachedNodeIds: ["node_a"],
+            attachedNodeFingerprints: { node_a: pins.node_a },
+          },
+        });
+      } else if (editedWorker) {
+        await manager.updateAgentMetadata(child.id, { attachedNodeIds: ["node_a"] });
+      }
+
+      // The supervisor can share a newly attached Node with default workers.
+      const expanded = ["node_a", "node_b", "node_c"];
+      const afterSharing = legacyWorker || editedWorker ? expanded : expected;
+      await manager.updateAgentMetadata(parent.id, {
+        attachedNodeIds: expanded,
+        attachedNodeFingerprints: { ...pins, node_c: "c".repeat(64) },
+        nodePolicy: { shareWithWorkers: true },
+      });
+      if (!legacyWorker) {
+        expect(manager.getAgent(child.id)?.config.attachedNodeIds).toEqual(afterSharing);
+        await manager.closeAgent(child.id);
+        await manager.updateAgentMetadata(parent.id, { nodePolicy: { shareWithWorkers: true } });
+      }
+      expect((await storage.get(child.id))?.config?.attachedNodeIds).toEqual(afterSharing);
+    } finally {
+      cleanup();
+    }
+  },
+);
 
 test.each([
   { configured: undefined, runtime: "high" },
@@ -465,7 +780,6 @@ test.each([
         {
           agentId: agent.id,
           provider: "codex-second",
-          profileId: "target",
           explanation: "Continue work",
         },
         { includeResult: true },
@@ -536,10 +850,10 @@ test("an unloaded stored-unset mode preserves the known effective permission mod
         logger: createTestLogger(),
         getAgentProfiles: () => [
           {
+            // No permission setting of its own, so the thread keeps its known effective mode.
             id: "target",
             name: "Target",
             provider: "codex-second",
-            modeId: "bypassPermissions",
             thinkingOptionId: "high",
           },
         ],
@@ -751,7 +1065,9 @@ test("coordinator switching keeps ordinary unset thinking and the current permis
           name: "Target",
           provider: "codex-second",
           model: "model",
-          modeId: "bypassPermissions",
+          // No permission setting of its own, so the thread keeps its current mode. A switch
+          // never applies the target profile's Node selection.
+          nodeAccess: { mode: "selected", nodeIds: ["node-other"] },
         },
       ],
       providerSnapshotManager: {
@@ -880,7 +1196,6 @@ test("switch preparation preserves effective settings over target profile defaul
     const target = {
       agentId: agent.id,
       provider: "codex-second",
-      profileId: "target",
       explanation: "Continue on the second account",
     };
     await expect(switchAgentProfileCommand(dependencies, target)).rejects.toMatchObject({
@@ -931,6 +1246,355 @@ test("switch preparation preserves effective settings over target profile defaul
     );
     expect(manager.getAgent(agent.id)?.provider).toBe("claude");
     await manager.closeAgent(agent.id);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a switch takes the named profile's model and settings even when the request names another model", async () => {
+  const { workdir, storage, codex, second, manager, cleanup } = await fixture();
+  try {
+    codex.features = [
+      {
+        type: "select",
+        id: "service_tier",
+        label: "Service tier",
+        value: "fast",
+        options: [
+          { id: "standard", label: "Standard" },
+          { id: "fast", label: "Fast" },
+        ],
+      },
+      { type: "toggle", id: "chrome", label: "Chrome", value: false },
+    ];
+    // Target model (gpt-5.3-codex) does not offer service_tier, only chrome.
+    second.features = [{ type: "toggle", id: "chrome", label: "Chrome", value: false }];
+    second.catalog = {
+      models: [
+        {
+          provider: "codex-second",
+          id: "gpt-5.3-codex",
+          label: "GPT-5.3 Codex",
+          thinkingOptions: [
+            { id: "low", label: "Low" },
+            { id: "high", label: "High" },
+          ],
+        },
+        {
+          provider: "codex-second",
+          id: "gpt-5.4",
+          label: "GPT-5.4",
+          thinkingOptions: [
+            { id: "low", label: "Low" },
+            { id: "high", label: "High" },
+          ],
+        },
+      ],
+      modes: [
+        { id: "bypassPermissions", label: "Bypass" },
+        { id: "default", label: "Default" },
+      ],
+    };
+    const agent = await manager.createAgent(
+      {
+        provider: "codex",
+        cwd: workdir,
+        model: "gpt-5.4",
+        modeId: "bypassPermissions",
+        thinkingOptionId: "high",
+        featureValues: { service_tier: "fast", chrome: false },
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const dependencies = {
+      agentManager: manager,
+      agentStorage: storage,
+      logger: createTestLogger(),
+      getAgentProfiles: () => [
+        {
+          id: "openai-max-planner",
+          name: "OpenAI Max Planner",
+          provider: "codex-second",
+          model: "gpt-5.3-codex",
+          modeId: "default",
+          thinkingOptionId: "low",
+          featureValues: { chrome: true },
+        },
+      ],
+      providerSnapshotManager: {
+        async listModels() {
+          return [];
+        },
+        async resolveCreateConfig(
+          input: Parameters<ProviderSnapshotManager["resolveCreateConfig"]>[0],
+        ) {
+          return { modeId: input.requestedMode, featureValues: input.featureValues };
+        },
+        async *readSessionHistory() {},
+      },
+    };
+
+    // Plain account move without a profile still refuses when the target lacks service_tier.
+    await expect(
+      switchAgentProfileCommand(dependencies, {
+        agentId: agent.id,
+        provider: "codex-second",
+        explanation: "Plain account move",
+      }),
+    ).rejects.toMatchObject({ code: "incompatible-target" });
+
+    // A thread on a profile runs with that profile's settings: its thinking ("low"), its mode
+    // ("default") and its chrome; service_tier, which the target model lacks, is dropped.
+    await switchAgentProfileCommand(dependencies, {
+      agentId: agent.id,
+      provider: "codex-second",
+      profileId: "openai-max-planner",
+      model: "gpt-5.4",
+      explanation: "Switch to planner profile",
+    });
+    expect(second.created[0]).toMatchObject({
+      model: "gpt-5.3-codex",
+      modeId: "default",
+      thinkingOptionId: "low",
+      featureValues: { chrome: true },
+    });
+    expect(second.created[0]?.featureValues).not.toHaveProperty("service_tier");
+    await manager.closeAgent(agent.id);
+  } finally {
+    cleanup();
+  }
+});
+
+const NAMED_SWITCH_ROWS: Array<{
+  name: string;
+  threadMode: string;
+  profileMode: string | undefined;
+  profileId: string | undefined;
+  profileFeatureValues?: Record<string, boolean>;
+  agentAsks: boolean;
+  /** A feature outside the access table that only the target model offers. */
+  unknownTargetFeature?: boolean;
+  /** The thread was started by an agent in this mode; the owner asks for the switch. */
+  creatorMode?: string;
+  /** The request comes from a separate agent in this mode. */
+  callerMode?: string;
+  ordinary?: boolean;
+  preservesOmittedSettings?: boolean;
+  expected: string | "refused";
+}> = [
+  {
+    name: "a profile that asks first narrows a thread with full access",
+    threadMode: "full-access",
+    profileMode: "auto",
+    profileId: "planner",
+    agentAsks: false,
+    expected: "auto",
+  },
+  {
+    name: "an ordinary owner switch can widen a thread without a creator or caller",
+    threadMode: "auto",
+    profileMode: "full-access",
+    profileId: "planner",
+    agentAsks: false,
+    ordinary: true,
+    expected: "full-access",
+  },
+  {
+    name: "an ordinary owner switch retains settings omitted by the profile",
+    threadMode: "auto",
+    profileMode: undefined,
+    profileId: "planner",
+    agentAsks: false,
+    ordinary: true,
+    preservesOmittedSettings: true,
+    expected: "auto",
+  },
+  {
+    name: "an automatic move with no profile keeps everything",
+    threadMode: "full-access",
+    profileMode: "auto",
+    profileId: undefined,
+    agentAsks: false,
+    expected: "full-access",
+  },
+  {
+    name: "a target feature outside the access table that neither side sets refuses",
+    threadMode: "auto",
+    profileMode: "auto",
+    profileId: "planner",
+    agentAsks: false,
+    unknownTargetFeature: true,
+    expected: "refused",
+  },
+  {
+    name: "an ordinary owner switch cannot exceed the creator's access",
+    threadMode: "auto",
+    profileMode: "full-access",
+    profileId: "planner",
+    agentAsks: false,
+    creatorMode: "auto",
+    ordinary: true,
+    expected: "refused",
+  },
+  {
+    name: "an ordinary owner switch cannot exceed the requesting agent's access",
+    threadMode: "auto",
+    profileMode: "full-access",
+    profileId: "planner",
+    agentAsks: false,
+    callerMode: "auto",
+    ordinary: true,
+    expected: "refused",
+  },
+  {
+    name: "the creator ceiling checks a saved feature when the target lists none",
+    threadMode: "auto",
+    profileMode: "auto",
+    profileId: "planner",
+    profileFeatureValues: { chrome: true },
+    agentAsks: false,
+    creatorMode: "auto",
+    ordinary: true,
+    expected: "refused",
+  },
+  {
+    name: "a thread may not widen itself through a switch",
+    threadMode: "auto",
+    profileMode: "full-access",
+    profileId: "planner",
+    agentAsks: true,
+    expected: "refused",
+  },
+];
+
+async function expectedNamedSwitchRefusal(input: {
+  row: (typeof NAMED_SWITCH_ROWS)[number];
+  manager: AgentManager;
+  agentId: string;
+  callerAgentId: string | undefined;
+  serverId: string;
+}) {
+  const { row, manager, agentId, callerAgentId, serverId } = input;
+  if (row.expected !== "refused") return null;
+  if (row.unknownTargetFeature) return { code: "unknown-setting" };
+  const message = await manager.profileSwitchCeilingRefusal({
+    agentId,
+    callerAgentId: row.agentAsks ? agentId : callerAgentId,
+    next: { modeId: row.profileMode ?? null, featureValues: row.profileFeatureValues ?? {} },
+    serverId,
+  });
+  expect(message).toEqual(expect.any(String));
+  return { code: "incompatible-target", message };
+}
+
+test.each(NAMED_SWITCH_ROWS)("named-profile switch: $name", async (row) => {
+  const { workdir, storage, codex, second, manager, cleanup } = await fixture();
+  try {
+    const modes = [
+      { id: "auto", label: "Auto" },
+      { id: "full-access", label: "Full access" },
+    ];
+    second.catalog = { ...second.catalog, modes };
+    if (row.preservesOmittedSettings) {
+      second.catalog.models = [
+        {
+          provider: second.provider,
+          id: "model",
+          label: "Model",
+          thinkingOptions: [{ id: "high", label: "High" }],
+        },
+      ];
+      codex.features = [{ type: "toggle", id: "chrome", label: "Chrome", value: false }];
+      second.features = [{ type: "toggle", id: "chrome", label: "Chrome", value: true }];
+    }
+    if (row.unknownTargetFeature)
+      second.features = [{ type: "toggle", id: "made_up_feature", label: "Made up", value: true }];
+    const supervisorMode = row.creatorMode ?? row.callerMode;
+    const supervisor = supervisorMode
+      ? await manager.createAgent(
+          { provider: "codex", cwd: workdir, model: "model", modeId: supervisorMode },
+          undefined,
+          { workspaceId: undefined },
+        )
+      : null;
+    const agent = await manager.createAgent(
+      {
+        provider: "codex",
+        cwd: workdir,
+        model: "model",
+        modeId: row.threadMode,
+        ...(row.preservesOmittedSettings
+          ? { thinkingOptionId: "high", featureValues: { chrome: false } }
+          : {}),
+      },
+      undefined,
+      { workspaceId: undefined, createdByAgentId: row.creatorMode ? supervisor?.id : undefined },
+    );
+    const dependencies = {
+      agentManager: manager,
+      agentStorage: storage,
+      logger: createTestLogger(),
+      getAgentProfiles: () => [
+        {
+          id: "planner",
+          name: "Planner",
+          provider: "codex-second",
+          model: "model",
+          featureValues: row.profileFeatureValues,
+          ...(row.profileMode ? { modeId: row.profileMode } : {}),
+        },
+      ],
+      providerSnapshotManager: {
+        async listModels() {
+          return [];
+        },
+        async resolveCreateConfig(
+          input: Parameters<ProviderSnapshotManager["resolveCreateConfig"]>[0],
+        ) {
+          return { modeId: input.requestedMode, featureValues: input.featureValues };
+        },
+        async *readSessionHistory() {},
+      },
+    };
+    const serverId = "server-under-test";
+    const callerAgentId = row.callerMode ? supervisor?.id : undefined;
+    const refusal = await expectedNamedSwitchRefusal({
+      row,
+      manager,
+      agentId: agent.id,
+      callerAgentId,
+      serverId,
+    });
+    const switching = switchAgentProfileCommand(
+      dependencies,
+      {
+        agentId: agent.id,
+        provider: "codex-second",
+        ...(row.profileId ? { profileId: row.profileId } : {}),
+        ...(row.ordinary ? {} : { explanation: row.name }),
+      },
+      {
+        serverId,
+        ...(row.agentAsks ? { actor: { kind: "agent" as const, id: agent.id } } : {}),
+        ...(row.ordinary ? { actor: { kind: "principal" as const, id: "owner" } } : {}),
+        callerAgentId,
+      },
+    );
+    if (refusal) {
+      await expect(switching).rejects.toMatchObject(refusal);
+      expect(second.created).toHaveLength(0);
+    } else {
+      await switching;
+      expect(second.created[0]?.modeId).toBe(row.expected);
+      if (row.preservesOmittedSettings) {
+        expect(second.created[0]).toMatchObject({
+          thinkingOptionId: "high",
+          featureValues: { chrome: false },
+        });
+      }
+    }
+    await manager.closeAgent(agent.id).catch(() => undefined);
   } finally {
     cleanup();
   }
@@ -1251,6 +1915,40 @@ test.each([false, true])(
   },
 );
 
+test("a thread brought in from a folder keeps its hold and asking mode across a switch", async () => {
+  const { workdir, claude, manager, cleanup } = await fixture();
+  try {
+    const hold = { since: "2026-12-08T00:00:00.000Z", modeId: "default" };
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd: workdir, modeId: "default", importHold: hold },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const switchTo = (modeId: string) =>
+      manager.switchAgentProfile(agent.id, {
+        config: { provider: "claude", cwd: workdir, modeId },
+        reason: "quota",
+        carriedContextChars: 0,
+      });
+    // Only the owner's own app may move it to another account, even one that can keep asking.
+    claude.catalog = { models: [], modes: [{ id: "default", label: "Always Ask" }] };
+    await expect(switchTo("default")).rejects.toThrow(/owner's own app/);
+    expect(manager.getAgent(agent.id)?.provider).toBe("codex");
+    // A target that cannot keep asking before it acts is refused, even for the owner.
+    claude.catalog = { models: [], modes: [{ id: "bypassPermissions", label: "Bypass" }] };
+    await expect(
+      manager.runAsOwnerApp(agent.id, () => switchTo("bypassPermissions")),
+    ).rejects.toThrow(/must keep asking/);
+    // Otherwise the hold and its mode go with the thread, whatever the target profile says.
+    claude.catalog = { models: [], modes: [{ id: "default", label: "Always Ask" }] };
+    const switched = await manager.runAsOwnerApp(agent.id, () => switchTo("bypassPermissions"));
+    expect(switched.config).toMatchObject({ importHold: hold, modeId: "default" });
+    expect(claude.created.at(-1)).toMatchObject({ importHold: hold, modeId: "default" });
+  } finally {
+    await cleanup();
+  }
+});
+
 test("a switch keeps the thread, carries recorded context and replays every segment", async () => {
   const { workdir, storage, codex, claude, manager, cleanup } = await fixture();
   try {
@@ -1269,13 +1967,15 @@ test("a switch keeps the thread, carries recorded context and replays every segm
       config: { provider: "claude", cwd: workdir },
       reason: "quota",
       carriedContextChars: 0,
-      carryContext: (context) => `carried: ${context}`,
+      carryContext: (context) => ({ instructions: "carried", record: context }),
     });
 
     expect(switched.id).toBe(agent.id);
     expect(switched.provider).toBe("claude");
     expect(switched.config.quotaPausedAt).toBeUndefined();
-    const carried = claude.created.at(-1)?.systemPrompt ?? "";
+    // The session's instructions hold only the note; the record waits for its first message.
+    expect(claude.created.at(-1)?.systemPrompt).toBe("carried");
+    const carried = owedRecord(manager, agent.id);
     expect(carried.indexOf("fix the parser")).toBeGreaterThan(0);
     expect(carried.indexOf("parser fixed on codex")).toBeGreaterThan(
       carried.indexOf("fix the parser"),
@@ -1286,7 +1986,7 @@ test("a switch keeps the thread, carries recorded context and replays every segm
       reason: "quota",
       from: { provider: "codex" },
       to: { provider: "claude" },
-      carriedContextChars: carried.length - "carried: ".length,
+      carriedContextChars: carried.length,
     });
     await manager.flush();
     const record = await storage.get(agent.id);
@@ -1356,7 +2056,8 @@ type CarryOutcome =
   | "same account"
   | "declined"
   | "resume failed"
-  | "held by another thread";
+  | "held by another thread"
+  | "source turned off";
 // Before recorded context carried a boundary token, both the introduction and the payload
 // were stored as plain text. Keep this fixture in that format to exercise saved threads.
 function legacySwitchInstructions(from: string, to: string, context: string): string {
@@ -1432,12 +2133,22 @@ async function switchWithinFamily(
     if (!held) throw new Error("Missing the other thread");
     await storage.upsert({ ...held, persistence: { provider: "codex-second", sessionId } });
   }
+  if (outcome === "source turned off") {
+    // The source client stays loaded, so only the turned-off account stops the carry.
+    manager.updateProviderRegistry({
+      providerDefinitions: {
+        codex: { enabled: false },
+        "codex-second": { enabled: true, derivedFromProviderId: "codex" },
+      },
+      clients: { codex, claude: context.claude, "codex-second": second },
+    });
+  }
   const createdBefore = second.created.length;
   const switched = await manager.switchAgentProfile(agent.id, {
     config: { provider: second.provider, cwd: workdir, ...options?.targetConfig },
     reason: "manual",
     carriedContextChars: 0,
-    carryContext: (text) => `recorded: ${text}`,
+    carryContext: (text) => ({ instructions: "recorded", record: `recorded: ${text}` }),
   });
   await manager.flush();
   const record = (await storage.get(agent.id))?.profileSwitches?.at(-1);
@@ -1465,6 +2176,9 @@ test.each([
   { outcome: "declined", offers: 1, resumes: 0, creates: 1, segments: 1 },
   { outcome: "resume failed", offers: 1, resumes: 0, creates: 1, segments: 1 },
   { outcome: "held by another thread", offers: 0, resumes: 0, creates: 1, segments: 1 },
+  // A turned-off account's session is never carried: the switch uses recorded context, as the
+  // confirmation sheet says.
+  { outcome: "source turned off", offers: 0, resumes: 0, creates: 1, segments: 1 },
 ] as const)(
   "a same-family switch resumes the carried native session or falls back ($outcome)",
   async ({ outcome, offers, resumes, creates, segments }) => {
@@ -1488,7 +2202,8 @@ test.each([
         expect(record.marker).not.toHaveProperty("handoff");
         return;
       }
-      expect(scenario.created.at(-1)?.systemPrompt).toBe(RECORDED);
+      expect(scenario.created.at(-1)?.systemPrompt).toBe("recorded");
+      expect(record.pendingContext).toBe(RECORDED);
       expect(record.marker.carriedContextChars).toBe(RECORDED.length - "recorded: ".length);
       expect(record.marker).not.toHaveProperty("nativeSession");
     } finally {
@@ -1497,6 +2212,23 @@ test.each([
     }
   },
 );
+
+test("a carry to a provider that applies instructions on resume takes an earlier record in a message", async () => {
+  const scenario = await switchWithinFamily("carried", async ({ second }) => {
+    second.resumeAppliesInstructions = true;
+  });
+  const { manager, switched, record, cleanup } = scenario;
+  try {
+    // The note stays in the instructions, and the record waits for the next message.
+    expect(switched.config.systemPrompt).toContain("This thread moved from A to B");
+    expect(switched.config.systemPrompt).not.toContain("user_message:\nearlier");
+    expect(recordedContext(record.pendingContext ?? "")).toBe("user_message:\nearlier");
+    expect(record.marker).toMatchObject({ nativeSession: true });
+  } finally {
+    await manager.flush();
+    cleanup();
+  }
+});
 
 test("a carried switch whose host may still be opening fails instead of opening again", async () => {
   const { workdir, manager, codex, second, cleanup } = await fixture();
@@ -1518,7 +2250,7 @@ test("a carried switch whose host may still be opening fails instead of opening 
         config: { provider: second.provider, cwd: workdir },
         reason: "manual",
         carriedContextChars: 0,
-        carryContext: (text) => `recorded: ${text}`,
+        carryContext: (text) => ({ instructions: "recorded", record: `recorded: ${text}` }),
       }),
     ).rejects.toThrow(SessionHostOpeningError);
     expect(second.created).toHaveLength(createdBefore);
@@ -1528,7 +2260,7 @@ test("a carried switch whose host may still be opening fails instead of opening 
   }
 });
 
-test("a second native carry skips the oversized fallback segment", async () => {
+test("a second native carry writes only its link segment", async () => {
   const { manager, storage, agent, workdir, second, codex, record, historyDir, cleanup } =
     await switchWithinFamily("carried");
   try {
@@ -1539,11 +2271,6 @@ test("a second native carry skips the oversized fallback segment", async () => {
     });
     codex.carryNativeSession = async ({ handle }) => ({ ...handle, provider: codex.provider });
     const sessionId = manager.getAgent(agent.id)?.persistence?.sessionId;
-    await manager.appendTimelineItem(agent.id, {
-      type: "assistant_message",
-      text: "x".repeat(4_096),
-    });
-    storage.switchHistory.testMaxBytes = 1_024;
     let writes = 0;
     storage.switchHistory.beforeWrite = async () => {
       writes += 1;
@@ -1567,23 +2294,80 @@ test("a second native carry skips the oversized fallback segment", async () => {
       .slice(1)
       .map((line) => JSON.parse(line).item);
     expect(events).toEqual([record.marker, latest?.marker]);
-
-    // If the carry is declined, the limit still protects the saved thread.
-    second.carryNativeSession = async () => null;
-    await expect(
-      manager.switchAgentProfile(agent.id, {
-        config: { provider: second.provider, cwd: workdir },
-        reason: "manual",
-        carriedContextChars: 0,
-      }),
-    ).rejects.toThrow("history since its last switch is too large");
-    expect(second.created).toEqual([]);
-    expect((await storage.get(agent.id))?.provider).toBe(codex.provider);
-    expect((await storage.get(agent.id))?.profileSwitches?.at(-1)).toEqual(latest);
-    expect(readdirSync(historyDir)).toEqual([file]);
   } finally {
     await manager.flush();
     cleanup();
+  }
+});
+
+test("a long thread's segment keeps every row and shortens only tool calls older than a reload's window", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "switch-trim-"));
+  try {
+    const store = new SwitchHistoryStore({
+      directory: () => directory,
+      logger: createTestLogger(),
+    });
+    const shell = (callId: string): AgentTimelineItem => ({
+      type: "tool_call",
+      callId,
+      name: "Bash",
+      status: "completed",
+      error: null,
+      detail: {
+        type: "shell",
+        command: `run ${callId}`,
+        output: callId.repeat(8_000),
+        exitCode: 0,
+      },
+    });
+    const items: AgentTimelineItem[] = [
+      { type: "user_message", text: "m".repeat(60_000) },
+      shell("old"),
+      { type: "assistant_message", text: "Done." },
+      shell("new"),
+    ];
+    const rows = items.map((item, index) => ({
+      seq: index + 1,
+      timestamp: `2026-05-01T10:0${index}:00.000Z`,
+      item,
+    }));
+    const marker: AgentTimelineItem & { type: "profile_switch" } = {
+      type: "profile_switch",
+      switchId: randomUUID(),
+      reason: "manual",
+      from: { provider: "codex" },
+      to: { provider: "claude" },
+      carriedContextChars: 0,
+    };
+    const record = { switchedAt: "2026-05-01T10:09:00.000Z", marker };
+    const replayBytes = 40_000;
+    await store.writeSegment("agent", {
+      switchId: marker.switchId,
+      previousSwitchId: null,
+      events: selectSwitchSegmentEvents(rows, null, record, replayBytes),
+    });
+    const read = async (maxBytes?: number) => {
+      const events = await store.read("agent", marker.switchId, { maxBytes });
+      if (!events) throw new Error("Missing segment");
+      const seen: AgentTimelineItem[] = [];
+      for await (const event of events) seen.push(event.item);
+      return seen;
+    };
+
+    // Everything is on disk: the message whole, the old tool call identifiable but short.
+    const saved = await read();
+    expect(saved).toHaveLength(5);
+    expect(saved[0]).toEqual(items[0]);
+    expect(saved[1]).toMatchObject({ callId: "old", detail: { command: "run old" } });
+    expect(JSON.stringify(saved[1]).length).toBeLessThan(4 * 1024);
+    expect(saved.slice(2)).toEqual([items[2], items[3], marker]);
+
+    // A reload within the budget skips the oldest rows and still ends on the exact ones.
+    const replayed = await read(replayBytes);
+    expect(replayed).not.toContainEqual(items[0]);
+    expect(replayed.slice(-3)).toEqual([items[2], items[3], marker]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
   }
 });
 
@@ -1762,7 +2546,7 @@ function offeredSwitch(manager: AgentManager, agentId: string): string | undefin
 const CHOOSE_RECORDED_CONTEXT = {
   reason: "manual",
   carriedContextChars: 0,
-  carryContext: (text: string) => `recorded: ${text}`,
+  carryContext: (text: string) => ({ instructions: "recorded", record: `recorded: ${text}` }),
   recordedContextOnly: true,
 } as const;
 
@@ -2117,11 +2901,12 @@ test.each([false, true])(
       expect(manager.getAgent(agent.id)?.persistence?.sessionId).toBe(replacement?.id);
       expect(replacement?.history).toEqual([]);
       const handed = second.created.at(-1)?.systemPrompt ?? "";
-      if (storedSource) expect(handed).toBe(`recorded: ${recorded}`);
+      const owed = (await storage.get(agent.id))?.profileSwitches?.at(-1)?.pendingContext ?? "";
+      if (storedSource) expect(owed).toBe(`recorded: ${recorded}`);
       else {
         // It names the account the conversation came from, not the one it stays on.
         expect(handed).toContain("moved from codex (model) to codex-second");
-        expect(handed).toContain(recorded);
+        expect(owed).toContain(recorded);
       }
       expect((await owner.queue.read(agent.id)).items).toEqual([]);
       const switches = (await storage.get(agent.id))?.profileSwitches ?? [];
@@ -2157,18 +2942,22 @@ interface NonNativeSwitchFixtureOptions {
   question?: string;
   useDefault?: boolean;
   fixtureParent?: string;
+  /** The context window another thread on the target account last reported for the target model. */
+  reportedWindowTokens?: number;
 }
 
 /**
  * A thread on `codex` switched to its sibling account `codex-second` when neither client has a
  * carry hook, as for Kimi, Cursor, Copilot and every other provider without native carry. The
- * new session gets only the recorded handoff, so this returns the system prompt it was handed.
+ * new session gets only the recorded handoff, so this returns the system prompt it was handed
+ * and the record its first message will carry.
  */
 async function switchWithoutNativeCarry({
   targetCatalog = [],
   question = "What does notes.txt say?",
   useDefault = false,
   fixtureParent,
+  reportedWindowTokens,
 }: NonNativeSwitchFixtureOptions = {}) {
   const context = await fixture(fixtureParent);
   const { workdir, storage, codex, second, manager } = context;
@@ -2177,6 +2966,20 @@ async function switchWithoutNativeCarry({
   const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
     workspaceId: undefined,
   });
+  if (reportedWindowTokens !== undefined) {
+    // Another thread on the target account that has finished a turn on the target model.
+    await manager.flush();
+    const stored = await storage.get(agent.id);
+    await storage.upsert({
+      ...stored!,
+      id: randomUUID(),
+      provider: "codex-second",
+      config: { ...stored!.config, model: "model" },
+      persistence: null,
+      runtimeInfo: undefined,
+      lastUsage: { contextWindowMaxTokens: reportedWindowTokens },
+    });
+  }
   await manager.appendTimelineItem(agent.id, {
     type: "user_message",
     text: question,
@@ -2228,7 +3031,17 @@ async function switchWithoutNativeCarry({
   expect(result.outcome).toBe("switched");
   expect(second.resumed).toEqual([]);
   expect(second.created).toHaveLength(1);
-  return { ...context, agent, handed: second.created[0]?.systemPrompt ?? "" };
+  return {
+    ...context,
+    agent,
+    handed: second.created[0]?.systemPrompt ?? "",
+    owed: owedRecord(manager, agent.id),
+  };
+}
+
+/** The record the latest switch still owes its new session's first message. */
+function owedRecord(manager: AgentManager, agentId: string): string {
+  return manager.getAgent(agentId)?.profileSwitches?.at(-1)?.pendingContext ?? "";
 }
 
 const NO_ITEMS = {
@@ -2239,22 +3052,21 @@ const NO_ITEMS = {
   compactionSummaries: 0,
 };
 
-function recordedContext(handed: string): string {
-  const match =
-    /<recorded-context-([0-9a-f]{32})>\n([\s\S]*)\n<\/recorded-context-\1>\n<\/profile-switch-handoff-\1>$/.exec(
-      handed,
-    );
-  if (!match) throw new Error("Expected a bounded record in the switch instructions");
+function recordedContext(owed: string): string {
+  const match = /^<recorded-context-([0-9a-f]{32})>\n([\s\S]*)\n<\/recorded-context-\1>$/.exec(
+    owed,
+  );
+  if (!match) throw new Error("Expected a bounded record for the new session's first message");
   return match[2];
 }
 
 test("a switch without native carry hands over messages and tool outcomes without inputs or outputs", () =>
   withProviderHome(async (env) => {
-    const { manager, agent, handed, cleanup } = await switchWithoutNativeCarry({
+    const { manager, agent, handed, owed, cleanup } = await switchWithoutNativeCarry({
       fixtureParent: env.HOME,
     });
     try {
-      const context = recordedContext(handed);
+      const context = recordedContext(owed);
       const order = [
         "What does notes.txt say?",
         "tool_call shell (completed, exit 0)",
@@ -2263,8 +3075,8 @@ test("a switch without native carry hands over messages and tool outcomes withou
       const positions = order.map((text) => context.indexOf(text));
       expect(positions).toEqual(positions.toSorted((left, right) => left - right));
       expect(positions[0]).toBeGreaterThanOrEqual(0);
-      expect(handed).not.toContain("cat notes.txt");
-      expect(handed).not.toContain(CODE_WORD);
+      expect(handed + owed).not.toContain("cat notes.txt");
+      expect(handed + owed).not.toContain(CODE_WORD);
       const marker = (await manager.getTimelineRows(agent.id)).at(-1)?.item;
       expect(marker).toMatchObject({
         type: "profile_switch",
@@ -2282,7 +3094,7 @@ test("a switch without native carry hands over messages and tool outcomes withou
   }));
 
 test("a thread switched with recorded context reloads unchanged and keeps its instructions", async () => {
-  const { manager, agent, handed, cleanup } = await switchWithoutNativeCarry();
+  const { manager, agent, second, handed, owed, cleanup } = await switchWithoutNativeCarry();
   try {
     const before = (await manager.getTimelineRows(agent.id)).map((row) => row.item);
     expect(before.at(-1)).toMatchObject({ type: "profile_switch", handoff: { shortened: 0 } });
@@ -2292,6 +3104,35 @@ test("a thread switched with recorded context reloads unchanged and keeps its in
     const instructions = readCarriedInstructions(manager.getAgent(agent.id)?.config.systemPrompt);
     expect(handed).toMatch(/<\/profile-switch-handoff-[0-9a-f]{32}>$/);
     expect(instructions).toBe(handed);
+
+    // The record rides the session's first message, where the provider can compact it, and is
+    // then owed no more. A command goes as typed and leaves it for the next message; a path
+    // is a message, though it starts with a slash too.
+    const sent = () =>
+      second.history.flatMap((item) => (item.type === "user_message" ? [item.text] : []));
+    const path = "  /Users/someone/project/file.ts is broken";
+    // The same markers typed by hand, under a token no switch drew.
+    const typed = "<recorded-context-a>\nexample\n</recorded-context-a>\n\n  kept";
+    second.script.outcomes.push({ local: "" }, { reply: "Looking." }, { reply: "Noted." });
+    await manager.runAgent(agent.id, "/status");
+    expect(sent()).toEqual(["/status"]);
+    expect(owedRecord(manager, agent.id)).toBe(owed);
+    await manager.runAgent(agent.id, path);
+    expect(sent()).toEqual(["/status", `${owed}\n\n${path}`]);
+    expect(owedRecord(manager, agent.id)).toBe("");
+    expect(handed).not.toContain(recordedContext(owed));
+    await manager.runAgent(agent.id, typed);
+    // Replayed from the session, the thread shows each message as it was typed: without the
+    // switch's record, with its own indentation, and with markers the owner wrote.
+    await manager.reloadAgentSession(agent.id, undefined, { rehydrateFromDisk: true });
+    await manager.hydrateTimelineFromProvider(agent.id);
+    const shown = (await manager.getTimelineRows(agent.id)).flatMap((row) =>
+      row.item.type === "user_message" ? [row.item.text] : [],
+    );
+    expect(shown.slice(-3)).toEqual(["/status", path, typed]);
+    // A thread no switch touched takes nothing off a message.
+    const unswitched = { type: "user_message" as const, text: owed };
+    expect(projectAgentMessages(unswitched)).toEqual([unswitched]);
   } finally {
     await manager.closeAgent(agent.id);
     cleanup();
@@ -2338,17 +3179,25 @@ test.each([
     catalog: [catalogModel({ id: "other", contextWindowMaxTokens: 1_000_000 }), catalogModel({})],
     budget: 50_000,
   },
+  {
+    // The account is served a smaller window than its catalog lists; only a session's usage says so.
+    reports: "1,000,000 tokens where a thread on the account reported 200,000",
+    catalog: [catalogModel({ contextWindowMaxTokens: 1_000_000 })],
+    reportedWindowTokens: 200_000,
+    budget: 80_000,
+  },
 ])(
   "a switch whose target catalog reports $reports hands over $budget characters",
-  async ({ catalog, budget, useDefault }) => {
-    const { manager, agent, handed, cleanup } = await switchWithoutNativeCarry({
+  async ({ catalog, budget, useDefault, reportedWindowTokens }) => {
+    const { manager, agent, owed, cleanup } = await switchWithoutNativeCarry({
       targetCatalog: catalog,
       question: "x".repeat(40_000),
       useDefault,
+      reportedWindowTokens,
     });
     try {
       const marker = (await manager.getTimelineRows(agent.id)).at(-1)?.item;
-      const record = recordedContext(handed);
+      const record = recordedContext(owed);
       expect(record.length).toBeLessThanOrEqual(budget);
       expect(marker).toMatchObject({
         type: "profile_switch",
@@ -2403,8 +3252,8 @@ test("successive worker recoveries replace the record and preserve standing inst
     expect(prompt.startsWith(rules + "\n\n")).toBe(true);
     expect(prompt).not.toContain(EARLIER_SWITCH);
     expect(prompt).toContain("Review account\nSecond line");
-    expect(prompt.match(/^<recorded-context-/gm)).toHaveLength(1);
-    const record = recordedContext(prompt);
+    expect(prompt).not.toMatch(/^<recorded-context-/m);
+    const record = recordedContext(owedRecord(manager, agent.id));
     expect(record).toContain("codex");
     expect(record.length).toBeLessThanOrEqual(3_200);
     expect((await manager.getTimelineRows(agent.id)).at(-1)?.item).toMatchObject({
@@ -2447,9 +3296,10 @@ test("recorded-context recoveries keep one handoff record, and a native carry ke
     expect(result.outcome).toBe("switched");
     return manager.getAgent(agent.id)?.config.systemPrompt ?? "";
   };
+  const owed = () => owedRecord(manager, agent.id);
   const records = (prompt: string) => ({
     handoffs: prompt.match(/^<profile-switch-handoff-[0-9a-f]{32}>$/gm)?.length ?? 0,
-    contexts: prompt.match(/^<recorded-context(?:-[0-9a-f]{32})?>$/gm)?.length ?? 0,
+    contexts: owed().match(/^<recorded-context(?:-[0-9a-f]{32})?>$/gm)?.length ?? 0,
     standing: prompt.split(standing).length - 1,
   });
   const one = { handoffs: 1, contexts: 1, standing: 1 };
@@ -2463,7 +3313,8 @@ test("recorded-context recoveries keep one handoff record, and a native carry ke
     const first = await switchTo(second);
     expect(await lastSwitchNative()).toBe(false);
     expect(records(first)).toEqual(one);
-    expect(recordedContext(first)).toContain("fix the parser");
+    expect(first).not.toContain("fix the parser");
+    expect(recordedContext(owed())).toContain("fix the parser");
 
     for (const client of [codex, second]) {
       client.locateNativeSession = async (handle) => ({
@@ -2490,7 +3341,7 @@ test("recorded-context recoveries keep one handoff record, and a native carry ke
       prompt = await switchTo(target, offer);
       expect(records(prompt)).toEqual(one);
       expect(target.created.at(-1)?.systemPrompt).toBe(prompt);
-      const record = recordedContext(prompt);
+      const record = recordedContext(owed());
       expect(record).toContain("fix the parser");
       expect(record).toContain(`round ${round + 1}`);
       expect(record).not.toContain("profile-switch-handoff");
@@ -2501,7 +3352,8 @@ test("recorded-context recoveries keep one handoff record, and a native carry ke
     expect(await lastSwitchNative()).toBe(true);
     expect(records(final)).toEqual(one);
     expect(readCarriedInstructions(final)).toBe(readCarriedInstructions(prompt));
-    expect(recordedContext(final)).toContain("fix the parser");
+    // No message reached the session since its record was drawn, so the carry still owes it.
+    expect(recordedContext(owed())).toContain("fix the parser");
   } finally {
     owner.queue.close();
     await manager.closeAgent(agent.id);
@@ -2588,6 +3440,16 @@ test.each(["permission", "running"])("a switch refuses while busy (%s)", async (
     await manager.flush();
     cleanup();
   }
+});
+
+test("only an out-of-date app is told to reload when a busy thread refuses its switch", () => {
+  const busy = { agentId: "a", outcome: "refused", error: "Wait", refusalCode: "busy" } as const;
+  const outdated = { ownerApp: true, stopsTurn: false };
+  expect(explainOutdatedAppRefusal(busy, outdated).error).toBe(OUTDATED_APP_SWITCH_ERROR);
+  expect(explainOutdatedAppRefusal(busy, { ownerApp: true, stopsTurn: true })).toBe(busy);
+  expect(explainOutdatedAppRefusal(busy, { ownerApp: false, stopsTurn: false })).toBe(busy);
+  const other = { ...busy, refusalCode: "target-unavailable" };
+  expect(explainOutdatedAppRefusal(other, outdated)).toBe(other);
 });
 
 test("a thread whose retained history is missing still loads with its switch marker", async () => {
@@ -2764,7 +3626,6 @@ test("a cold profile switch retains recovered owner commands and their provenanc
     await storage.switchHistory.writeSegment(agent.id, {
       switchId: legacyId,
       previousSwitchId: null,
-      maxBytes: 20_000,
       events: [
         {
           timestamp: "2026-05-01T10:03:00.000Z",
@@ -3007,8 +3868,9 @@ test.each([false, true])(
       );
       // Standing instructions, such as a Factory charter, lead the new session's prompt.
       expect(codex.created.at(-1)?.systemPrompt).toMatch(/^You are the Foreman\.\n\n/);
-      expect(codex.created.at(-1)?.systemPrompt).toContain("Preserve my approved plan");
-      expect(codex.created.at(-1)?.systemPrompt).toContain("The next step is validation");
+      const owed = reader.getAgent(id)?.profileSwitches?.at(-1)?.pendingContext;
+      expect(owed).toContain("Preserve my approved plan");
+      expect(owed).toContain("The next step is validation");
       expect(reader.getAgent(id)).toMatchObject({
         workspaceId: "retained-workspace",
         tasks: before?.tasks,
@@ -3181,10 +4043,34 @@ const SOURCE_MODEL = "claude-opus-5-5";
 const TARGET_DEFAULT = "claude-sonnet-5";
 
 function modelCatalog(provider: string): ProviderCatalog {
+  const thinkingOptions = buildThinkingOptions(
+    ["low", "medium", "high", "xhigh", "max"],
+    true,
+    "high",
+  );
   return {
-    models: getClaudeManifestModels().map((model) =>
-      Object.assign(model, { provider, isDefault: model.id === TARGET_DEFAULT }),
-    ),
+    models: [
+      {
+        provider,
+        id: SOURCE_MODEL,
+        label: "Opus 5.5",
+        isDefault: false,
+        thinkingOptions: buildThinkingOptions(
+          ["low", "medium", "high", "xhigh", "max"],
+          false,
+          "medium",
+        ),
+        defaultThinkingOptionId: "medium",
+      },
+      {
+        provider,
+        id: TARGET_DEFAULT,
+        label: "Sonnet 5",
+        isDefault: true,
+        thinkingOptions,
+        defaultThinkingOptionId: "high",
+      },
+    ],
     modes: [
       { id: "acceptEdits", label: "Accept File Edits" },
       { id: "bypassPermissions", label: "Bypass" },
@@ -3437,10 +4323,10 @@ test.each([
 
 test.each([
   {
-    scenario: "explicit beats profile",
+    scenario: "named profile beats an explicit model",
     explicit: SOURCE_MODEL,
     profile: TARGET_DEFAULT,
-    expected: SOURCE_MODEL,
+    expected: TARGET_DEFAULT,
   },
   {
     scenario: "profile beats source",
@@ -3728,7 +4614,7 @@ test("realistic fake lifecycle carries the model in both directions including an
         featureValues: { fast_mode: false, chrome: false },
       });
       expect(client.created.at(-1)?.thinkingOptionId).toBeUndefined();
-      expect(client.created.at(-1)?.systemPrompt).toContain("Remember the first turn");
+      expect(owedRecord(manager, agentId)).toContain("Remember the first turn");
       expect(await client.sessions.at(-1)?.getCurrentMode()).toBe("acceptEdits");
       await manager.flush();
       expect((await storage.get(agentId))?.config).toMatchObject({
@@ -3744,7 +4630,7 @@ test("realistic fake lifecycle carries the model in both directions including an
         to: client.provider,
       });
       if (client === source) {
-        expect(client.created.at(-1)?.systemPrompt).toContain("The second turn completed");
+        expect(owedRecord(manager, agentId)).toContain("The second turn completed");
       }
       if (client === target) {
         run = manager.runAgent(agentId, "Continue the second turn");
@@ -4193,7 +5079,7 @@ test.each([
         config: { provider: "claude", cwd: workdir, model },
         reason: "manual",
         carriedContextChars: 0,
-        carryContext: (context) => context,
+        carryContext: (context) => ({ instructions: "moved", record: context }),
       });
       expect(visibleText(await readHistory(manager, agent.id)).includes(VAULT_OUTPUT)).toBe(
         earlier,
@@ -4536,7 +5422,7 @@ async function ownerSendFixture(options: OwnerSendFixtureOptions = {}) {
     (record) => accountOrderReservationHold(turns, storedView(record)),
   );
   manager.setAccountOrderTurnPreparer(createAccountOrderTurnPreparer(turns), {
-    hasCandidate: (record) => hasAccountOrderCandidate(turns, record),
+    hasCandidate: (record, deferWait) => hasAccountOrderCandidate(turns, record, deferWait),
     load: async () => {},
   });
   if (options.studioPaidDuringFinalCheck) {
@@ -4584,6 +5470,7 @@ async function ownerSendFixture(options: OwnerSendFixtureOptions = {}) {
     manager,
     resetsAt,
     waits,
+    turns,
     refreshStudioPaid,
     refreshSample,
     expireUsage,
@@ -4600,6 +5487,31 @@ test("an idle owner send moves a connected account at 1% to the next with usage 
   const { workdir, logger, storage, home, studio, paid, model, manager, resetsAt } =
     await ownerSendFixture();
   try {
+    // A thread brought in from a folder stays on the account the owner chose for it until the
+    // hold is lifted: the order moves it nowhere, so its text goes to no other service. Every
+    // account offers Always Ask here, so the hold's own switch check would let a move through.
+    for (const client of [home, paid, studio]) {
+      client.catalog.modes = [{ id: "default", label: "Always Ask" }];
+    }
+    const held = await manager.createAgent(
+      {
+        provider: "claude",
+        cwd: workdir,
+        model,
+        modeId: "default",
+        importHold: { since: "2026-12-11T00:00:00.000Z", modeId: "default" },
+      },
+      undefined,
+      {},
+    );
+    await manager.flush();
+    await manager.prepareAccountOrderTurn(held.id);
+    expect(manager.getAgent(held.id)?.provider).toBe("claude");
+    expect(studio.sessions).toHaveLength(0);
+    await manager.closeAgent(held.id);
+    await manager.flush();
+    for (const client of [home, paid, studio]) client.catalog.modes = [];
+
     const agent = await manager.createAgent(
       { provider: "claude", cwd: workdir, model },
       undefined,
@@ -4623,7 +5535,7 @@ test("an idle owner send moves a connected account at 1% to the next with usage 
       }),
     ).toEqual({ disposition: "deferred" });
     expect(studio.sessions).toHaveLength(0);
-    home.sessions[0]?.completeTurn("Original turn finished");
+    home.sessions.at(-1)?.completeTurn("Original turn finished");
     await manager.waitForAgentEvent(agent.id);
     await manager.flush();
 
@@ -5412,6 +6324,181 @@ test.each([
   },
 );
 
+test.each([
+  // Paid has room on its plan, so the launch rule takes it, as a new launch would.
+  { firstTurn: "refused before any work", endsOn: "claude-paid" },
+  { firstTurn: "completed", endsOn: "claude" },
+  { firstTurn: "refused with moves on", endsOn: "claude-paid" },
+] as const)(
+  "a new routed thread whose first turn was $firstTurn and then stops at its limit ends on $endsOn",
+  async ({ firstTurn, endsOn }) => {
+    const { createRefusedLaunchRecovery } = await import("../account-order/refused-launch.js");
+    const { readProfileRouteFacts } = await import("../account-order/profile-facts.js");
+    const { withProfileModels } = await import("@getpaseo/protocol/agent-profile");
+    const { workdir, logger, home, model, manager, setMoves, turns, waits } =
+      await ownerSendFixture({ studioPaidFromStart: true });
+    try {
+      setMoves(firstTurn === "refused with moves on");
+      const planner = withProfileModels(
+        { id: "shared-profile/claude/planner", name: "Planner", provider: "claude" },
+        [{ provider: "claude", model }],
+      );
+      const library = { version: 2, profiles: [planner], defaultProfileId: null, aliases: {} };
+      const options = {
+        ...turns,
+        getSettings: () => ({ ...turns.getSettings(), profileLibrary: library }),
+      } as AccountOrderTurnOptions;
+      manager.setRefusedLaunchRecovery(
+        createRefusedLaunchRecovery(options, (input) =>
+          readProfileRouteFacts({ options, ...input }),
+        ),
+      );
+      const agent = await manager.createAgent(
+        { provider: "claude", cwd: workdir, model },
+        undefined,
+        {},
+      );
+      manager.markProfileRoutedLaunch(agent.id, { profileId: planner.id, provider: "claude" });
+      await startAgentRun(manager, agent.id, "Start the work", logger);
+      await waitForAgentRunStartWithTimeout(manager, agent.id);
+      if (firstTurn === "completed") home.sessions[0]?.completeTurn("Work started");
+      else
+        home.sessions[0]?.failTurn("Usage limit reached.", "quota_exhausted", {
+          unproductive: true,
+        });
+      await expect.poll(() => manager.hasInFlightRun(agent.id)).toBe(false);
+      await manager.flush();
+      // A later stop on a thread that already ran is an ordinary stop: it waits for its reset.
+      if (firstTurn === "completed")
+        await manager.updateUsageLimitHold(agent.id, () => ({
+          stoppedAt: new Date().toISOString(),
+          attempts: 0,
+        }));
+      const stoppedAt = manager.getAgent(agent.id)?.config.usageLimitHold?.stoppedAt;
+      const calls = continuationQueue(manager, async () => "queued");
+      const moved = await manager.continueUsageLimitOnNextAccount(agent.id, "Continue.");
+      expect(moved).toBe(firstTurn !== "completed");
+      expect(waits).toHaveLength(0);
+      expect(manager.getAgent(agent.id)?.provider).toBe(endsOn);
+      if (moved) {
+        // Queued under the stop's own key before the switch, as for an account-order move.
+        expect(calls).toEqual([{ key: `${stoppedAt}-0`, providerAtCall: "claude" }]);
+        expect(manager.getAgent(agent.id)?.profileSwitches?.at(-1)?.marker).toMatchObject({
+          reason: "auto",
+          from: { provider: "claude" },
+          to: { provider: "claude-paid", model },
+        });
+        expect(manager.getAgent(agent.id)?.config.usageLimitHold).toBeUndefined();
+      }
+      await manager.closeAgent(agent.id);
+      await manager.flush();
+    } finally {
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("a thread of any provider family stopped at its limit continues on the next account of that family", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "account-order-family-"));
+  const logger = createTestLogger();
+  const storage = new TestStorage(join(workdir, "agents"), logger);
+  await storage.initialize();
+  const home = new FakeClient("codex");
+  const studio = new FakeClient("codex-studio");
+  studio.features = [{ type: "toggle", id: "fast_mode", label: "Fast", value: true }];
+  const model = "gpt-test";
+  for (const client of [home, studio])
+    client.catalog.models = [{ provider: client.provider, id: model, label: "Model" }];
+  const manager = new AgentManager({
+    clients: { codex: home, "codex-studio": studio },
+    providerDefinitions: {
+      codex: { enabled: true },
+      "codex-studio": { enabled: true, derivedFromProviderId: "codex" },
+    },
+    registry: storage,
+    logger,
+  });
+  const settings = MutableDaemonConfigSchema.parse({
+    mcp: { injectIntoAgents: false },
+    providers: { codex: { label: "Home" }, "codex-studio": { extends: "codex", label: "Studio" } },
+  });
+  const fetchedAt = new Date(Date.now() - 30_000).toISOString();
+  const resetsAt = new Date(Date.now() + 90 * 60_000).toISOString();
+  const readOrder = () => ({
+    kind: "stored" as const,
+    revision: 1,
+    order: {
+      version: 1 as const,
+      enabled: true,
+      rows: [{ account: "codex" }, { account: "codex-studio" }],
+      afterLast: "wait" as const,
+    },
+  });
+  const turns: AccountOrderTurnOptions = {
+    store: { read: async () => readOrder(), readNow: readOrder },
+    getSettings: () => settings,
+    // Home is out; Studio's fresh reading shows room.
+    readUsage: () => ({
+      fetchedAt,
+      providers: [home, studio].map(({ provider }, index) => ({
+        providerId: provider,
+        displayName: provider,
+        status: "available",
+        fetchedAt,
+        windows: [{ id: "weekly", label: "Weekly", remainingPct: index === 0 ? 0 : 60, resetsAt }],
+      })),
+    }),
+    readProviders: async () =>
+      [home, studio].map(({ provider, catalog }) => ({
+        provider,
+        enabled: true,
+        status: "ready",
+        models: catalog.models,
+      })),
+    switchDependencies: {
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+      getSharedProviderConfig: () => settings,
+      providerSnapshotManager: {
+        async listModels() {
+          return [];
+        },
+        async resolveCreateConfig(input) {
+          return { modeId: input.requestedMode, featureValues: input.featureValues };
+        },
+        async *readSessionHistory() {},
+      },
+    },
+  };
+  manager.setAccountOrderTurnPreparer(createAccountOrderTurnPreparer(turns), {
+    hasCandidate: (record, deferWait) => hasAccountOrderCandidate(turns, record, deferWait),
+    load: async () => {},
+  });
+  try {
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd: workdir, model, featureValues: { fast_mode: true } },
+      undefined,
+      {},
+    );
+    const stoppedAt = new Date(Date.now() - 60_000).toISOString();
+    await manager.updateUsageLimitHold(agent.id, () => ({ stoppedAt, attempts: 0 }));
+    const calls = continuationQueue(manager, async () => "queued");
+    expect(await manager.continueUsageLimitOnNextAccount(agent.id, "Continue.")).toBe(true);
+    expect(manager.getAgent(agent.id)?.provider).toBe("codex-studio");
+    expect(calls).toEqual([{ key: `${stoppedAt}-0`, providerAtCall: "codex" }]);
+    expect(manager.getAgent(agent.id)?.profileSwitches?.at(-1)?.marker).toMatchObject({
+      reason: "auto",
+      from: { provider: "codex" },
+      to: { provider: "codex-studio", model },
+    });
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("a failed continuation write leaves the thread on its account with its stop kept", async () => {
   const { workdir, model, manager } = await ownerSendFixture();
   try {
@@ -5680,4 +6767,654 @@ test("a resume handle's own metadata cannot attach Nodes to the thread it resume
   } finally {
     cleanup();
   }
+});
+
+test("usage rollover queues once and switches through the saved profile to its next model", async () => {
+  const { createRefusedLaunchRecovery } = await import("../account-order/refused-launch.js");
+  const { readProfileRouteFacts } = await import("../account-order/profile-facts.js");
+  const { withProfileModels } = await import("@getpaseo/protocol/agent-profile");
+  const { workdir, model, manager, turns, studio, waits } = await ownerSendFixture({
+    studioPaidFromStart: true,
+  });
+  try {
+    const next = "claude-sonnet-4-6";
+    studio.catalog.models = [{ provider: studio.provider, id: next, label: next }];
+    const profile = withProfileModels(
+      { id: "shared-profile/claude/planner", name: "Planner", provider: "claude" },
+      [
+        { provider: "claude", model },
+        { provider: "claude", model: next },
+      ],
+    );
+    const getSettings = () => ({
+      ...turns.getSettings(),
+      usageRollover: { nextModel: true, gateways: "never" as const },
+      profileLibrary: {
+        version: 2 as const,
+        profiles: [profile],
+        defaultProfileId: null,
+        aliases: {},
+      },
+    });
+    const options = {
+      ...turns,
+      getSettings,
+      switchDependencies: { ...turns.switchDependencies, getSharedProviderConfig: getSettings },
+    };
+    manager.setRefusedLaunchRecovery(
+      createRefusedLaunchRecovery(options, (input) => readProfileRouteFacts({ options, ...input })),
+    );
+    const agent = await manager.createAgent(
+      {
+        provider: "claude",
+        cwd: workdir,
+        model,
+        profileLaunch: { profile, providerType: "claude" },
+      },
+      undefined,
+      {},
+    );
+    const stoppedAt = new Date().toISOString();
+    await manager.updateUsageLimitHold(agent.id, () => ({ stoppedAt, attempts: 0 }));
+    const calls = continuationQueue(manager, async () => "queued");
+    expect(await manager.continueUsageLimitOnNextAccount(agent.id, "Continue.")).toBe(true);
+    expect(calls).toEqual([{ key: stoppedAt + "-0", providerAtCall: "claude" }]);
+    expect(manager.getAgent(agent.id)?.config).toMatchObject({
+      provider: studio.provider,
+      model: next,
+      profileLaunch: { profile: { id: profile.id } },
+    });
+    expect(manager.getAgent(agent.id)?.config.usageLimitHold).toBeUndefined();
+    expect(waits).toHaveLength(0);
+    expect(await manager.readJournal(agent.id)).toHaveLength(1);
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+describe("cross-family owner profile routing", () => {
+  const worker: AgentProfile = {
+    id: "worker",
+    name: "Worker",
+    provider: "codex",
+    model: "model",
+    instructions: "Review the resulting diff.",
+  };
+  const nodes = {
+    attachedNodeIds: ["build-node"],
+    attachedNodeFingerprints: { "build-node": "a".repeat(64) },
+    primaryNodeId: "build-node",
+    hostExcluded: true,
+  };
+  const instructions = "Review each proposed change before accepting it.";
+
+  function routingFixture(
+    { workdir, storage, manager }: Awaited<ReturnType<typeof fixture>>,
+    row: { noPrimary?: boolean; excluded?: boolean; supervisor?: boolean },
+  ) {
+    const profile = withRoutedProfileModels(
+      {
+        id: "shared-profile/any/planner",
+        name: "Planner",
+        provider: "claude",
+        ...(row.excluded ? { excludedEnvironments: ["host"] } : {}),
+        ...(row.supervisor ? { instructions, workerProfileIds: [worker.id] } : {}),
+        nodeAccess: { mode: "selected", nodeIds: ["another-node"] },
+      },
+      [
+        { provider: "claude", model: "opus", modeId: "default" },
+        { provider: "codex", model: "model", modeId: "full-access" },
+      ],
+    );
+    const binding = {
+      installationId: "11111111-1111-4111-8111-111111111111",
+      serverId: "host",
+      environment: "host" as const,
+      revision: 1,
+    };
+    const preferences = {
+      version: 1 as const,
+      revision: 1,
+      providers: {},
+      legacyProfiles: {},
+      installation: binding,
+    };
+    const settings = MutableDaemonConfigSchema.parse({
+      mcp: { injectIntoAgents: true },
+      providers: {
+        ...(row.noPrimary ? {} : { claude: { enabled: true } }),
+        "codex-second": { extends: "codex", enabled: true },
+      },
+      sharedProviderPreferences: preferences,
+    });
+    const accounts: ProfileAccountFacts[] = [
+      {
+        ref: "codex-second",
+        providerId: "codex-second",
+        providerType: "codex",
+        ready: true,
+        payer: "plan",
+        models: [{ model: "model", guaranteed: true, usage: null, stop: null }],
+      },
+    ];
+    if (!row.noPrimary) {
+      accounts.unshift({
+        ref: "claude",
+        providerId: "claude",
+        providerType: "claude",
+        ready: true,
+        payer: "plan",
+        models: [{ model: "opus", guaranteed: true, usage: null, stop: { resetsAt: null } }],
+      });
+    }
+    const readProfileRouteFacts = vi.fn(async () => ({ order: null, nowMs: 0, accounts }));
+    const dependencies = {
+      agentManager: manager,
+      agentStorage: storage,
+      logger: createTestLogger(),
+      getSharedProviderConfig: () => settings,
+      readProfileRouteFacts,
+      installationProfileReader: {
+        read: async () => ({
+          ...preferences,
+          profileLibrary: {
+            version: 2 as const,
+            profiles: [profile, worker],
+            aliases: {},
+            defaultProfileId: null,
+          },
+        }),
+      },
+      installationSettingsReader: {
+        read: async () => ({
+          ...binding,
+          installationInstructions: "",
+          settings: {
+            ...readInstallationSettings(settings),
+            providerDefinitions: readInstallationProviders(binding.serverId, settings.providers),
+            skillLibrary: [],
+          },
+        }),
+      },
+      validateSharedConfiguration: async () => [],
+      providerSnapshotManager: {
+        async listModels() {
+          return [];
+        },
+        async resolveCreateConfig(
+          input: Parameters<ProviderSnapshotManager["resolveCreateConfig"]>[0],
+        ) {
+          return { modeId: input.requestedMode, featureValues: input.featureValues };
+        },
+        async *readSessionHistory() {},
+      },
+    };
+    return { dependencies, profile, readProfileRouteFacts, cwd: workdir };
+  }
+
+  test.each([
+    { name: "the first family is out", noPrimary: false, supervisor: false },
+    { name: "the first family has no accounts", noPrimary: true, supervisor: false },
+    { name: "the thread is a supervisor", noPrimary: false, supervisor: true },
+  ])("uses the next model and keeps thread Nodes when $name", async (row) => {
+    const world = await fixture();
+    const { manager, second, cleanup } = world;
+    const { dependencies, profile, cwd } = routingFixture(world, row);
+    try {
+      const thread = await manager.createAgent(
+        {
+          provider: "claude",
+          cwd,
+          model: "opus",
+          modeId: "default",
+          ...nodes,
+          ...(row.supervisor ? { profileLaunch: { profile, workers: [worker] } } : {}),
+        },
+        undefined,
+        { workspaceId: undefined },
+      );
+      if (row.noPrimary) {
+        manager.updateProviderRegistry({
+          providerDefinitions: {
+            "codex-second": { enabled: true, derivedFromProviderId: "codex" },
+          },
+          clients: { "codex-second": second },
+        });
+      }
+      await manager.flush();
+      const result = await switchAgentProfileCommand(
+        dependencies,
+        { agentId: thread.id, provider: "claude", profileId: profile.id, routeProfile: true },
+        { includeResult: true, actor: { kind: "principal", id: "owner" } },
+      );
+      expect(result.outcome, result.error ?? undefined).toBe("switched");
+      const config = manager.getAgent(thread.id)?.config;
+      expect(config).toMatchObject({
+        provider: "codex-second",
+        modeId: "full-access",
+        model: "model",
+        ...nodes,
+        profileLaunch: { profile: { id: profile.id } },
+      });
+      if (row.supervisor) {
+        expect(config?.profileLaunch?.workers).toEqual([worker]);
+        expect(second.created.at(-1)?.systemPrompt).toContain(instructions);
+      }
+      await manager.flush();
+      expect((await world.storage.get(thread.id))?.config).toMatchObject(nodes);
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("refuses a profile excluded from this environment before asking for routes", async () => {
+    const world = await fixture();
+    const { manager, cleanup } = world;
+    const { dependencies, profile, readProfileRouteFacts, cwd } = routingFixture(world, {
+      noPrimary: true,
+      excluded: true,
+    });
+    try {
+      const thread = await manager.createAgent({ provider: "claude", cwd }, undefined, {
+        workspaceId: undefined,
+      });
+      await manager.flush();
+      await expect(
+        switchAgentProfileCommand(dependencies, {
+          agentId: thread.id,
+          provider: "claude",
+          profileId: profile.id,
+          routeProfile: true,
+        }),
+      ).rejects.toMatchObject({ profileId: profile.id, code: "profile-launch" });
+      expect(readProfileRouteFacts).not.toHaveBeenCalled();
+      expect(manager.getAgent(thread.id)?.provider).toBe("claude");
+    } finally {
+      cleanup();
+    }
+  });
+
+  test.each(["creator", "requesting agent"] as const)(
+    "enforces the %s ceiling on the routed line",
+    async (judge) => {
+      const world = await fixture();
+      const { manager, second, cleanup } = world;
+      const { dependencies, profile, cwd } = routingFixture(world, {});
+      try {
+        const parent = await manager.createAgent(
+          { provider: "claude", cwd, modeId: "default" },
+          undefined,
+          { workspaceId: undefined },
+        );
+        const thread = await manager.createAgent(
+          { provider: "claude", cwd, model: "opus", modeId: "default" },
+          undefined,
+          { workspaceId: undefined, createdByAgentId: judge === "creator" ? parent.id : undefined },
+        );
+        await manager.flush();
+        const result = await switchAgentProfileCommand(
+          dependencies,
+          { agentId: thread.id, provider: "claude", profileId: profile.id, routeProfile: true },
+          {
+            includeResult: true,
+            actor: { kind: "principal", id: "owner" },
+            ...(judge === "requesting agent" ? { callerAgentId: parent.id } : {}),
+          },
+        );
+        expect(result).toMatchObject({
+          outcome: "refused",
+          refusalCode: "incompatible-target",
+          error: expect.stringContaining("permission:raised"),
+        });
+        expect(second.created).toEqual([]);
+        expect(manager.getAgent(thread.id)?.provider).toBe("claude");
+      } finally {
+        cleanup();
+      }
+    },
+  );
+});
+
+describe("owner manual changes to a profile thread", () => {
+  const profile = {
+    id: "planner",
+    name: "Planner",
+    provider: "codex",
+    model: "model",
+    modeId: "auto",
+  };
+  const member = { id: "reviewer", name: "Reviewer", provider: "codex", model: "model" };
+
+  test.each(["mode", "model"] as const)(
+    "clears the live and saved profile after an ordinary thread's %s edit",
+    async (setting) => {
+      const { workdir, storage, manager, cleanup } = await fixture();
+      try {
+        const agent = await manager.createAgent(
+          {
+            provider: "codex",
+            cwd: workdir,
+            model: profile.model,
+            modeId: profile.modeId,
+            profileId: profile.id,
+            profileLaunch: { profile },
+          },
+          undefined,
+          { workspaceId: undefined },
+        );
+        const config = new AgentConfigSession({
+          host: { emit: () => {} },
+          isOwner: () => true,
+          logger: createTestLogger(),
+          operations: {
+            ensureLoaded: async () => {},
+            setMode: manager.setAgentMode.bind(manager),
+            setModel: manager.setAgentModel.bind(manager),
+            setFeature: manager.setAgentFeature.bind(manager),
+            setThinking: manager.setAgentThinkingOption.bind(manager),
+          },
+        });
+        if (setting === "mode") {
+          await config.handleSetAgentModeRequest({
+            type: "set_agent_mode_request",
+            agentId: agent.id,
+            modeId: "full-access",
+            requestId: "change-mode",
+          });
+          expect(manager.getAgent(agent.id)?.config.modeId).toBe("full-access");
+        } else {
+          await config.handleSetAgentModelRequest({
+            type: "set_agent_model_request",
+            agentId: agent.id,
+            modelId: "other-model",
+            requestId: "change-model",
+          });
+          expect(manager.getAgent(agent.id)?.config.model).toBe("other-model");
+        }
+        expect(manager.getAgent(agent.id)?.config.profileLaunch).toBeUndefined();
+        expect(manager.getAgent(agent.id)?.config.profileId).toBeUndefined();
+        await manager.flush();
+        const stored = await storage.get(agent.id);
+        expect(stored).toMatchObject({ id: agent.id });
+        expect(stored?.config?.profileLaunch).toBeUndefined();
+        expect(stored?.config?.profileId).toBeUndefined();
+      } finally {
+        cleanup();
+      }
+    },
+  );
+
+  test.each(["supervisor", "worker", "profile apply"] as const)(
+    "keeps the profile binding and reports a changed model for a %s",
+    async (kind) => {
+      const { workdir, storage, manager, cleanup } = await fixture();
+      try {
+        const creator =
+          kind === "worker"
+            ? await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+                workspaceId: undefined,
+              })
+            : undefined;
+        const launch = kind === "supervisor" ? { profile, workers: [member] } : { profile };
+        const agent = await manager.createAgent(
+          {
+            provider: "codex",
+            cwd: workdir,
+            model: profile.model,
+            profileId: profile.id,
+            profileLaunch: launch,
+          },
+          undefined,
+          { workspaceId: undefined, createdByAgentId: creator?.id },
+        );
+        const manual = kind === "profile apply" ? undefined : { ownerManualEdit: true as const };
+        await manager.setAgentModel(agent.id, "other-model", manual);
+        await manager.flush();
+        expect(manager.getAgent(agent.id)?.config.profileLaunch).toEqual(launch);
+        expect((await storage.get(agent.id))?.config?.profileLaunch).toEqual(launch);
+        expect(manager.getAgent(agent.id)?.config.model).toBe("other-model");
+      } finally {
+        cleanup();
+      }
+    },
+  );
+});
+
+test("a switch onto a chat-only profile turns tools off and clears the thread's and its helpers' Nodes (N15)", async () => {
+  const { PARENT_AGENT_ID_LABEL } = await import("@getpaseo/protocol/agent-labels");
+  const { workdir, storage, manager, cleanup } = await fixture();
+  try {
+    const dependencies = {
+      agentManager: manager,
+      agentStorage: storage,
+      logger: createTestLogger(),
+      getAgentProfiles: () => [
+        {
+          id: "chat",
+          name: "Chat only",
+          provider: "codex-second",
+          model: "model",
+          nodeAccess: { mode: "none" as const },
+        },
+      ],
+      providerSnapshotManager: {
+        async listModels() {
+          return [];
+        },
+        async resolveCreateConfig(
+          input: Parameters<ProviderSnapshotManager["resolveCreateConfig"]>[0],
+        ) {
+          return { modeId: input.requestedMode, featureValues: input.featureValues };
+        },
+        async *readSessionHistory() {},
+      },
+    };
+    const lead = await manager.createAgent(
+      { provider: "codex", cwd: workdir, attachedNodeIds: ["node-m5"] },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const helper = await manager.createAgent(
+      { provider: "codex", cwd: workdir, attachedNodeIds: ["node-m5"] },
+      undefined,
+      {
+        workspaceId: undefined,
+        labels: { [PARENT_AGENT_ID_LABEL]: lead.id },
+        createdByAgentId: lead.id,
+      },
+    );
+    const result = await switchAgentProfileCommand(
+      dependencies,
+      { agentId: lead.id, provider: "codex-second", profileId: "chat", explanation: "Chat only" },
+      { includeResult: true },
+    );
+    expect(result.outcome).toBe("switched");
+    expect(manager.getAgent(lead.id)?.config.toolAccess).toBe("none");
+    expect(manager.getAgent(lead.id)?.config.attachedNodeIds ?? []).toEqual([]);
+    expect(manager.getAgent(helper.id)?.config.attachedNodeIds).toEqual([]);
+    await manager.flush();
+    expect((await storage.get(helper.id))?.config?.attachedNodeIds).toEqual([]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a routed profile switch selects another account without applying the profile's Nodes", async () => {
+  const { workdir, storage, manager, cleanup } = await fixture();
+  try {
+    const profile = {
+      id: "planner",
+      name: "Planner",
+      provider: "codex",
+      model: "model",
+      nodeAccess: { mode: "selected" as const, nodeIds: ["other-node"] },
+    };
+    const settings = {
+      ...MutableDaemonConfigSchema.parse({
+        mcp: { injectIntoAgents: false },
+        providers: {
+          codex: { enabled: true },
+          "codex-second": { extends: "codex", enabled: true },
+        },
+      }),
+      profileLibrary: { version: 2, revision: 1, defaultProfileId: null, profiles: [profile] },
+    };
+    const agent = await manager.createAgent(
+      {
+        provider: "codex",
+        cwd: workdir,
+        model: "model",
+        attachedNodeIds: ["shop-node"],
+        primaryNodeId: "shop-node",
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await manager.flush();
+    const result = await switchAgentProfileCommand(
+      {
+        agentManager: manager,
+        agentStorage: storage,
+        logger: createTestLogger(),
+        getAgentProfiles: () => [profile],
+        getSharedProviderConfig: () => settings,
+        readProfileRouteFacts: async () => ({
+          order: null,
+          nowMs: 0,
+          accounts: [
+            {
+              ref: "another-family",
+              providerId: "claude",
+              providerType: "claude",
+              ready: true,
+              payer: "plan",
+              models: [{ model: "model", guaranteed: true, usage: null, stop: null }],
+            },
+            {
+              ref: "codex-second",
+              providerId: "codex-second",
+              providerType: "codex",
+              ready: true,
+              payer: "plan",
+              models: [{ model: "model", guaranteed: true, usage: null, stop: null }],
+            },
+          ],
+        }),
+        providerSnapshotManager: {
+          async listModels() {
+            return [];
+          },
+          async resolveCreateConfig(input) {
+            return { modeId: input.requestedMode, featureValues: input.featureValues };
+          },
+          async *readSessionHistory() {},
+        },
+      },
+      { agentId: agent.id, provider: "codex", profileId: profile.id, routeProfile: true },
+      { includeResult: true },
+    );
+    expect(result.outcome, result.error ?? undefined).toBe("switched");
+    expect(manager.getAgent(agent.id)?.config).toMatchObject({
+      provider: "codex-second",
+      attachedNodeIds: ["shop-node"],
+      primaryNodeId: "shop-node",
+    });
+  } finally {
+    cleanup();
+  }
+});
+
+describe("a routed switch spends pay-per-use only on the owner's pick (rows 15, 16)", () => {
+  // Codex is the thread's subscription and is out of the profile's model; codex-second is a
+  // pay-per-use gateway the profile does not name.
+  async function routedSwitch(target: { provider: string; accountChosenByOwner?: boolean }) {
+    const { workdir, storage, manager, cleanup } = await fixture();
+    try {
+      const profile = { id: "planner", name: "Planner", provider: "codex", model: "model" };
+      const settings = {
+        ...MutableDaemonConfigSchema.parse({
+          mcp: { injectIntoAgents: false },
+          providers: {
+            codex: { enabled: true },
+            "codex-second": { extends: "codex", enabled: true },
+          },
+        }),
+        profileLibrary: { version: 2, revision: 1, defaultProfileId: null, profiles: [profile] },
+      };
+      const agent = await manager.createAgent(
+        { provider: "codex", cwd: workdir, model: "model" },
+        undefined,
+        { workspaceId: undefined },
+      );
+      await manager.flush();
+      const offer = (stop: { resetsAt: string } | null) => [
+        { model: "model", guaranteed: true, usage: null, stop },
+      ];
+      const result = await switchAgentProfileCommand(
+        {
+          agentManager: manager,
+          agentStorage: storage,
+          logger: createTestLogger(),
+          getAgentProfiles: () => [profile],
+          getSharedProviderConfig: () => settings,
+          readProfileRouteFacts: async () => ({
+            order: null,
+            nowMs: 0,
+            accounts: [
+              {
+                ref: "codex",
+                providerId: "codex",
+                providerType: "codex",
+                ready: true,
+                payer: "plan",
+                models: offer({ resetsAt: "2026-12-11T00:00:00.000Z" }),
+              },
+              {
+                ref: "codex-second",
+                providerId: "codex-second",
+                providerType: "codex",
+                ready: true,
+                payer: "pay-per-use",
+                models: offer(null),
+              },
+            ],
+          }),
+          providerSnapshotManager: {
+            async listModels() {
+              return [];
+            },
+            async resolveCreateConfig(input) {
+              return { modeId: input.requestedMode, featureValues: input.featureValues };
+            },
+            async *readSessionHistory() {},
+          },
+        },
+        { agentId: agent.id, profileId: profile.id, routeProfile: true, ...target },
+        { includeResult: true },
+      );
+      return {
+        outcome: result.outcome,
+        error: result.error ?? null,
+        provider: manager.getAgent(agent.id)?.provider,
+      };
+    } finally {
+      cleanup();
+    }
+  }
+
+  test("the subscription is out: the unnamed gateway is not used and the thread stays", async () => {
+    expect(await routedSwitch({ provider: "codex" })).toMatchObject({
+      outcome: "refused",
+      error: expect.stringContaining("No account can run Planner right now."),
+      provider: "codex",
+    });
+  });
+
+  test("the owner picks the gateway: the thread moves there", async () => {
+    expect(
+      await routedSwitch({ provider: "codex-second", accountChosenByOwner: true }),
+    ).toMatchObject({ outcome: "switched", provider: "codex-second" });
+  });
 });

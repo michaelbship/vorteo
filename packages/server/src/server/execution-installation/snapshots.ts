@@ -8,7 +8,7 @@ import {
   rmSync,
   statSync,
 } from "node:fs";
-import { constants, createReadStream, createWriteStream } from "node:fs";
+import { constants, createReadStream, createWriteStream, type Stats } from "node:fs";
 import {
   chmod,
   copyFile,
@@ -16,11 +16,13 @@ import {
   mkdir,
   readdir,
   readlink,
+  rm,
   symlink,
   utimes,
 } from "node:fs/promises";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
+import { promisify } from "node:util";
 import { z } from "zod";
 import {
   InstallationSnapshotSchema,
@@ -247,11 +249,112 @@ function vanished(error: unknown): boolean {
   return code === "ENOENT" || code === "ENOTDIR";
 }
 
+const runFile = promisify(execFile);
+
+/**
+ * Files from this size up are cloned on macOS. A smaller clone saves at most a few blocks, while
+ * starting `cp` costs about 2 ms against 0.3 ms to copy the file.
+ */
+const CLONE_MIN_BYTES = 64 * 1024;
+
+interface SnapshotFile {
+  source: string;
+  target: string;
+  stat: Stats;
+}
+
+function isEperm(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "EPERM";
+}
+
+async function removeSnapshotTree(dir: string): Promise<void> {
+  try {
+    await rm(dir, { recursive: true, force: true });
+  } catch (error) {
+    if (process.platform !== "darwin" || !isEperm(error)) throw error;
+    await runFile("/usr/bin/chflags", ["-R", "-h", "--", "nouchg,nouappnd", dir]);
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function removePartialTarget(target: string): Promise<void> {
+  try {
+    await rm(target, { force: true });
+  } catch (error) {
+    if (process.platform !== "darwin" || !isEperm(error)) return;
+    await runFile("/usr/bin/chflags", ["-h", "--", "nouchg,nouappnd", target]).catch(
+      () => undefined,
+    );
+    await rm(target, { force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * Copies a regular file into a snapshot with its source's permission bits, never over an existing
+ * file. Node's COPYFILE_FICLONE clones only on Linux, where libuv has the FICLONE ioctl; on macOS it
+ * copies every byte. There, `cp -c` clones with clonefile(2), and copies where the volume cannot.
+ */
+async function copyIntoSnapshot({ source, target, stat }: SnapshotFile): Promise<void> {
+  const mode = stat.mode & 0o7777;
+  const worthCloning = process.platform === "darwin" && stat.size >= CLONE_MIN_BYTES;
+  // The exclusive copy below reports an existing target; a clone runs only where none exists, so
+  // nothing depends on how `cp -n` exits when it skips one.
+  const cloneFailure =
+    worthCloning && !(await targetExists(target)) ? await clone(source, target) : undefined;
+  if (cloneFailure === null) {
+    await chmod(target, mode).catch(async (error: unknown) => {
+      // A clone carries the source's file flags. Locked or append-only, it refuses its mode and
+      // its snapshot could never be removed; a copy never carried them.
+      if (!isEperm(error)) throw error;
+      await runFile("/usr/bin/chflags", ["-h", "--", "nouchg,nouappnd", target]);
+      await chmod(target, mode);
+    });
+    return;
+  }
+  // A clone that failed part-way (a full disk, for example) can leave a partial file behind.
+  // Remove it and report the clone's own error directly so a source that vanished afterward
+  // cannot mask the failure and commit a corrupt partial file into the snapshot.
+  if (cloneFailure && (await targetExists(target))) {
+    await removePartialTarget(target);
+    throw cloneFailure;
+  }
+  try {
+    await copyFile(source, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+  } catch (error) {
+    const collided = error instanceof Error && "code" in error && error.code === "EEXIST";
+    if (collided && cloneFailure) throw cloneFailure;
+    throw error;
+  }
+  await chmod(target, mode);
+}
+
+async function targetExists(file: string): Promise<boolean> {
+  try {
+    await lstat(file);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+/**
+ * Clones with `cp -c -n`, which never overwrites a target. Null when it cloned; otherwise the
+ * failure, and the copy that follows usually reports the real cause, such as a vanished source.
+ */
+function clone(source: string, target: string): Promise<Error | null> {
+  return runFile("/bin/cp", ["-c", "-n", "--", source, target]).then(
+    () => null,
+    (error: unknown) => (error instanceof Error ? error : new Error(String(error))),
+  );
+}
+
 /**
  * Captures a live tree for a snapshot. Unlike copyTree it yields to the event loop, so the
  * coordinator keeps serving the interface while gigabytes copy, and it skips entries that
  * vanish mid-copy, such as a daemon log rotated away, instead of failing the whole snapshot.
- * Files are cloned where the file system supports it (APFS), so unchanged data costs no space.
+ * Files are cloned where the file system supports it (APFS, Btrfs, XFS; on macOS from
+ * CLONE_MIN_BYTES up), so unchanged data costs almost no space.
  */
 async function captureTree(
   source: string,
@@ -280,8 +383,7 @@ async function captureTree(
         await chmod(target, stat.mode & 0o7777);
         await utimes(target, stat.atime, stat.mtime);
       } else if (stat.isFile()) {
-        await copyFile(entry, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
-        await chmod(target, stat.mode & 0o7777);
+        await copyIntoSnapshot({ source: entry, target, stat });
         await utimes(target, stat.atime, stat.mtime);
         counted.files += 1;
         counted.bytes += stat.size;
@@ -421,7 +523,7 @@ export function createInstallationSnapshots(input: {
       await keepOutOfTimeMachine(root);
       for (const name of readdirSync(root))
         if (name.startsWith(".") && name.endsWith(".partial"))
-          rmSync(path.join(root, name), { recursive: true, force: true });
+          await removeSnapshotTree(path.join(root, name));
       const id = uniqueId();
       const partial = path.join(root, `.${id}.partial`);
       ensurePrivateDirectory(path.join(partial, "parts"));
@@ -455,7 +557,11 @@ export function createInstallationSnapshots(input: {
         renameSync(partial, path.join(root, id));
         return snapshot;
       } catch (error) {
-        rmSync(partial, { recursive: true, force: true });
+        try {
+          await removeSnapshotTree(partial);
+        } catch {
+          // Preserve the original capture failure; startup cleanup removes leftover partials.
+        }
         throw error;
       }
     },

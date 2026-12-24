@@ -19,6 +19,8 @@ export interface ProviderAccount {
   id: string;
   name: string;
   enabled: boolean;
+  /** True when this row represents the Host CLI's auto-detected default sign-in. */
+  isDefault?: boolean;
   definitions: InstallationProvider[];
 }
 export interface ProviderFamily {
@@ -27,8 +29,10 @@ export interface ProviderFamily {
   enabled: boolean;
   /** Its CLI was found in at least one environment. Null while snapshots are still loading. */
   installed: boolean | null;
-  /** Detected installation or a saved owner choice, independent of current readiness. */
+  /** A saved choice or a connection gives this provider a place in the main list. */
   controllable: boolean;
+  /** A bound account survives temporary failures, loading and an explicit Off choice. */
+  connected: boolean;
   accounts: ProviderAccount[];
 }
 
@@ -101,12 +105,56 @@ function familyName(
   );
 }
 
+/**
+ * An untouched auto-detected Host CLI sign-in belongs in the unified account list only while
+ * signed in; once signed out it leaves quietly instead of showing a ghost row. Explicit On/Off
+ * switches stay visible so owner choices remain reversible.
+ */
+function isHiddenSignedOutDefault(account: ProviderAccount): boolean {
+  return (
+    account.isDefault === true &&
+    !account.enabled &&
+    !account.definitions.some(hasSavedConnection) &&
+    account.definitions.every((entry) => entry.policy.enabled === undefined)
+  );
+}
+
+function addFamilyAccount(
+  family: ProviderFamily,
+  definition: InstallationProvider,
+  enabled: boolean,
+) {
+  const isDefault =
+    !definition.accountId && Object.values(definition.bindings).every((id) => id === family.id);
+  const id = isDefault ? `default/${family.id}` : definition.id;
+  const account = family.accounts.find((entry) => entry.id === id);
+  if (account) {
+    account.definitions.push(definition);
+    account.enabled ||= enabled;
+    return;
+  }
+  family.accounts.push({
+    id,
+    name: definition.policy.label ?? (isDefault ? `${family.name} on Host` : family.name),
+    enabled,
+    ...(isDefault ? { isDefault: true } : {}),
+    definitions: [definition],
+  });
+}
+
+function pruneSignedOutDefaults(families: Iterable<ProviderFamily>) {
+  for (const family of families) {
+    family.accounts = family.accounts.filter((account) => !isHiddenSignedOutDefault(account));
+  }
+}
+
 export function groupInstallationProviders(
   definitions: readonly InstallationProvider[],
   visibility: "active" | "removed" = "active",
   sources: readonly ProviderDetectionSource[] = [],
 ): ProviderFamily[] {
   const families = new Map<string, ProviderFamily>();
+  const host = sources.find((source) => source.kind === "host") ?? sources[0];
   const subscriptions = definitions.filter((entry) => entry.accountSetup?.provider !== "gateway");
   for (const definition of subscriptions) {
     if ((definition.removed === true) !== (visibility === "removed")) continue;
@@ -120,6 +168,7 @@ export function groupInstallationProviders(
         enabled: false,
         installed: false,
         controllable: false,
+        connected: false,
         accounts: [],
       };
       families.set(type, family);
@@ -127,41 +176,70 @@ export function groupInstallationProviders(
     const enabled = providerEnabled(definition, sources);
     family.enabled ||= enabled;
     const installed = installedAnywhere(definition, sources);
-    family.controllable ||= installed === true || definition.policy.enabled !== undefined;
+    family.connected ||= hasConnection(definition, host);
+    family.controllable ||= family.connected || definition.policy.enabled !== undefined;
     if (installed === true || family.installed === true) family.installed = true;
     else if (installed === null) family.installed = null;
-    const isDefault =
-      !definition.accountId && Object.values(definition.bindings).every((id) => id === type);
-    const id = isDefault ? `default/${type}` : definition.id;
-    const defaultName = isDefault && type === "claude" ? "Claude (CLI)" : "Default connection";
-    const account = family.accounts.find((entry) => entry.id === id);
-    if (account) {
-      account.definitions.push(definition);
-      account.enabled ||= enabled;
-    } else
-      family.accounts.push({
-        id,
-        name: definition.policy.label ?? defaultName,
-        enabled,
-        definitions: [definition],
-      });
+    addFamilyAccount(family, definition, enabled);
   }
+  if (visibility === "active" && sources.length > 0) pruneSignedOutDefaults(families.values());
   return [...families.values()];
 }
 
-/** One grouping for rendering, drag sorting and accessible movement. Unknown detection stays visible. */
+// A default CLI binding has no saved identity. Its connection comes from Host detection.
+function hasConnection(
+  entry: InstallationProvider,
+  host: ProviderDetectionSource | undefined,
+): boolean {
+  return hasSavedConnection(entry) || Boolean(host && detectIn(entry, host) === "ready");
+}
+
+function hasSavedConnection(entry: InstallationProvider): boolean {
+  const bindings = Object.values(entry.bindings);
+  if (entry.accountId || entry.accountSetup) return bindings.length > 0;
+  // Catalog migration retains the local account id even when the creation record is absent.
+  return (
+    entry.id.startsWith("environment/") &&
+    bindings.some((id) => id.startsWith(`${entry.providerType}-account-`))
+  );
+}
+
+/** A saved Off choice must remain reversible even when the daemon stops probing the CLI. */
+export function providerFamilyAction(
+  family: ProviderFamily,
+  firstConnection: ConnectionSignIn | null,
+) {
+  if (!family.controllable) return null;
+  if (
+    family.accounts.some((account) =>
+      account.definitions.some((entry) => entry.policy.enabled === false),
+    )
+  )
+    return "switch";
+  if (firstConnection) return "interactive";
+  if (family.connected) return "switch";
+  return family.installed === true ? "host" : null;
+}
+
+/** Keep the same grouping for rendering, drag sorting and accessible movement. */
 export function providerFamilyGroup(family: ProviderFamily): "on" | "off" | "available" {
-  if (!family.controllable && family.installed === false) return "available";
+  if (!family.controllable) return "available";
   return family.enabled ? "on" : "off";
 }
 
 /**
  * Snapshot entries that belong in Needs attention. A failing provider counts only when it
  * is on: a provider the owner never enabled and the Host cannot use is off, not broken.
- * Without a shared catalog (a standalone daemon) every enabled failing entry counts.
+ * A signed-out CLI without a saved account or previous grant still needs setup.
  */
 export function providersNeedingAttention<
-  T extends { provider: string; status: string; enabled?: boolean },
+  T extends {
+    provider: string;
+    status: string;
+    enabled?: boolean;
+    detected?: ProviderSnapshotEntry["detected"];
+    hostGrantExpiresAt?: number;
+  },
 >(input: {
   entries: readonly T[];
   serverId: string;
@@ -170,12 +248,36 @@ export function providersNeedingAttention<
 }): T[] {
   return input.entries.filter((entry) => {
     if (entry.enabled === false || entry.status !== "error") return false;
-    if (!input.definitions) return true;
-    const definition = input.definitions.find(
+    const definition = input.definitions?.find(
       (candidate) => !candidate.removed && candidate.bindings[input.serverId] === entry.provider,
     );
+    // A CLI's default binding has no sign-in history. Keep failures for named
+    // connections and previously granted credentials, including expired grants.
+    if (
+      entry.detected === "signed-out" &&
+      entry.hostGrantExpiresAt === undefined &&
+      !(definition && hasSavedConnection(definition))
+    )
+      return false;
     return definition ? providerEnabled(definition, input.sources) : true;
   });
+}
+
+export function addProviderSections(families: readonly ProviderFamily[]) {
+  const available = families.filter((family) => providerFamilyGroup(family) === "available");
+  return {
+    ready: available.filter((family) => family.installed === true),
+    remaining: available.filter((family) => family.installed !== true),
+  };
+}
+
+// Only include commands verified against the CLI. Never interpolate an id or diagnostic.
+const SIGN_IN_COMMANDS = new Map([
+  ["grok", "grok login --device-auth"], // Grok CLI 1.0.112
+]);
+
+export function providerSignInCommand(providerType: string) {
+  return SIGN_IN_COMMANDS.get(providerType);
 }
 
 const INSTALL_COMMANDS = new Map<string, string>([
@@ -186,6 +288,7 @@ const INSTALL_COMMANDS = new Map<string, string>([
   ["copilot", "npm install -g @github/copilot"],
   ["omp", "curl -fsSL https://omp.sh/install | sh"],
   ["antigravity", "curl -fsSL https://antigravity.google/cli/install.sh | bash"],
+  ["grok", "curl -fsSL https://x.ai/cli/install.sh | bash"],
   ["muse", "curl -fsSL https://dev.meta.ai/install.sh | bash"],
 ]);
 
@@ -271,20 +374,20 @@ export function connectionsNeedingSignIn(
   );
 }
 
-/** The default connection reads as the provider itself, so "Claude" rather than "Default connection". */
+/** The default connection reads as "<Provider> on Host" rather than legacy "Default connection". */
 export function connectionLabel(family: Pick<ProviderFamily, "name">, account: ProviderAccount) {
-  return account.name === "Default connection" ? family.name : account.name;
+  return account.name === "Default connection" ? `${family.name} on Host` : account.name;
 }
 
 /**
- * A provider with nothing connected yet: its only connection is signed out. Its row offers one
- * Connect button instead of an expandable container that would hold nothing usable.
+ * The only connection needs its first interactive sign-in. Offer that action once in the card.
  */
 export function awaitingFirstConnection(
   family: ProviderFamily,
   sources: readonly SignInSource[],
 ): ConnectionSignIn | null {
   if (family.installed !== true || family.accounts.length !== 1) return null;
+  if (family.accounts[0]!.definitions.some(hasSavedConnection)) return null;
   const signIn = connectionSignIn(family.accounts[0]!, sources);
   return signIn?.action === "Connect" ? signIn : null;
 }

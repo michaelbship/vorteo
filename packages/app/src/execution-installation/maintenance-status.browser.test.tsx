@@ -1,6 +1,7 @@
 import React, { act, useLayoutEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -19,6 +20,8 @@ type InstallationPanelState = ReturnType<InstallationPanelModel["getState"]>;
 vi.mock("expo-router", () => ({
   router: { back: vi.fn(), push: vi.fn() },
   useRouter: () => ({ push: vi.fn(), back: vi.fn() }),
+  useLocalSearchParams: () => ({}),
+  usePathname: () => "/",
 }));
 
 beforeEach(() => vi.stubGlobal("React", React));
@@ -116,9 +119,13 @@ function mount(node: ReactNode): HTMLDivElement {
   document.body.appendChild(container);
   const root = createRoot(container);
   mounted.push({ root, container });
+  // The header's menu button reads pending archives through the app's query client.
+  const queryClient = new QueryClient();
   act(() => {
     root.render(
-      <SafeAreaProvider initialMetrics={PHONE_SAFE_AREA_METRICS}>{node}</SafeAreaProvider>,
+      <QueryClientProvider client={queryClient}>
+        <SafeAreaProvider initialMetrics={PHONE_SAFE_AREA_METRICS}>{node}</SafeAreaProvider>
+      </QueryClientProvider>,
     );
   });
   return container;
@@ -175,7 +182,7 @@ describe("MaintenancePhoneBar", () => {
     expect(row!.textContent).toContain("past deadline");
   });
 
-  it("draws a top cut line only when scrolling content sits above, and shows a spinner only while active", async () => {
+  it("draws no horizontal rules and shows a spinner only while active", async () => {
     await page.viewport(1280, 800);
     const model = createPanelModel(makeState({ overdue: false }));
     publishMaintenanceSource({ model, servers: { host: "srv-host" } });
@@ -193,7 +200,7 @@ describe("MaintenancePhoneBar", () => {
     expect(container.querySelector('[data-testid="sidebar-maintenance-status"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="sidebar-maintenance-spinner"]')).not.toBeNull();
 
-    // When the list above overflows and scrolls underneath, one cut line renders at the top edge.
+    // Even when the list above overflows, scroll fade gradients replace horizontal footer rules.
     const containerWithScrollAbove = mount(
       <SidebarFooterBlock topScrollRule>
         <SectionsStub shown endRuleShown={false} />
@@ -201,8 +208,8 @@ describe("MaintenancePhoneBar", () => {
       </SidebarFooterBlock>,
     );
     expect(
-      containerWithScrollAbove.querySelectorAll('[data-testid="sidebar-footer-top-rule"]'),
-    ).toHaveLength(1);
+      containerWithScrollAbove.querySelector('[data-testid="sidebar-footer-top-rule"]'),
+    ).toBeNull();
     expect(
       containerWithScrollAbove.querySelector('[data-testid="sidebar-maintenance-rule"]'),
     ).toBeNull();

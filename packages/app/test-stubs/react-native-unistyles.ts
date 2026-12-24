@@ -1,11 +1,17 @@
 import React from "react";
-import { lightHighlightColors } from "@getpaseo/highlight";
+import { lightHighlightColors } from "@getpaseo/highlight/colors";
 
 const testTheme = {
   colorScheme: "light",
   colors: {
     syntax: lightHighlightColors,
     foreground: "#111111",
+    // Derived tokens, as `finishTheme` computes them.
+    markdownQuote: "#111111cc",
+    surfaceOverlay: "#ffffffcc",
+    accentSelection: "#2563eb20",
+    diffAdditionBackground: "rgba(21, 128, 61, 0.15)",
+    diffDeletionBackground: "rgba(185, 28, 28, 0.1)",
     foregroundMuted: "#666666",
     foregroundExtraMuted: "#9ca3af",
     statusSuccess: "#15803d",
@@ -20,6 +26,7 @@ const testTheme = {
     statusDotSuccess: "#299f51",
     statusDotDanger: "#f12e2f",
     statusDotWarning: "#b37824",
+    statusDotHeld: "#b37824",
     statusDotRunning: "#268ae0",
     accent: "#2563eb",
     accentForeground: "#ffffff",
@@ -30,6 +37,9 @@ const testTheme = {
     surface3: "#e4e4e7",
     border: "#e4e4e7",
     borderAccent: "#a1a1aa",
+    // Stock badge colours: surface3 and border, as the real theme derives them.
+    statusBadgeBackground: "#e4e4e7",
+    statusBadgeBorder: "#e4e4e7",
     palette: {
       amber: { 500: "#f59e0b" },
       blue: { 300: "#93c5fd" },
@@ -40,6 +50,29 @@ const testTheme = {
     },
   },
   borderWidth: { 1: 1 },
+  // A theme without declared depth, as every built-in theme is.
+  chrome: "floating",
+  affordance: "stock",
+  depth: {
+    declared: false,
+    cardShadow: {
+      shadowColor: "transparent",
+      shadowOpacity: 0,
+      shadowOffset: { width: 0, height: 0 },
+      shadowRadius: 0,
+      elevation: 0,
+    },
+    subagentShadow: {
+      shadowColor: "transparent",
+      shadowOpacity: 0,
+      shadowOffset: { width: 0, height: 0 },
+      shadowRadius: 0,
+      elevation: 0,
+    },
+    cardWebBoxShadow: "none",
+    subagentWebBoxShadow: "none",
+    tabWebBoxShadow: "none",
+  },
   shape: {
     panelRadius: 16,
     controlRadius: 16,

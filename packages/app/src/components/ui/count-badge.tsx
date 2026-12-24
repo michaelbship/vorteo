@@ -3,7 +3,19 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { MarkHint, type MarkExplanation } from "@/components/ui/mark-hint";
 
-export const CompactCountBadgeContext = createContext({ compact: false, narrow: false });
+export interface CompactCountBadgeLayout {
+  compact: boolean;
+  narrow: boolean;
+  /** Measured horizontal budget available to the metadata/triage strip inside CardDisclosure. */
+  availableWidth?: number;
+  /** Measured width of CardDisclosure itself (used to drop muted suffix before squeezing titles). */
+  disclosureWidth?: number;
+}
+
+export const CompactCountBadgeContext = createContext<CompactCountBadgeLayout>({
+  compact: false,
+  narrow: false,
+});
 
 export function CountBadge({
   label,
@@ -44,7 +56,7 @@ export function CountBadge({
 }
 const styles = StyleSheet.create((theme) => ({
   badge: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.countBadgeBackground,
     borderRadius: theme.borderRadius.md,
     minWidth: 20,
     paddingHorizontal: theme.spacing[1],

@@ -63,7 +63,7 @@ export function factoryChips(
     status: role.status,
     isRole: true,
   }));
-  // Crew is the roles the Factory reports, however many, plus the owner's Standing workspaces.
+  // Crew is the roles the Factory reports, however many, plus workspaces the daemon marks as long-lived.
   // Before the Factory reports, its members stand in, named by their titles.
   const claimed = new Set((roles ?? []).flatMap((role) => role.workspaceId ?? []));
   for (const member of members) {
@@ -371,7 +371,7 @@ const styles = StyleSheet.create((theme) => ({
   chipPrimaryHoverable: hoverStyle({ backgroundColor: theme.colors.accentSubtleHovered }),
   chipTouch: { minHeight: LIST_ROW_TOUCH_HEIGHT },
   chipHoverable: hoverStyle({
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.hoverFill,
     borderColor: theme.colors.borderAccent,
   }),
   // Tiles already rest on a fill, so selection adds an outline as well as a stronger fill.

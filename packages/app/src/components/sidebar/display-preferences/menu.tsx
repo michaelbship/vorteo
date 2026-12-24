@@ -32,6 +32,7 @@ import {
   MenuSubTrigger,
   type MenuPageDefinition,
 } from "@/components/ui/menu";
+import { ThreadOrderToggle } from "../thread-order-toggle";
 import { HostStatusDot } from "@/components/host-status-dot";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
@@ -303,15 +304,14 @@ export function useSidebarDisplayPreferenceSection(): {
       {preferences.grouping === "project" ? (
         <MenuSubTrigger
           id="sort"
-          value={
-            workspaceSortSupported || preferences.workspaceSort === "manual"
-              ? t(`sidebar.display.sort.${preferences.workspaceSort}`)
-              : undefined
-          }
+          value={t(
+            `sidebar.display.sort.${workspaceSortSupported ? preferences.workspaceSort : "manual"}`,
+          )}
         >
           {t("sidebar.display.sort.label")}
         </MenuSubTrigger>
       ) : null}
+      <ThreadOrderToggle grouping={preferences.grouping} />
       <MenuSubTrigger
         id="titleSource"
         value={t(TITLE_SOURCE_LABEL_KEYS[preferences.titleSource])}
@@ -363,14 +363,6 @@ export function useSidebarDisplayPreferenceSection(): {
           </MenuSubTrigger>
         </>
       ) : null}
-      <MenuSeparator />
-      <MenuItem
-        selected={preferences.showBackground}
-        closeOnSelect={false}
-        onSelect={preferences.toggleBackground}
-      >
-        {t("sidebar.display.showBackground")}
-      </MenuItem>
     </>
   );
   return {
@@ -396,7 +388,7 @@ function SortPage({
     <>
       <MenuItem
         closeOnSelect={false}
-        selected={preferences.workspaceSort === "manual"}
+        selected={!automaticSortSupported || preferences.workspaceSort === "manual"}
         onSelect={selectManual}
       >
         {t("sidebar.display.sort.manual")}
@@ -418,9 +410,7 @@ function SortPage({
             {t("sidebar.display.sort.lastPrompt")}
           </MenuItem>
         </>
-      ) : (
-        <MenuItem disabled>{t("sidebar.display.sort.updateHost")}</MenuItem>
-      )}
+      ) : null}
     </>
   );
 }

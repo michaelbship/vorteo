@@ -1,10 +1,14 @@
 import { clampPct } from "./format";
 import {
+  claudeModelFamilyOf,
   displayBalanceUnit,
   nextReset,
+  poolApplies,
   prepaidBalance,
   PROVIDER_USAGE_DISPLAY_STALE_MS,
   quotaReading,
+  splitModelLimits,
+  type ClaudeModelFamily,
 } from "./quota-reading";
 import type {
   ProviderUsage,
@@ -26,8 +30,14 @@ export interface QuotaWindowRow {
   runsOutAt: string | null;
   /** Percent of the window used per millisecond at its pace; 0 when no pace is known. */
   pace: number;
-  /** Code review has its own allowance and never stops ordinary agent work. */
+  /** Visible in the details but independent of this reading, such as code review or a secondary pool. */
   separate: boolean;
+  /**
+   * The one Claude model family this window limits, such as "fable"; null when it limits the
+   * whole account. One model running out leaves the account's other models working.
+   */
+  modelFamily?: ClaudeModelFamily | null;
+  antigravityModelGroup?: ProviderUsageWindow["antigravityModelGroup"];
   /** The window that will stop work first, marked only when there is a choice. */
   limiting: boolean;
   /** The provider's own tone for the window, when it sends one. */
@@ -55,6 +65,8 @@ export interface QuotaAccount {
   /** Agents currently running on this account. */
   running: number;
   windows: QuotaWindowRow[];
+  /** Only individual model limits were reported, so a thread must select its own family. */
+  familyOnly?: boolean;
   balances: QuotaBalanceRow[];
   details: ProviderUsageDetail[];
   /** The limiting window's remaining percent, else a capped balance's, else null. */
@@ -93,17 +105,23 @@ export function quotaAccounts(view: ProviderUsageView, now: number): QuotaAccoun
 }
 
 function quotaAccount(
-  view: ProviderUsageView,
+  view: Extract<ProviderUsageView, { kind: "ready" }>,
   provider: ProviderUsage,
   running: number,
   now: number,
 ): QuotaAccount | null {
-  // The card and its lanes still read a used-up model limit as the account's; giving them the
-  // per-model reading belongs with the lanes, so the date beside "Out" keeps matching it here.
-  const reading = quotaReading(view, provider.providerId, now, { allModels: true });
+  // The account's own reading: a model's lower limit is drawn beside it, not as the account's.
+  const reading = quotaReading(view, provider.providerId, now);
   const disconnected = Boolean(reading.authRecovery);
   const failing = disconnected || provider.status === "error";
-  const windows = windowRows(provider, now, view.kind === "ready" && view.paceForecast === true);
+  // With no shared limit, use the badge's family choice, including unknown for partial reports.
+  const familyOnly = !reading.accountWindow && reading.modelLimits.length > 0;
+  const windows = windowRows(
+    provider,
+    now,
+    view.paceForecast === true,
+    familyOnly ? (reading.window?.claudeModelFamily ?? null) : undefined,
+  );
   const balances = balanceRows(provider);
   if (!failing && provider.status === "unavailable" && !windows.length && !balances.length)
     return null;
@@ -116,6 +134,7 @@ function quotaAccount(
     source: provider.sourceLabel ?? null,
     running,
     windows,
+    familyOnly,
     balances,
     details: provider.details ?? [],
     remaining,
@@ -166,7 +185,12 @@ function windowRemaining(window: ProviderUsageWindow): number | null {
   return value !== null && Number.isFinite(value) ? clampPct(value) : null;
 }
 
-function windowRows(usage: ProviderUsage, now: number, forecasts: boolean): QuotaWindowRow[] {
+function windowRows(
+  usage: ProviderUsage,
+  now: number,
+  forecasts: boolean,
+  fallbackFamily?: ClaudeModelFamily | null,
+): QuotaWindowRow[] {
   const rows = usage.windows.map((window): QuotaWindowRow => {
     const remaining = windowRemaining(window);
     return {
@@ -178,7 +202,9 @@ function windowRows(usage: ProviderUsage, now: number, forecasts: boolean): Quot
         ? forecastPace(window, remaining, now)
         : // COMPAT(providerUsageForecast): hosts that do not forecast; remove after 2027-06-06.
           legacyPace(window, remaining, now)),
-      separate: window.id === "code_review",
+      separate: !poolApplies(window, undefined, fallbackFamily),
+      modelFamily: window.claudeModelFamily ?? null,
+      antigravityModelGroup: window.antigravityModelGroup,
       limiting: false,
       tone: window.tone ?? null,
       history: (window.history ?? []).flatMap((point) => {
@@ -187,7 +213,7 @@ function windowRows(usage: ProviderUsage, now: number, forecasts: boolean): Quot
       }),
     };
   });
-  const enforced = rows.filter((row) => !row.separate && row.remaining !== null);
+  const enforced = accountWideWindows(rows);
   if (enforced.length > 1) {
     const lowest = enforced.reduce((low, row) => (row.remaining! < low.remaining! ? row : low));
     lowest.limiting = true;
@@ -326,14 +352,64 @@ function balanceRows(usage: ProviderUsage): QuotaBalanceRow[] {
   });
 }
 
+type ReadRow = QuotaWindowRow & { remaining: number };
+
+/**
+ * The account's windows split by the shared per-model rule: those that stop ordinary work on the
+ * whole account, and each model's own lower limit. Code review and windows without a percent
+ * left take no part.
+ */
+export function splitWindowRows(windows: readonly QuotaWindowRow[]) {
+  const enforced = windows.filter(
+    (window): window is ReadRow => !window.separate && window.remaining !== null,
+  );
+  return splitModelLimits(enforced, (window) => ({
+    family: window.modelFamily,
+    left: window.remaining,
+    resetsAt: window.resetsAt,
+  }));
+}
+
+/** The windows that stop ordinary work on the whole account, with a reported percent left. */
+export function accountWideWindows(windows: readonly QuotaWindowRow[]): ReadRow[] {
+  return splitWindowRows(windows).accountWide;
+}
+
 function limitingRemaining(
   windows: readonly QuotaWindowRow[],
   balances: readonly QuotaBalanceRow[],
 ): number | null {
-  const enforced = windows.filter((window) => !window.separate && window.remaining !== null);
+  const enforced = accountWideWindows(windows);
   if (enforced.length) return Math.min(...enforced.map((window) => window.remaining!));
   const capped = balances.find((balance) => balance.limit !== null && balance.remaining !== null);
   return capped ? clampPct((100 * capped.remaining!) / capped.limit!) : null;
+}
+
+/** Scope the thread's runway and reset together, leaving the account list unchanged. */
+export function accountForModel(account: QuotaAccount, model?: string | null): QuotaAccount {
+  if (!model?.trim()) return account;
+  if (!account.familyOnly && !account.windows.some((row) => row.antigravityModelGroup))
+    return account;
+  const family = account.familyOnly ? claudeModelFamilyOf(model) : undefined;
+  // A pool that is separate on the account can be the thread's only allowance.
+  const scoped: QuotaWindowRow[] = [];
+  for (const row of account.windows) {
+    const tags = {
+      id: row.id,
+      antigravityModelGroup: row.antigravityModelGroup,
+      claudeModelFamily: row.modelFamily ?? undefined,
+    };
+    if (!poolApplies(tags, model, family)) continue;
+    scoped.push(row.separate ? { ...row, separate: false } : row);
+  }
+  if (
+    scoped.every((row, i) => row === account.windows[i]) &&
+    scoped.length === account.windows.length
+  )
+    return account;
+  const remaining = limitingRemaining(scoped, account.balances);
+  const limiting = accountWideWindows(scoped).find((row) => row.remaining === remaining);
+  return { ...account, windows: scoped, remaining, resetsAt: limiting?.resetsAt ?? null };
 }
 
 function compareAccounts(left: QuotaAccount, right: QuotaAccount): number {
@@ -351,15 +427,34 @@ export interface QuotaFreshness {
 }
 
 /**
- * "Live · 40s ago" while readings are current, "Stale · 12m ago" once they pass the shared
- * display threshold or the last refresh failed.
+ * "Live · oldest reading 40s ago" while readings are current, "Stale · oldest reading 12m ago"
+ * once one passes the shared display threshold or the last refresh failed.
+ *
+ * The age is the oldest healthy reading's, not the list's. The Host stamps the list when it
+ * assembles it, even from readings it reused while an account was rate-limited or between polls,
+ * so the list's own time only says the Host answered and read "0s ago" on nearly every poll.
  */
 export function quotaFreshness(view: ProviderUsageView, now: number): QuotaFreshness | null {
   if (view.kind !== "ready") return null;
-  const age = now - Date.parse(view.payload.fetchedAt);
+  const age = now - oldestReadingAt(view.payload);
   if (!Number.isFinite(age)) return null;
   const stale = age > PROVIDER_USAGE_DISPLAY_STALE_MS || Boolean(view.refreshError);
-  return { stale, label: `${stale ? "Stale" : "Live"} · ${formatAge(age)}` };
+  return { stale, label: `${stale ? "Stale" : "Live"} · oldest reading ${formatAge(age)}` };
+}
+
+/**
+ * When the oldest reading on show was taken. An account that is failing or disconnected says so
+ * on its own row, so it does not age the whole list; one that reports no time of its own counts
+ * as read when the list was assembled.
+ */
+function oldestReadingAt(payload: { fetchedAt: string; providers: readonly ProviderUsage[] }) {
+  let oldest = Date.parse(payload.fetchedAt);
+  for (const provider of payload.providers) {
+    if (provider.status !== "available" || provider.authRecovery || provider.refreshError) continue;
+    const readAt = provider.fetchedAt ? Date.parse(provider.fetchedAt) : NaN;
+    if (Number.isFinite(readAt) && readAt < oldest) oldest = readAt;
+  }
+  return oldest;
 }
 
 function formatAge(ms: number): string {

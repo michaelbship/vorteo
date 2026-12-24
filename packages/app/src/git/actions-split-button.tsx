@@ -1,3 +1,4 @@
+import { useIsHairlineAffordance } from "@/appearance/shape";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useVortonTouch } from "@/vorton-touch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -90,6 +91,7 @@ export function GitActionsSplitButton({
   menuOnly = false,
 }: GitActionsSplitButtonProps) {
   const { theme } = useUnistyles();
+  const hairline = useIsHairlineAffordance();
   const { t } = useTranslation();
   const runGitAction = useGitActionRunner();
   const archiveShortcutKeys = useShortcutKeys("archive-workspace");
@@ -130,9 +132,10 @@ export function GitActionsSplitButton({
   const menuOnlyTriggerStyle = useCallback(
     ({ pressed, open }: { pressed: boolean; open: boolean }) => [
       styles.menuOnlyTrigger,
+      hairline && styles.hairlineFrame,
       (pressed || open) && inlineUnistylesStyle({ backgroundColor: theme.colors.surface2 }),
     ],
-    [theme.colors.surface2],
+    [hairline, theme.colors.surface2],
   );
 
   const menuOnlyActions = [
@@ -222,7 +225,7 @@ export function GitActionsSplitButton({
   return (
     <View style={styles.row}>
       {gitActions.primary ? (
-        <View style={styles.splitButton}>
+        <View style={[styles.splitButton, hairline && styles.hairlineFrame]}>
           {primaryButton}
           {gitActions.secondary.length > 0 ? (
             <DropdownMenu>
@@ -291,6 +294,11 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
     flexShrink: 0,
   },
+  // Hairline themes outline the split button and the menu-only trigger at rest.
+  hairlineFrame: {
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.border,
+  },
   splitButton: {
     height: theme.shape.splitButtonHeight,
     flexShrink: 0,
@@ -306,7 +314,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[3],
     justifyContent: "center",
     position: "relative",
-    ...hoverStyle({ backgroundColor: theme.colors.surface2 }),
+    ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   },
   menuOnlyTrigger: {
     width: {
@@ -322,7 +330,7 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     gap: theme.spacing[1],
     borderRadius: theme.shape.controlRadius,
-    ...hoverStyle({ backgroundColor: theme.colors.surface2 }),
+    ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   },
   splitButtonPrimaryDisabled: {
     opacity: 0.6,
@@ -350,7 +358,7 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
     borderRadius: theme.shape.controlRadius,
-    ...hoverStyle({ backgroundColor: theme.colors.surface2 }),
+    ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   },
   iconButton: {
     width: {

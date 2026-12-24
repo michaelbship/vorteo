@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
+import { constants as fsConstants } from "node:fs";
 import { mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { z } from "zod";
 import {
   QueueAttachmentSchema,
@@ -20,6 +21,12 @@ export class QueueAttachmentError extends Error {
 
 /** Uploaded files can be replaced or cleaned up independently of a queue. Only
  * the immutable captured copy may satisfy durable enqueue acknowledgement. */
+/** An attachment copied into the queue from a file the daemon already keeps, such as an answer photo. */
+export interface CapturedAttachmentSource {
+  attachment: QueueAttachment;
+  sourcePath: string;
+}
+
 export class QueueAttachmentStore {
   private readonly writes = new Map<string, Promise<void>>();
   private readonly root: string;
@@ -56,6 +63,30 @@ export class QueueAttachmentStore {
     }
   }
 
+  /**
+   * Capture attachments from already-durable host paths (such as frozen question-media files)
+   * so crash recovery never depends on the transient uploads directory.
+   */
+  async captureFromPaths(entries: readonly CapturedAttachmentSource[]): Promise<void> {
+    let total = 0;
+    for (const entry of entries) {
+      const attachment = QueueAttachmentSchema.parse(entry.attachment);
+      total += attachment.size;
+      if (total > 50 * 1024 * 1024)
+        throw new QueueAttachmentError("Queued attachments exceed 50 MB.");
+      const previous = this.writes.get(attachment.id) ?? Promise.resolve();
+      const write = previous
+        .catch(() => undefined)
+        .then(() => this.captureOneFromPath(attachment, entry.sourcePath));
+      this.writes.set(attachment.id, write);
+      try {
+        await write;
+      } finally {
+        if (this.writes.get(attachment.id) === write) this.writes.delete(attachment.id);
+      }
+    }
+  }
+
   private async manifest(
     attachment: QueueAttachment,
   ): Promise<z.infer<typeof ManifestSchema> | null> {
@@ -73,13 +104,22 @@ export class QueueAttachmentStore {
   }
 
   private async captureOne(attachment: QueueAttachment): Promise<void> {
-    const validId = /^upload_[a-zA-Z0-9._-]+$/.test(attachment.id);
     const validName =
       attachment.fileName.length > 0 &&
       attachment.fileName !== "." &&
       attachment.fileName !== ".." &&
       basename(attachment.fileName) === attachment.fileName &&
       !attachment.fileName.includes("\\");
+    // An answer photo was already captured from its frozen copy (captureFromPaths); reuse it.
+    if (
+      validName &&
+      /^qmedia_[a-zA-Z0-9._-]+$/.test(attachment.id) &&
+      (await this.manifest(attachment))
+    ) {
+      await this.read(attachment);
+      return;
+    }
+    const validId = /^upload_[a-zA-Z0-9._-]+$/.test(attachment.id);
     if (!validId || !validName)
       throw new QueueAttachmentError("Invalid uploaded attachment reference.");
     if (await this.manifest(attachment)) {
@@ -91,18 +131,48 @@ export class QueueAttachmentStore {
     const sourceRelative = relative(uploadRoot, source);
     if (sourceRelative === ".." || sourceRelative.startsWith(`..${sep}`))
       throw new QueueAttachmentError("Attachment reference escapes the upload directory.");
-    const file = await open(source, "r");
-    let bytes: Buffer;
+    const bytes = await this.readSourceBytes(source, attachment.size);
+    await this.persistCaptured(attachment, bytes);
+  }
+
+  private async captureOneFromPath(attachment: QueueAttachment, sourcePath: string): Promise<void> {
+    const validId = /^(upload_|qmedia_)[a-zA-Z0-9._-]+$/.test(attachment.id);
+    const validName =
+      attachment.fileName.length > 0 &&
+      attachment.fileName !== "." &&
+      attachment.fileName !== ".." &&
+      basename(attachment.fileName) === attachment.fileName &&
+      !attachment.fileName.includes("\\");
+    if (!validId || !validName || !sourcePath || !isAbsolute(sourcePath))
+      throw new QueueAttachmentError("Invalid attachment reference.");
+    if (await this.manifest(attachment)) {
+      await this.read(attachment);
+      return;
+    }
+    const bytes = await this.readSourceBytes(sourcePath, attachment.size);
+    await this.persistCaptured(attachment, bytes);
+  }
+
+  private async readSourceBytes(source: string, expectedSize: number): Promise<Buffer> {
+    const flags =
+      process.platform === "win32"
+        ? fsConstants.O_RDONLY
+        : fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW;
+    const file = await open(source, flags);
     try {
       const stat = await file.stat();
-      if (!stat.isFile() || stat.size !== attachment.size)
+      if (!stat.isFile() || stat.size !== expectedSize)
         throw new QueueAttachmentError("Uploaded attachment size does not match its metadata.");
-      bytes = await file.readFile();
-      if (bytes.length !== attachment.size)
+      const bytes = await file.readFile();
+      if (bytes.length !== expectedSize)
         throw new QueueAttachmentError("The upload changed during capture.");
+      return bytes;
     } finally {
       await file.close();
     }
+  }
+
+  private async persistCaptured(attachment: QueueAttachment, bytes: Buffer): Promise<void> {
     const directory = this.directory(attachment);
     await mkdir(directory, { recursive: true, mode: 0o700 });
     await this.write(join(directory, "content"), bytes);

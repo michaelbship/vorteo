@@ -1,6 +1,6 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useContext, useMemo } from "react";
 import AsyncStorage from "@/storage/app-storage";
-import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientContext, useQuery, useQueryClient } from "@tanstack/react-query";
 import { queryClient as appQueryClient } from "@/data/query-client";
 import type { AppLanguage } from "@/i18n/locales";
 import {
@@ -159,6 +159,29 @@ export interface UseSettingsReturn {
 }
 
 type SettingsSelector<TSelected> = (settings: Settings) => TSelected;
+
+// Stands in where no query client is provided; its query never runs.
+const DETACHED_QUERY_CLIENT = new QueryClient();
+
+/**
+ * The stored app settings from the same cached query as `useAppSettings`, or null before they
+ * load and wherever no query client is provided. For readers deep in shared rows, which are also
+ * rendered on their own without the app's providers; there they read "nothing stored".
+ */
+export function useStoredAppSettings(): AppSettings | null {
+  const provided = useContext(QueryClientContext);
+  const { data } = useQuery<AppSettings>(
+    {
+      queryKey: APP_SETTINGS_QUERY_KEY,
+      queryFn: () => loadAppSettingsFromStorage(),
+      staleTime: Infinity,
+      gcTime: Infinity,
+      enabled: provided !== undefined,
+    },
+    provided ?? DETACHED_QUERY_CLIENT,
+  );
+  return data ?? null;
+}
 
 export function useAppSettings(): UseAppSettingsReturn {
   const queryClient = useQueryClient();

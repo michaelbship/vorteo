@@ -21,7 +21,7 @@ export default function SettingsHostSectionRoute() {
   const view = useMemo(
     () => ({
       kind: "section" as const,
-      section: "environments" as const,
+      section: "nodes" as const,
       focus: { kind: "environment" as const, serverId },
     }),
     [serverId],

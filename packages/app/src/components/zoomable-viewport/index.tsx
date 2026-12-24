@@ -8,7 +8,9 @@ import {
   fitContentSize,
   isActivePinchUpdate,
   isPointInsideTransformedContent,
+  panContent,
   zoomContentAtPoint,
+  type ViewportPoint,
   type ViewportSize,
 } from "./geometry";
 import { ViewportToolbar } from "./toolbar";
@@ -25,21 +27,16 @@ export function ZoomableViewport({
   fit,
   maxScale = DEFAULT_MAX_SCALE,
   minScale = DEFAULT_MIN_SCALE,
+  onSwipe,
   onPressOutsideContent,
   style,
   testID,
 }: ZoomableViewportProps) {
   const [viewport, setViewport] = useState<ViewportSize | null>(null);
   const [toolbarScale, setToolbarScale] = useState(1);
-  const scale = useSharedValue(1);
-  const translateX = useSharedValue(0);
-  const translateY = useSharedValue(0);
-  const startScale = useSharedValue(1);
-  const startX = useSharedValue(0);
-  const startY = useSharedValue(0);
-  const pinchFocalX = useSharedValue(0);
-  const pinchFocalY = useSharedValue(0);
-  const pinchReady = useSharedValue(false);
+  const transform = useSharedValue(FIT_TRANSFORM);
+  const previousFocal = useSharedValue<ViewportPoint | undefined>(undefined);
+  const limits = useMemo(() => ({ minScale, maxScale }), [minScale, maxScale]);
   const pinchTouchCount = useSharedValue(0);
   const fittedContent = useMemo(
     () => (viewport ? fitContentSize(contentSize, viewport, fit) : null),
@@ -47,30 +44,50 @@ export function ZoomableViewport({
   );
 
   const reset = useCallback(() => {
-    scale.value = FIT_TRANSFORM.scale;
-    translateX.value = FIT_TRANSFORM.x;
-    translateY.value = FIT_TRANSFORM.y;
-    setToolbarScale(FIT_TRANSFORM.scale);
-  }, [scale, translateX, translateY]);
+    transform.value = FIT_TRANSFORM;
+    setToolbarScale(1);
+  }, [transform]);
 
-  useEffect(() => reset(), [contentSize.height, contentSize.width, reset, viewport]);
+  useEffect(
+    () => reset(),
+    [contentSize.height, contentSize.width, reset, viewport?.width, viewport?.height],
+  );
 
+  const canSwipe = useSharedValue(false);
   const panGesture = useMemo(
     () =>
       Gesture.Pan()
-        .maxPointers(1)
+        .averageTouches(true)
         .onBegin(() => {
-          startX.value = translateX.value;
-          startY.value = translateY.value;
+          canSwipe.value = transform.value.scale === 1;
         })
-        .onUpdate((event) => {
-          if (!fittedContent || !viewport || scale.value <= minScale) return;
-          const maxX = Math.max(0, (fittedContent.width * scale.value - viewport.width) / 2);
-          const maxY = Math.max(0, (fittedContent.height * scale.value - viewport.height) / 2);
-          translateX.value = Math.min(maxX, Math.max(-maxX, startX.value + event.translationX));
-          translateY.value = Math.min(maxY, Math.max(-maxY, startY.value + event.translationY));
+        .onTouchesDown((event) => {
+          if (event.numberOfTouches > 1) canSwipe.value = false;
+        })
+        .onEnd((event, success) => {
+          if (
+            success &&
+            onSwipe &&
+            canSwipe.value &&
+            transform.value.scale === 1 &&
+            Math.abs(event.translationX) > 48 &&
+            Math.abs(event.translationX) > 2 * Math.abs(event.translationY)
+          ) {
+            runOnJS(onSwipe)(event.translationX < 0 ? 1 : -1);
+          }
+        })
+        .onChange((event) => {
+          if (!fittedContent || !viewport || event.numberOfPointers !== 1) return;
+          // Stay active through a pinch so the remaining finger can keep dragging.
+          transform.value = panContent({
+            transform: transform.value,
+            delta: { x: event.changeX, y: event.changeY },
+            fittedContent,
+            viewport,
+            limits,
+          });
         }),
-    [fittedContent, minScale, scale, startX, startY, translateX, translateY, viewport],
+    [canSwipe, onSwipe, fittedContent, limits, transform, viewport],
   );
 
   const pinchGesture = useMemo(
@@ -78,69 +95,66 @@ export function ZoomableViewport({
       Gesture.Pinch()
         .onTouchesDown((event) => {
           pinchTouchCount.value = event.numberOfTouches;
+          previousFocal.value = undefined;
         })
         .onTouchesUp((event) => {
           pinchTouchCount.value = event.numberOfTouches;
+          previousFocal.value = undefined;
         })
-        .onBegin((event) => {
+        .onStart((event) => {
           pinchTouchCount.value = event.numberOfPointers;
-          startScale.value = scale.value;
-          startX.value = translateX.value;
-          startY.value = translateY.value;
-          pinchReady.value = false;
+          previousFocal.value = { x: event.focalX, y: event.focalY };
         })
-        .onUpdate((event) => {
+        .onChange((event) => {
           if (!fittedContent || !viewport) return;
-          // Android emits one final pinch update after a finger lifts. Its focal point belongs to
-          // the remaining pointer, so applying it makes the content jump as the gesture ends.
+          // Ignore Android's last update with the remaining finger as the focal point.
           if (!isActivePinchUpdate(pinchTouchCount.value, event.numberOfPointers)) return;
-          if (!pinchReady.value) {
-            pinchFocalX.value = event.focalX;
-            pinchFocalY.value = event.focalY;
-            pinchReady.value = true;
-          }
-          const nextScale = Math.min(maxScale, Math.max(minScale, startScale.value * event.scale));
-          const centerX = viewport.width / 2;
-          const centerY = viewport.height / 2;
-          const contentPointX = (pinchFocalX.value - centerX - startX.value) / startScale.value;
-          const contentPointY = (pinchFocalY.value - centerY - startY.value) / startScale.value;
-          const nextX = event.focalX - centerX - contentPointX * nextScale;
-          const nextY = event.focalY - centerY - contentPointY * nextScale;
-          const maxX = Math.max(0, (fittedContent.width * nextScale - viewport.width) / 2);
-          const maxY = Math.max(0, (fittedContent.height * nextScale - viewport.height) / 2);
-          scale.value = nextScale;
-          translateX.value = Math.min(maxX, Math.max(-maxX, nextX));
-          translateY.value = Math.min(maxY, Math.max(-maxY, nextY));
+          const focalPoint = { x: event.focalX, y: event.focalY };
+          transform.value = zoomContentAtPoint({
+            transform: transform.value,
+            scale: transform.value.scale * event.scaleChange,
+            previousFocalPoint: previousFocal.value,
+            focalPoint,
+            fittedContent,
+            viewport,
+            limits,
+          });
+          previousFocal.value = focalPoint;
         })
         .onFinalize(() => {
           pinchTouchCount.value = 0;
-          runOnJS(setToolbarScale)(scale.value);
+          runOnJS(setToolbarScale)(transform.value.scale);
         }),
-    [
-      fittedContent,
-      maxScale,
-      minScale,
-      pinchFocalX,
-      pinchFocalY,
-      pinchReady,
-      pinchTouchCount,
-      scale,
-      startScale,
-      startX,
-      startY,
-      translateX,
-      translateY,
-      viewport,
-    ],
+    [fittedContent, limits, pinchTouchCount, previousFocal, transform, viewport],
   );
+
+  const zoom = useCallback(
+    (factor: number, focalPoint?: ViewportPoint) => {
+      if (!fittedContent || !viewport) return;
+      const next = zoomContentAtPoint({
+        transform: transform.value,
+        scale: transform.value.scale * factor,
+        focalPoint: focalPoint ?? { x: viewport.width / 2, y: viewport.height / 2 },
+        fittedContent,
+        viewport,
+        limits,
+      });
+      transform.value = next;
+      setToolbarScale(next.scale);
+    },
+    [fittedContent, limits, transform, viewport],
+  );
+
   const doubleTapGesture = useMemo(
     () =>
       Gesture.Tap()
         .numberOfTaps(2)
-        .onEnd((_event, success) => {
-          if (success) runOnJS(reset)();
+        .onEnd((event, success) => {
+          if (!success) return;
+          if (transform.value.scale === 1) runOnJS(zoom)(2, { x: event.x, y: event.y });
+          else runOnJS(reset)();
         }),
-    [reset],
+    [reset, transform, zoom],
   );
   const backdropTapGesture = useMemo(
     () =>
@@ -150,13 +164,13 @@ export function ZoomableViewport({
           if (!success || !fittedContent || !viewport || !onPressOutsideContent) return;
           const isInside = isPointInsideTransformedContent({
             point: { x: event.x, y: event.y },
-            transform: { scale: scale.value, x: translateX.value, y: translateY.value },
+            transform: transform.value,
             fittedContent,
             viewport,
           });
           if (!isInside) runOnJS(onPressOutsideContent)();
         }),
-    [fittedContent, onPressOutsideContent, scale, translateX, translateY, viewport],
+    [fittedContent, onPressOutsideContent, transform, viewport],
   );
   const tapGesture = useMemo(
     () => Gesture.Exclusive(doubleTapGesture, backdropTapGesture),
@@ -171,35 +185,17 @@ export function ZoomableViewport({
     [tapGesture, transformGesture],
   );
 
-  const zoomFromCenter = useCallback(
-    (factor: number) => {
-      if (!fittedContent || !viewport) return;
-      const next = zoomContentAtPoint({
-        transform: { scale: scale.value, x: translateX.value, y: translateY.value },
-        scale: scale.value * factor,
-        focalPoint: { x: viewport.width / 2, y: viewport.height / 2 },
-        fittedContent,
-        viewport,
-        limits: { minScale, maxScale },
-      });
-      scale.value = next.scale;
-      translateX.value = next.x;
-      translateY.value = next.y;
-      setToolbarScale(next.scale);
-    },
-    [fittedContent, maxScale, minScale, scale, translateX, translateY, viewport],
-  );
-  const zoomIn = useCallback(() => zoomFromCenter(1.25), [zoomFromCenter]);
-  const zoomOut = useCallback(() => zoomFromCenter(0.8), [zoomFromCenter]);
+  const zoomIn = useCallback(() => zoom(1.25), [zoom]);
+  const zoomOut = useCallback(() => zoom(0.8), [zoom]);
   const handleLayout = useCallback((event: LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
     if (width > 0 && height > 0) setViewport({ width, height });
   }, []);
 
   const translationStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: translateX.value }, { translateY: translateY.value }],
+    transform: [{ translateX: transform.value.x }, { translateY: transform.value.y }],
   }));
-  const scaleStyle = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
+  const scaleStyle = useAnimatedStyle(() => ({ transform: [{ scale: transform.value.scale }] }));
   const frameStyle = useMemo(
     () => [
       styles.contentFrame,

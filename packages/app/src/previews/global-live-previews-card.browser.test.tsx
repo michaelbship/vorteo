@@ -27,12 +27,14 @@ const mocks = vi.hoisted(() => ({
   previewsAction: vi.fn(async () => ({ gallery: { revision: 2, versions: [], variantSets: [] } })),
   metaVersions: [] as Array<Record<string, unknown>>,
   brokerSupportsRetire: undefined as boolean | undefined,
+  openExternal: vi.fn(),
 }));
 
 vi.mock("@/contexts/toast-context", () => ({
   useToast: () => ({ show: mocks.toastShow }),
 }));
 vi.mock("@/utils/confirm-dialog", () => ({ confirmDialog: mocks.confirm }));
+vi.mock("@/utils/open-external-url", () => ({ openExternalUrl: mocks.openExternal }));
 vi.mock("@/utils/navigate-to-agent", () => ({ navigateToAgent: vi.fn() }));
 vi.mock("@/stores/navigation-active-workspace-store", () => ({ navigateToWorkspace: vi.fn() }));
 vi.mock("@/runtime/host-runtime", () => ({
@@ -72,6 +74,7 @@ beforeEach(() => {
   mocks.confirm.mockReset();
   mocks.confirm.mockResolvedValue(true);
   mocks.toastShow.mockReset();
+  mocks.openExternal.mockReset();
   mocks.restartPreview.mockReset();
   mocks.restartPreview.mockResolvedValue({ accepted: true });
   mocks.brokerSupportsRetire = undefined;
@@ -268,6 +271,51 @@ function mountCard(): HTMLDivElement {
 }
 
 describe("GlobalLivePreviewsCard batch cleanup menu", () => {
+  async function showAllServices() {
+    await page.getByTestId("global-live-previews-filter-trigger").click();
+    await page.getByTestId("global-live-previews-filter-all").click();
+  }
+
+  it("expands a service to open distinct saved links without repeating duplicate URLs", async () => {
+    seedSession();
+    const root = {
+      ...mocks.metaVersions[0],
+      workspaceId: "wks_recent",
+      liveUrl: "https://lab.example.ts.net:32791/",
+      title: "Playtest",
+      lineage: "home",
+      id: "ver_home",
+    };
+    const forge = {
+      ...root,
+      liveUrl: root.liveUrl + "?forge=ufo",
+      title: "Observatory",
+      lineage: "forge",
+      id: "ver_forge",
+    };
+    mocks.metaVersions.push(root, forge, {
+      ...forge,
+      id: "ver_old",
+      lineage: "old",
+      createdAt: "2025-10-10T00:00:00Z",
+    });
+    mountCard();
+    const toggle = page.getByTestId("preview-links-srv_1:wks_recent:web-recent");
+    await toggle.click();
+    await expect.element(page.getByTestId("global-live-preview-srv_1:url:ver_forge")).toBeVisible();
+    expect(
+      document.querySelector('[data-testid="global-live-preview-srv_1:url:ver_old"]'),
+    ).toBeNull();
+    // A link to a ready service in its own workspace still leaves the app for the browser.
+    await page.getByRole("link", { name: `Observatory: ${forge.liveUrl}` }).click();
+    expect(mocks.openExternal).toHaveBeenCalledWith(forge.liveUrl);
+    expect(document.querySelector("iframe")).toBeNull();
+    await toggle.click();
+    await expect
+      .element(page.getByTestId("global-live-preview-srv_1:url:ver_forge"))
+      .not.toBeInTheDocument();
+  });
+
   it("deletes all stopped previews and stops running previews unused for 1+ day", async () => {
     await page.viewport(1280, 800);
     seedSession();
@@ -278,6 +326,7 @@ describe("GlobalLivePreviewsCard batch cleanup menu", () => {
       return { accepted: true, outcome: "retired", error: null };
     });
     mountCard();
+    await showAllServices();
 
     await expect
       .element(page.getByTestId("global-live-previews-card-count"))
@@ -357,6 +406,11 @@ describe("GlobalLivePreviewsCard batch cleanup menu", () => {
         container.querySelectorAll<HTMLElement>('[data-testid^="global-live-preview-srv_1:"]'),
       );
 
+    expect(rowNodes().map((el) => el.getAttribute("data-testid"))).toEqual([
+      "global-live-preview-srv_1:wks_recent:web-recent",
+      "global-live-preview-srv_1:wks_stale:web-stale",
+    ]);
+    await showAllServices();
     // Default sort is newest created at top: web-recent (-2h), Jet Hex-Tail Fold (-30h), deck-review (-48h), web-stale (-72h).
     expect(rowNodes().map((el) => el.getAttribute("data-testid"))).toEqual([
       "global-live-preview-srv_1:wks_recent:web-recent",
@@ -430,6 +484,7 @@ describe("GlobalLivePreviewsCard batch cleanup menu", () => {
       },
     });
     mountCard();
+    await showAllServices();
 
     await page.getByTestId("global-live-previews-cleanup-trigger").click();
     await page.getByTestId("global-live-previews-cleanup-delete-stopped").click();
@@ -476,6 +531,7 @@ describe("GlobalLivePreviewsCard batch cleanup menu", () => {
       },
     });
     mountCard();
+    await showAllServices();
 
     await page.getByTestId("global-live-previews-cleanup-trigger").click();
     await page.getByTestId("global-live-previews-cleanup-delete-stopped").click();
@@ -491,7 +547,7 @@ describe("GlobalLivePreviewsCard batch cleanup menu", () => {
       .toBeVisible();
   });
 
-  it("preserves broker-backed rows on older consumers without sending retire while keeping standalone URL deletion usable", async () => {
+  it("keeps stopped services accessible on older Hosts and excludes standalone bookmarks even in All", async () => {
     await page.viewport(1280, 800);
     seedSession();
     mocks.brokerSupportsRetire = false;
@@ -526,6 +582,7 @@ describe("GlobalLivePreviewsCard batch cleanup menu", () => {
     });
     mountCard();
 
+    await showAllServices();
     // Broker-backed stopped previews have no delete button on an older consumer and stay visible.
     expect(
       document.querySelector(
@@ -536,21 +593,10 @@ describe("GlobalLivePreviewsCard batch cleanup menu", () => {
       .element(page.getByTestId("global-live-preview-srv_1:wks_stopped_art:web-art"))
       .toBeVisible();
 
-    // Standalone URL artifact still shows and triggers delete even without broker retire support.
-    const standaloneDelete = page.getByTestId(
-      "global-live-preview-dismiss-srv_1:url:ver_standalone_12345",
-    );
-    await expect.element(standaloneDelete).toBeVisible();
-    await standaloneDelete.click();
-    await page
-      .getByTestId("global-live-preview-delete-confirm-srv_1:url:ver_standalone_12345")
-      .click();
-    await expect.poll(() => mocks.previewsAction.mock.calls.length).toBe(1);
-    expect(mocks.previewsAction).toHaveBeenCalledWith(
-      { kind: "removeLineage", lineage: "standalone-link", versionId: "ver_standalone_12345" },
-      "agent_gone",
-      { scope: "global" },
-    );
+    await expect
+      .element(page.getByTestId("global-live-preview-srv_1:url:ver_standalone_12345"))
+      .not.toBeInTheDocument();
+    expect(mocks.previewsAction).not.toHaveBeenCalled();
 
     // Batch "Delete stopped previews" stays disabled for broker-backed rows on older consumers.
     await page.getByTestId("global-live-previews-cleanup-trigger").click();

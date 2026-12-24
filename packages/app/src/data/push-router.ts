@@ -1,4 +1,6 @@
 import type { OwnedSubscription } from "@getpaseo/client";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { Agent } from "@/stores/session-store";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { Query, QueryCacheNotifyEvent, QueryClient, QueryKey } from "@tanstack/react-query";
 import type {
@@ -81,11 +83,32 @@ interface ServerDataPushClient {
   observeTerminals: import("@getpaseo/client/internal/daemon-client").DaemonClient["observeTerminals"];
 }
 
+type RefreshableAgent = Pick<Agent, "id" | "provider" | "providerUnavailable">;
+type FetchedAgent = NonNullable<Awaited<ReturnType<DaemonClient["fetchAgent"]>>>;
+
+interface AgentRefreshRequest {
+  provider: string;
+  priority: boolean;
+}
+
+interface StoredAgentRefresh {
+  getSession: () =>
+    | {
+        agents: ReadonlyMap<string, RefreshableAgent>;
+        agentDetails: ReadonlyMap<string, RefreshableAgent>;
+      }
+    | undefined;
+  isOpen: (agentId: string) => boolean;
+  fetchAgent: (agentId: string) => Promise<FetchedAgent | null>;
+  accept: (result: FetchedAgent) => void;
+}
+
 interface PushRouterInput {
   client: ServerDataPushClient;
   queryClient: QueryClient;
   serverId: string;
   cache?: ProviderSnapshotCache;
+  storedAgentRefresh?: StoredAgentRefresh;
 }
 
 interface ActiveServerDataSubscriptions {
@@ -211,13 +234,70 @@ function isPublishedProvidersSnapshot(
   });
 }
 
-export async function applyProvidersSnapshotUpdate(input: {
+interface ApplyProvidersSnapshotInput {
   serverId: string;
   queryClient: QueryClient;
   message: ProvidersSnapshotUpdate;
   client: Pick<ServerDataPushClient, "getProvidersSnapshot">;
   cache?: ProviderSnapshotCache;
-}): Promise<void> {
+}
+
+interface PendingSnapshotWaiter {
+  resolve: () => void;
+  reject: (error: unknown) => void;
+}
+
+interface CoalescedProvidersSnapshotSlot {
+  activeToken: symbol | null;
+  microtaskScheduled: boolean;
+  latest: ApplyProvidersSnapshotInput | null;
+  waiters: PendingSnapshotWaiter[];
+}
+
+const providersSnapshotSlotsByClient = new WeakMap<
+  QueryClient,
+  Map<string, CoalescedProvidersSnapshotSlot>
+>();
+
+function getProvidersSnapshotSlot(
+  queryClient: QueryClient,
+  key: string,
+): CoalescedProvidersSnapshotSlot {
+  let slots = providersSnapshotSlotsByClient.get(queryClient);
+  if (!slots) {
+    slots = new Map();
+    providersSnapshotSlotsByClient.set(queryClient, slots);
+  }
+  let slot = slots.get(key);
+  if (!slot) {
+    slot = {
+      activeToken: null,
+      microtaskScheduled: false,
+      latest: null,
+      waiters: [],
+    };
+    slots.set(key, slot);
+  }
+  return slot;
+}
+
+async function hasLocalProvidersSnapshotBody(input: ApplyProvidersSnapshotInput): Promise<boolean> {
+  const payload = input.message.payload;
+  if (payload.compactSnapshot || payload.entries.length > 0 || !payload.snapshotHash) {
+    return true;
+  }
+  const cached = await (input.cache ?? providerSnapshotCache).readHash(
+    input.serverId,
+    payload.snapshotHash,
+  );
+  return Boolean(cached);
+}
+
+async function executeProvidersSnapshotUpdate(
+  input: ApplyProvidersSnapshotInput,
+  isSuperseded: () => boolean,
+): Promise<void> {
+  if (isSuperseded()) return;
   const snapshot = { ...input.message.payload, requestId: "providers_snapshot_update" };
   const cwd = normalizeProvidersSnapshotCwd(snapshot.cwd);
   const queryKey = providersSnapshotQueryKey(input.serverId, cwd);
@@ -227,27 +307,36 @@ export async function applyProvidersSnapshotUpdate(input: {
     isPublishedProvidersSnapshot(input.queryClient, queryKey, input.message.payload) &&
     // A body evicted from the cache is still restored by the fetch below.
     (await (input.cache ?? providerSnapshotCache).readHash(input.serverId, pushedHash))
-  )
+  ) {
     return;
+  }
+  if (isSuperseded()) return;
   const previous = input.queryClient.getQueryData<{ entries: ProviderSnapshotEntry[] }>(queryKey);
   let announcement: typeof snapshot | undefined = snapshot;
   void input.queryClient.cancelQueries({ queryKey, exact: true });
-  const current = await input.queryClient.fetchQuery({
-    queryKey,
-    staleTime: 0,
-    structuralSharing: false,
-    retry: false,
-    queryFn: ({ signal }) => {
-      const incoming = announcement;
-      announcement = undefined;
-      return fetchProvidersSnapshot({
-        ...input,
-        cwd,
-        snapshot: incoming,
-        signal,
-      });
-    },
-  });
+  let current: { entries: ProviderSnapshotEntry[] };
+  try {
+    current = await input.queryClient.fetchQuery({
+      queryKey,
+      staleTime: 0,
+      structuralSharing: false,
+      retry: false,
+      queryFn: ({ signal }) => {
+        const incoming = announcement;
+        announcement = undefined;
+        return fetchProvidersSnapshot({
+          ...input,
+          cwd,
+          snapshot: incoming,
+          signal,
+        });
+      },
+    });
+  } catch (error) {
+    if (isSuperseded()) return;
+    throw error;
+  }
+  if (isSuperseded()) return;
   void invalidateCommandsForProviderChange({
     queryClient: input.queryClient,
     serverId: input.serverId,
@@ -257,10 +346,144 @@ export async function applyProvidersSnapshotUpdate(input: {
   });
 }
 
+interface ProvidersSnapshotFlush {
+  queryClient: QueryClient;
+  slotKey: string;
+  slot: CoalescedProvidersSnapshotSlot;
+  /** Replace a read still in flight instead of waiting for it. */
+  forceSupersede?: boolean;
+}
+
+function flushProvidersSnapshotSlot({
+  queryClient,
+  slotKey,
+  slot,
+  forceSupersede = false,
+}: ProvidersSnapshotFlush): void {
+  if (slot.activeToken && !forceSupersede) {
+    return;
+  }
+  const next = slot.latest;
+  if (!next) {
+    if (!slot.activeToken) {
+      providersSnapshotSlotsByClient.get(queryClient)?.delete(slotKey);
+    }
+    return;
+  }
+  const waiters = slot.waiters;
+  slot.latest = null;
+  slot.waiters = [];
+  const token = Symbol();
+  slot.activeToken = token;
+
+  void (async () => {
+    try {
+      await executeProvidersSnapshotUpdate(next, () => slot.activeToken !== token);
+      for (const waiter of waiters) waiter.resolve();
+    } catch (error: unknown) {
+      for (const waiter of waiters) waiter.reject(error);
+    } finally {
+      if (slot.activeToken === token) {
+        slot.activeToken = null;
+        if (slot.latest) {
+          flushProvidersSnapshotSlot({ queryClient, slotKey, slot });
+        } else if (!slot.microtaskScheduled) {
+          providersSnapshotSlotsByClient.get(queryClient)?.delete(slotKey);
+        }
+      }
+    }
+  })();
+}
+
+function cancelProvidersSnapshotSlot(queryClient: QueryClient, slotKey: string): void {
+  const slots = providersSnapshotSlotsByClient.get(queryClient);
+  const slot = slots?.get(slotKey);
+  if (!slot) return;
+  slot.activeToken = null;
+  slot.latest = null;
+  const waiters = slot.waiters;
+  slot.waiters = [];
+  slots?.delete(slotKey);
+  for (const waiter of waiters) waiter.resolve();
+}
+
+function cancelProvidersSnapshotSlotsForServer(queryClient: QueryClient, serverId: string): void {
+  const slots = providersSnapshotSlotsByClient.get(queryClient);
+  if (!slots) return;
+  const prefix = `${serverId}\0`;
+  for (const key of slots.keys()) {
+    if (key.startsWith(prefix)) cancelProvidersSnapshotSlot(queryClient, key);
+  }
+}
+
+export async function applyProvidersSnapshotUpdate(
+  input: ApplyProvidersSnapshotInput,
+): Promise<void> {
+  const cwd = normalizeProvidersSnapshotCwd(input.message.payload.cwd);
+  const slotKey = `${input.serverId}\0${cwd ?? ""}`;
+  const slot = getProvidersSnapshotSlot(input.queryClient, slotKey);
+  slot.latest = input;
+
+  return new Promise<void>((resolve, reject) => {
+    slot.waiters.push({ resolve, reject });
+    if (slot.activeToken) {
+      // A locally available snapshot (inline or cached) supersedes an in-flight network pull
+      // immediately without issuing a duplicate RPC; hash-only misses coalesce onto one trailing
+      // pull after the in-flight request settles so startup bursts never cancel-loop.
+      void (async () => {
+        try {
+          const hasLocalBody = await hasLocalProvidersSnapshotBody(input);
+          if (hasLocalBody && slot.latest === input) {
+            flushProvidersSnapshotSlot({
+              queryClient: input.queryClient,
+              slotKey,
+              slot,
+              forceSupersede: true,
+            });
+          }
+        } catch {
+          /* Wait for the in-flight request to settle and flush normally. */
+        }
+      })();
+      return;
+    }
+    if (slot.microtaskScheduled) return;
+    slot.microtaskScheduled = true;
+    queueMicrotask(() => {
+      slot.microtaskScheduled = false;
+      flushProvidersSnapshotSlot({ queryClient: input.queryClient, slotKey, slot });
+    });
+  });
+}
+
 export function mountServerDataPushRouter(input: PushRouterInput): () => void {
   const activeCheckoutDiffSubscriptions = new Map<string, CheckoutDiffRegistration>();
   const activeTerminalSubscriptions = new Map<string, WorkspaceTerminalsRegistration>();
   let disposed = false;
+  const agentRefresh = input.storedAgentRefresh
+    ? createStoredAgentRefreshQueue(input.storedAgentRefresh)
+    : null;
+  const configKey = daemonConfigQueryKey(input.serverId);
+  const cachedConfig = input.queryClient.getQueryData<MutableDaemonConfig>(configKey);
+  let lastProviderEnabled: Map<string, boolean | undefined> | null = cachedConfig
+    ? providerEnabledMap(cachedConfig)
+    : null;
+
+  function applyObservedDaemonConfig(config: MutableDaemonConfig) {
+    // A screen can fetch config after connection and before the first broadcast.
+    const previous = input.queryClient.getQueryData<MutableDaemonConfig>(configKey);
+    const baseline = lastProviderEnabled ?? (previous ? providerEnabledMap(previous) : null);
+    const nextProviderEnabled = providerEnabledMap(config);
+    const changes = baseline ? getProviderSwitchChanges(baseline, nextProviderEnabled) : null;
+    lastProviderEnabled = nextProviderEnabled;
+    applyDaemonConfigStatus({
+      queryClient: input.queryClient,
+      serverId: input.serverId,
+      config,
+      refreshUsage: !previous || changes === null || changes.size > 0,
+    });
+    if (changes?.size) agentRefresh?.enqueue(changes);
+  }
 
   function reconcileSubscriptions(
     fallbackActive: ActiveServerDataSubscriptions = {
@@ -400,6 +623,7 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
           const queryKey = providersSnapshotQueryKey(input.serverId, cwd);
           const query = input.queryClient.getQueryCache().find({ queryKey, exact: true });
           if (!query || !hasEnabledObserver(query)) {
+            cancelProvidersSnapshotSlot(input.queryClient, `${input.serverId}\0${cwd ?? ""}`);
             if (query) {
               void input.queryClient.invalidateQueries({
                 queryKey,
@@ -446,12 +670,8 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
           /* Query state owns fetch failures; reconnect/refetch repairs them. */
         });
       }
-      if (message.type === "status")
-        applyDaemonConfigStatus({
-          queryClient: input.queryClient,
-          serverId: input.serverId,
-          message,
-        });
+      if (message.type === "status" && isDaemonConfigChangedPayload(message.payload))
+        applyObservedDaemonConfig(message.payload.config);
     },
   });
 
@@ -459,6 +679,8 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
 
   return () => {
     disposed = true;
+    cancelProvidersSnapshotSlotsForServer(input.queryClient, input.serverId);
+    agentRefresh?.dispose();
     unsubscribeQueryCache();
     void events.release().catch(console.error);
     for (const current of activeCheckoutDiffSubscriptions.values()) {
@@ -560,23 +782,16 @@ function reconcileTerminalSubscriptions(input: {
 function applyDaemonConfigStatus(input: {
   queryClient: QueryClient;
   serverId: string;
-  message: StatusMessage;
+  config: MutableDaemonConfig;
+  refreshUsage: boolean;
 }): void {
-  const payload = input.message.payload;
-  if (!isDaemonConfigChangedPayload(payload)) {
-    return;
-  }
-  const previous = input.queryClient.getQueryData<MutableDaemonConfig>(
-    daemonConfigQueryKey(input.serverId),
-  );
   input.queryClient.setQueryData<MutableDaemonConfig>(
     daemonConfigQueryKey(input.serverId),
-    payload.config,
+    input.config,
   );
   // A provider switched off leaves every usage list at once, and one switched on returns. The
   // first config this client receives may follow usage it already holds, so it refetches too.
-  if (!previous || providerSwitchChanged(previous.providers, payload.config.providers))
-    refetchUsage(input.queryClient, input.serverId);
+  if (input.refreshUsage) refetchUsage(input.queryClient, input.serverId);
   // A provider may now resolve to a different account. Clear the old display,
   // cancel prior reads and let active observers read the configured account again.
   void input.queryClient.resetQueries({ queryKey: ["providerReset", input.serverId] });
@@ -919,15 +1134,100 @@ function refetchUsage(queryClient: QueryClient, serverId: string): void {
   void queryClient.invalidateQueries({ queryKey: ["usage", serverId] });
 }
 
-function providerSwitchChanged(
-  before: MutableDaemonConfig["providers"] | undefined,
-  after: MutableDaemonConfig["providers"] | undefined,
-): boolean {
-  // Unset, on and off are three states: a found sign-in switched from unset to on becomes
-  // readable for usage even while its check still fails.
-  return [...new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})])].some(
-    (id) => before?.[id]?.enabled !== after?.[id]?.enabled,
+function providerEnabledMap(config: MutableDaemonConfig): Map<string, boolean | undefined> {
+  return new Map(
+    Object.entries(config.providers ?? {}).map(([id, provider]) => [id, provider.enabled]),
   );
+}
+
+function getProviderSwitchChanges(
+  before: ReadonlyMap<string, boolean | undefined>,
+  after: ReadonlyMap<string, boolean | undefined>,
+): ReadonlySet<string> {
+  // Unset, on and off are distinct states for found sign-ins.
+  const providers = new Set([...before.keys(), ...after.keys()]);
+  return new Set([...providers].filter((id) => before.get(id) !== after.get(id)));
+}
+
+const MAX_AGENT_REFRESHES = 4;
+
+function createStoredAgentRefreshQueue(port: StoredAgentRefresh) {
+  const pending = new Map<string, AgentRefreshRequest>();
+  const inFlight = new Set<string>();
+  const providerRevisions = new Map<string, number>();
+  let disposed = false;
+
+  function currentAgent(agentId: string) {
+    const session = port.getSession();
+    return session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+  }
+
+  async function refresh(agentId: string, provider: string) {
+    const revision = providerRevisions.get(provider);
+    try {
+      const result = await port.fetchAgent(agentId);
+      const current = currentAgent(agentId);
+      // Discard reads from before a newer toggle, even if the thread closed in the meantime.
+      if (
+        !disposed &&
+        providerRevisions.get(provider) === revision &&
+        current?.provider === provider &&
+        result?.agent.provider === provider &&
+        result.agent.id === agentId
+      ) {
+        port.accept(result);
+      }
+    } catch {
+      // A failed background read leaves the existing snapshot available until the next sync.
+    } finally {
+      inFlight.delete(agentId);
+      drain();
+    }
+  }
+
+  function drain() {
+    if (disposed) return;
+    while (inFlight.size < MAX_AGENT_REFRESHES) {
+      let next: [string, AgentRefreshRequest] | undefined;
+      for (const entry of pending) {
+        if (inFlight.has(entry[0])) continue;
+        if (!next || entry[1].priority) next = entry;
+        if (entry[1].priority) break;
+      }
+      if (!next) return;
+      const [agentId, { provider }] = next;
+      pending.delete(agentId);
+      const current = currentAgent(agentId);
+      if (current?.provider !== provider || (!port.isOpen(agentId) && !current.providerUnavailable))
+        continue;
+      inFlight.add(agentId);
+      void refresh(agentId, provider);
+    }
+  }
+
+  return {
+    enqueue(changedProviders: ReadonlySet<string>) {
+      for (const provider of changedProviders)
+        providerRevisions.set(provider, (providerRevisions.get(provider) ?? 0) + 1);
+      const session = port.getSession();
+      if (!session) return;
+      for (const agents of [session.agentDetails, session.agents]) {
+        for (const agent of agents.values()) {
+          const current = session.agents.get(agent.id) ?? agent;
+          const provider = current.provider;
+          if (!changedProviders.has(provider)) continue;
+          const isOpen = port.isOpen(agent.id);
+          if (!isOpen && !current.providerUnavailable) continue;
+          pending.set(agent.id, { provider, priority: isOpen });
+        }
+      }
+      drain();
+    },
+    dispose() {
+      disposed = true;
+      pending.clear();
+    },
+  };
 }
 
 function isDaemonConfigChangedPayload(

@@ -3,16 +3,18 @@ import { Text, type PressableStateCallbackType } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet } from "react-native-unistyles";
 import { hoverStyle } from "@/styles/hover";
+import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import {
   SidebarPopoverRoot,
   SidebarPopoverSurface,
   useSidebarPopoverAnchor,
 } from "@/components/sidebar/sidebar-popover";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAppVisible } from "@/hooks/use-app-visible";
+import { useAppSettings } from "@/hooks/use-settings";
 import { useUsageHostId } from "@/usage/hosts";
 import { useUsageSetting } from "@/usage/setting";
-import { useOpenUsageScreen } from "@/usage/sidebar-item";
 import { quotaAccounts, type QuotaAccount } from "./global-quota";
 import { QuotaAccountList } from "./quota-account-list";
 import { QuotaFooter } from "./quota-footer";
@@ -20,11 +22,6 @@ import { quotaCellLayout, quotaCellSeries, quotaChartWidth } from "./quota-timel
 import { QuotaCells, quotaCellsLabel } from "./quota-timelines";
 import type { ProviderUsageView } from "./types";
 import { useProviderUsage } from "./use-provider-usage";
-
-// Hover is browser-owned CSS so it clears when the sidebar reflows under a resting cursor.
-function triggerStyle({ pressed }: PressableStateCallbackType) {
-  return [styles.trigger, styles.triggerHoverable, pressed && styles.triggerHovered];
-}
 
 /**
  * The right side of the sidebar's identity row: each account's week as a small chart, fitted to
@@ -34,9 +31,11 @@ function triggerStyle({ pressed }: PressableStateCallbackType) {
 export function SidebarFooterQuota({
   rowWidth,
   identityWidth,
+  controlHeight,
 }: {
   rowWidth: number;
   identityWidth: number;
+  controlHeight: number;
 }) {
   const serverId = useUsageHostId();
   // "Check usage" off means no usage anywhere for that host: the Usage screen says it is off, so
@@ -51,7 +50,11 @@ export function SidebarFooterQuota({
   // Readings refresh every minute, so minute-precision countdowns only need the render time.
   const now = useMemo(() => (view.kind === "ready" ? Date.now() : 0), [view]);
   const accounts = useMemo(() => quotaAccounts(view, now), [view, now]);
-  const series = useMemo(() => quotaCellSeries(accounts, now), [accounts, now]);
+  const { providerMark } = useAppSettings().settings;
+  const series = useMemo(
+    () => quotaCellSeries(accounts, now, providerMark),
+    [accounts, now, providerMark],
+  );
   // One measurement drives everything: the row's width and the name block's steady width. Two
   // live measurements would update on different frames while the sidebar is dragged and make the
   // chart jump between sizes.
@@ -66,6 +69,8 @@ export function SidebarFooterQuota({
     <SidebarPopoverRoot open={open} onOpenChange={setOpen}>
       <FooterQuotaTrigger
         label={quotaCellsLabel(series) || `${accounts.length} accounts`}
+        popoverOpen={open}
+        controlHeight={controlHeight}
         onOpen={setOpen}
       >
         <QuotaCells cells={layout.cells} cellWidth={layout.cellWidth} />
@@ -75,39 +80,61 @@ export function SidebarFooterQuota({
           </Text>
         ) : null}
       </FooterQuotaTrigger>
-      <FooterQuotaPopover
-        accounts={accounts}
-        serverId={serverId}
-        view={view}
-        now={now}
-        onClose={setOpen}
-      />
+      <FooterQuotaPopover accounts={accounts} serverId={serverId} view={view} now={now} />
     </SidebarPopoverRoot>
   );
 }
 
 function FooterQuotaTrigger({
   label,
+  popoverOpen,
+  controlHeight,
   onOpen,
   children,
 }: {
   label: string;
+  /** Keep the hover label out of the way while the accounts popover is open. */
+  popoverOpen: boolean;
+  controlHeight: number;
   onOpen: (open: boolean) => void;
   children: ReactNode;
 }) {
   const { anchorTo } = useSidebarPopoverAnchor("SidebarFooterQuota");
   const press = useCallback(() => onOpen(true), [onOpen]);
+  const heightStyle = useMemo(
+    () => inlineUnistylesStyle({ minHeight: controlHeight }),
+    [controlHeight],
+  );
+  // Hover is browser-owned CSS so it clears when the sidebar reflows under a resting cursor.
+  const triggerStyle = useCallback(
+    ({ pressed }: PressableStateCallbackType) => [
+      styles.trigger,
+      heightStyle,
+      styles.triggerHoverable,
+      pressed && styles.triggerHovered,
+    ],
+    [heightStyle],
+  );
   return (
-    <PressHighlight
-      ref={anchorTo}
-      accessibilityRole="button"
-      accessibilityLabel={`Quotas. ${label}`}
-      onPress={press}
-      style={triggerStyle}
-      testID="sidebar-footer-quota"
-    >
-      {children}
-    </PressHighlight>
+    <Tooltip delayDuration={300}>
+      <TooltipTrigger asChild>
+        <PressHighlight
+          ref={anchorTo}
+          accessibilityRole="button"
+          accessibilityLabel={`Quotas. ${label}`}
+          onPress={press}
+          style={triggerStyle}
+          testID="sidebar-footer-quota"
+        >
+          {children}
+        </PressHighlight>
+      </TooltipTrigger>
+      {!popoverOpen ? (
+        <TooltipContent side="top" align="end" testID="sidebar-footer-quota-tooltip">
+          <TooltipText label="Connected accounts" />
+        </TooltipContent>
+      ) : null}
+    </Tooltip>
   );
 }
 
@@ -116,31 +143,33 @@ function FooterQuotaPopover({
   serverId,
   view,
   now,
-  onClose,
 }: {
   accounts: readonly QuotaAccount[];
   serverId: string | null;
   view: ProviderUsageView;
   now: number;
-  onClose: (open: boolean) => void;
 }) {
-  const openUsageScreen = useOpenUsageScreen();
-  // Usage opens over the sidebar; a popover left open keeps its backdrop over Usage's controls.
-  const openUsage = useCallback(() => {
-    onClose(false);
-    openUsageScreen();
-  }, [onClose, openUsageScreen]);
   return (
     <SidebarPopoverSurface
       section="footer"
       title={accounts.length === 1 ? "Quota" : "Quotas"}
       testID="sidebar-footer-quota-popover"
+      size={POPOVER_SIZE}
     >
       <QuotaAccountList accounts={accounts} serverId={serverId} view={view} now={now} />
-      <QuotaFooter view={view} onOpenUsage={openUsage} />
+      <QuotaFooter view={view} />
     </SidebarPopoverSurface>
   );
 }
+
+/**
+ * Each account is a full runway row, so the quotas need more room than a plugin popover's
+ * default: tall enough to show most accounts without scrolling, and a little wider for the lanes.
+ * The width is fixed: a day name needs 22px of lane, and at 460px the lanes gave it exactly that,
+ * so the names came and went with the length of the text around them. It leaves each lane about
+ * 24px a day beside the row's arrow, name and trailing text.
+ */
+const POPOVER_SIZE = { minWidth: 500, maxWidth: 500, maxHeight: 760 } as const;
 
 /** Inner room between the highlight's edge and the cells, as on the identity button. */
 const TRIGGER_PADDING = 12;
@@ -148,15 +177,14 @@ const TRIGGER_PADDING = 12;
 const MIN_OPEN_SPACE = 12;
 
 const styles = StyleSheet.create((theme) => ({
-  // The toolbar buttons' height and radius, so the highlight nests inside the card's corner.
+  // The toolbar buttons' radius, so the highlight nests inside the card's corner.
   trigger: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
-    minHeight: theme.shape.sidebarControlHeight,
     borderRadius: theme.shape.controlRadius,
     paddingHorizontal: TRIGGER_PADDING,
-    paddingVertical: theme.spacing[1],
+    paddingVertical: 2,
   },
   overflow: { fontSize: theme.fontSize.sm - 2, color: theme.colors.foregroundMuted },
   triggerHovered: { backgroundColor: theme.colors.surfaceSidebarHover },

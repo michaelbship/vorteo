@@ -255,6 +255,8 @@ test("an unavailable account can recover in place, with a visible failure and re
     await page.getByTestId("preset-account-mock").click();
     await page.getByTestId(`preset-row-shared-profile/mock/${PROFILE.id}`).click();
     await page.getByTestId("preset-use-profile").click();
+    // An unavailable account moves to a ready one on the same thread, not to a new one.
+    await expect(page.getByTestId("profile-switch-new-task")).toHaveCount(0);
     await page.getByTestId("profile-switch-confirm").click();
     await expect(page.getByTestId("profile-switch-sheet")).toHaveCount(0, { timeout: 30_000 });
     await expectComposerVisible(page);

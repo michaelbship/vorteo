@@ -5281,6 +5281,44 @@ test("missing independent Dev readiness disables ordinary capabilities without b
   expect(f.calls).toEqual([]);
 });
 
+test("retired Dev container id is exposed outside the strict descriptor on Host-only pages", async () => {
+  const { url } = await fixture(
+    undefined,
+    undefined,
+    undefined,
+    false,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    (config) => {
+      config.public.environments = config.public.environments.filter((env) => env.kind === "host");
+      delete config.container;
+      mkdirSync(config.stateDir, { recursive: true, mode: 0o700 });
+      chmodSync(config.stateDir, 0o700);
+      writeFileSync(
+        path.join(config.stateDir, "dev-environment.json"),
+        JSON.stringify({
+          version: 1,
+          installationId: config.public.installationId,
+          environmentId: "guest-id",
+          revision: randomUUID(),
+          state: "removed",
+        }),
+        { mode: 0o600 },
+      );
+    },
+  );
+  const page = await fetch(`${url}/`, { headers: { Host: "owner.example.test" } });
+  expect(page.status).toBe(200);
+  const html = await page.text();
+  expect(html).toContain(`window.__VORTEO_RETIRED_ENVIRONMENT_ID__=${JSON.stringify("guest-id")}`);
+  const descriptor = /window\.__VORTEO_EXECUTION_INSTALLATION__=(\{.*?\});/.exec(html)?.[1];
+  const parsed = validateExecutionInstallation(JSON.parse(descriptor ?? "null"));
+  expect(parsed.environments.map((env) => env.serverId)).toEqual(["host-id"]);
+  expect(parsed).not.toHaveProperty("retiredEnvironmentId");
+});
+
 test("native recovery origin serves the interface and authenticated controls independently of Dev", async () => {
   const origin = "https://previous.example.test";
   const { url, calls } = await fixture(

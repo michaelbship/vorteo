@@ -67,10 +67,11 @@ import { RetainedPanel } from "@/components/retained-panel";
 import { WorkspaceActions } from "@/git/workspace-actions";
 import { WorkspaceOpenInEditorButton } from "@/workspace/open-in-editor/button";
 import { WorkspaceDiffCounter } from "@/screens/workspace/workspace-diff-counter";
-import { WorkspaceScriptsButton } from "@/screens/workspace/scripts";
+import { useWorkspaceScriptsMenuPages } from "@/screens/workspace/scripts";
 import { ImportSessionSheet } from "@/components/import-session-sheet";
 import { useNavigateToImportedAgent } from "@/hooks/use-import-session";
 import { useToast } from "@/contexts/toast-context";
+import { PhoneThreadCardsSheet } from "@/phone-layout/thread-cards-sheet";
 import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { selectIsAgentListOpen, usePanelStore } from "@/stores/panel-store";
@@ -87,7 +88,10 @@ import {
   openPreferredWorkspaceTarget,
   openWorkspaceTargetBeside,
 } from "@/workspace-tabs/open-beside";
-import { openWorkspacePullRequest } from "@/workspace-tabs/open-supporting-view";
+import {
+  openWorkspaceChanges,
+  openWorkspacePullRequest,
+} from "@/workspace-tabs/open-supporting-view";
 import { traceInstant } from "@/performance/native-trace";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useSharedFilesSupported } from "@/shared-files/use-shared-files";
@@ -1027,7 +1031,7 @@ function useWorkspaceTerminalTabActions({
 function resolveCommandCenterPanelTarget(target: WorkspacePanelTarget): WorkspaceTabTarget {
   switch (target) {
     case "changes":
-      return { kind: "changes_tree" };
+      return { kind: "working_diff" };
     case "files":
       return { kind: "files" };
     case "pull-request":
@@ -1309,7 +1313,8 @@ function WorkspaceScreenContent({
     isCompact: isMobile,
     workspaceKey: persistenceKey,
   });
-  const [supportingCardsCollapsed, setSupportingCardsCollapsed] = useState(false);
+  const supportingCardsCollapsed = usePanelStore((state) => state.rightSidebarCollapsed);
+  const setSupportingCardsCollapsed = usePanelStore((state) => state.setRightSidebarCollapsed);
   const {
     collapsed: responsiveCardsCollapsed,
     reveal: revealSupportingCards,
@@ -1328,7 +1333,7 @@ function WorkspaceScreenContent({
           revealSupportingCards();
         }
       }),
-    [persistenceKey, revealSupportingCards],
+    [persistenceKey, revealSupportingCards, setSupportingCardsCollapsed],
   );
   const hasPullRequest = useWorkspacePullRequestDiscovery({
     workspaceKey: persistenceKey,
@@ -1443,7 +1448,13 @@ function WorkspaceScreenContent({
       isCompact: isMobile,
       workspaceKey: persistenceKey,
     });
-  }, [isMobile, persistenceKey, supportingCardsVisible, revealSupportingCards]);
+  }, [
+    isMobile,
+    persistenceKey,
+    supportingCardsVisible,
+    revealSupportingCards,
+    setSupportingCardsCollapsed,
+  ]);
   const paneFocusSuppressedRef = useRef(false);
   const resizeWorkspaceSplit = useWorkspaceLayoutStore((state) => state.resizeSplit);
   const reorderWorkspaceTabsInPane = useWorkspaceLayoutStore((state) => state.reorderTabsInPane);
@@ -2692,10 +2703,10 @@ function WorkspaceScreenContent({
           return true;
         case "workspace.tab.target.changes":
           if (persistenceKey && isGitCheckout) {
-            openExplorerSidebarView({
+            openWorkspaceChanges({
               isCompact: isMobile,
               workspaceKey: persistenceKey,
-              view: "changes",
+              preferences: openInSidePane,
             });
           }
           return true;
@@ -2718,6 +2729,7 @@ function WorkspaceScreenContent({
       handleCreateDraftTab,
       isGitCheckout,
       isMobile,
+      openInSidePane,
       persistenceKey,
     ],
   );
@@ -3048,7 +3060,9 @@ function WorkspaceScreenContent({
         onOpenTargetToSide:
           canRenderDesktopPaneSplits &&
           input.paneId !== null &&
-          input.paneId === explorerSidebarPaneId
+          (input.paneId === explorerSidebarPaneId ||
+            input.tab.kind === "files" ||
+            input.tab.kind === "working_diff")
             ? (target) => {
                 if (!persistenceKey) return;
                 openWorkspaceTargetBeside({
@@ -3331,41 +3345,23 @@ function WorkspaceScreenContent({
       handleOpenUrlInBrowserTab,
     ],
   );
-  const singleScriptMenu = useMemo(
-    () =>
-      workspaceDescriptor?.scripts.length === 1 ? (
-        <WorkspaceScriptsButton
-          serverId={normalizedServerId}
-          workspaceId={normalizedWorkspaceId}
-          scripts={workspaceDescriptor.scripts}
-          liveTerminalIds={liveTerminalIds}
-          onScriptTerminalStarted={handleScriptTerminalStarted}
-          onViewTerminal={handleViewScriptTerminal}
-          onOpenUrlInBrowserTab={handleOpenUrlInBrowserTab}
-          presentation="menu"
-        />
-      ) : null,
-    [
-      normalizedServerId,
-      normalizedWorkspaceId,
-      workspaceDescriptor,
-      liveTerminalIds,
-      handleScriptTerminalStarted,
-      handleViewScriptTerminal,
-      handleOpenUrlInBrowserTab,
-    ],
-  );
+  const desktopScriptsMenu = useWorkspaceScriptsMenuPages(compactHeaderScripts);
 
   const workspaceMenu = useMemo(
     () => (
       <WorkspaceHeaderMenuDesktop
         normalizedServerId={normalizedServerId}
         normalizedWorkspaceId={normalizedWorkspaceId}
-      >
-        {singleScriptMenu}
-      </WorkspaceHeaderMenuDesktop>
+        leadingItems={desktopScriptsMenu.trigger}
+        extraPages={desktopScriptsMenu.pages}
+      />
     ),
-    [normalizedServerId, normalizedWorkspaceId, singleScriptMenu],
+    [
+      normalizedServerId,
+      normalizedWorkspaceId,
+      desktopScriptsMenu.trigger,
+      desktopScriptsMenu.pages,
+    ],
   );
 
   const desktopToolbarActions = useMemo(
@@ -3375,18 +3371,6 @@ function WorkspaceScreenContent({
           <WorkspaceDiffCounter serverId={normalizedServerId} workspaceId={normalizedWorkspaceId} />
         )}
         <PluginHeaderButtons serverId={normalizedServerId} workspaceId={normalizedWorkspaceId} />
-        {workspaceDescriptor && workspaceDescriptor.scripts.length > 0 ? (
-          <WorkspaceScriptsButton
-            serverId={normalizedServerId}
-            workspaceId={normalizedWorkspaceId}
-            scripts={workspaceDescriptor.scripts}
-            liveTerminalIds={liveTerminalIds}
-            onScriptTerminalStarted={handleScriptTerminalStarted}
-            onViewTerminal={handleViewScriptTerminal}
-            onOpenUrlInBrowserTab={handleOpenUrlInBrowserTab}
-            hideLabels
-          />
-        ) : null}
         {workspaceDirectory ? (
           <WorkspaceOpenInEditorButton
             serverId={normalizedServerId}
@@ -3407,10 +3391,6 @@ function WorkspaceScreenContent({
       normalizedWorkspaceId,
       workspaceDirectory,
       activeFileLocation,
-      liveTerminalIds,
-      handleScriptTerminalStarted,
-      handleViewScriptTerminal,
-      handleOpenUrlInBrowserTab,
       isMobile,
     ],
   );
@@ -3438,7 +3418,7 @@ function WorkspaceScreenContent({
     let headerContent: ReactNode = null;
     if (!isMobile && !supportsDesktopPaneSplits()) {
       headerContent = (
-        <View style={styles.headerRight}>
+        <View style={styles.headerRightButtons}>
           {collapsedExplorerToggle}
           {workspaceMenu}
         </View>
@@ -3663,7 +3643,8 @@ function WorkspaceScreenContent({
         value={supportingCardsVisible ? null : collapsedExplorerToggle}
       >
         <WorkspaceOverflowProvider
-          extraItems={singleScriptMenu}
+          extraItems={desktopScriptsMenu.trigger}
+          extraPages={desktopScriptsMenu.pages}
           normalizedServerId={normalizedServerId}
           normalizedWorkspaceId={normalizedWorkspaceId}
         >
@@ -3713,7 +3694,8 @@ function WorkspaceScreenContent({
     workspaceLayout,
     renderWorkspaceScreenHeader,
     persistenceKey,
-    singleScriptMenu,
+    desktopScriptsMenu.trigger,
+    desktopScriptsMenu.pages,
     normalizedServerId,
     normalizedWorkspaceId,
     isRouteFocused,
@@ -3856,6 +3838,15 @@ function WorkspaceScreenContent({
     },
   );
 
+  const centerWithThreadCards = (
+    <PhoneThreadCardsSheet
+      serverId={focusedEnvironmentId}
+      tab={activeTabDescriptor}
+      focused={isRouteFocused}
+    >
+      {workspaceCenterColumn}
+    </PhoneThreadCardsSheet>
+  );
   const renderedWorkspaceScreen = (
     <RenderProfile id="WorkspaceScreenContent">
       <View style={containerStyle}>
@@ -3883,7 +3874,7 @@ function WorkspaceScreenContent({
               onReorderTabsInPane={handleReorderTabsInPane}
               onSplitPane={handleSplitPane}
             >
-              {workspaceCenterColumn}
+              {centerWithThreadCards}
             </WorkspaceTabDragScope>
           </FloatingPanelPortalHostNameProvider>
           <FloatingPanelPortalHost name={workspaceFloatingPanelPortalHostName} />
@@ -4007,7 +3998,12 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface3,
     opacity: 0.25,
   },
-  sharedToolbarScroll: { flexShrink: 1, minWidth: 0 },
+  // The toolbar's own buttons touch, so the workspace actions between them keep their distance.
+  sharedToolbarScroll: {
+    flexShrink: 1,
+    minWidth: 0,
+    marginHorizontal: theme.affordance === "hairline" ? 0 : 8,
+  },
   sharedToolbarContents: { flexDirection: "row", alignItems: "center", gap: 12 },
   headerRight: {
     flexDirection: "row",
@@ -4016,6 +4012,12 @@ const styles = StyleSheet.create((theme) => ({
       xs: theme.spacing[1],
       md: theme.spacing[2],
     },
+  },
+  // The sidebar toggle and the ⋮ menu touch, as the buttons atop the left sidebar do.
+  headerRightButtons: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.affordance === "hairline" ? theme.spacing[2] : 0,
   },
   compactHeaderActionButton: {
     marginRight: {

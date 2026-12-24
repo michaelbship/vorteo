@@ -1,5 +1,6 @@
 const TOOL_TOKEN_REGEX = /[a-z0-9]+/g;
 const STANDARD_NAMESPACE_SEPARATOR_REGEX = /[.:/]/;
+const ANTIGRAVITY_PASEO_TOOL_REGEX = /^mcp_paseo_([a-z][a-z0-9_]*)$/;
 
 export function normalizeToolName(name: string): string {
   return name.trim().toLowerCase();
@@ -56,7 +57,7 @@ export function isPaseoToolName(name: string): boolean {
     const firstSegment = normalized.split(".")[0];
     return firstSegment === "paseo" || firstSegment.startsWith("paseo_");
   }
-  return false;
+  return ANTIGRAVITY_PASEO_TOOL_REGEX.test(normalized);
 }
 
 export function getPaseoToolLeafName(name: string): string | null {
@@ -79,7 +80,8 @@ export function getPaseoToolLeafName(name: string): string | null {
     }
     return null;
   }
-  return null;
+  const antigravityMatch = ANTIGRAVITY_PASEO_TOOL_REGEX.exec(normalized);
+  return antigravityMatch ? antigravityMatch[1] : null;
 }
 
 export function isLikelyExternalToolName(name: string): boolean {

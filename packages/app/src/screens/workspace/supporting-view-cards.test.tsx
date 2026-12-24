@@ -115,10 +115,11 @@ describe("supporting view cards", () => {
     paneContextValue: { closeCurrentTab: close },
   })) as unknown as SupportingViewCardsProps["buildPaneContentModel"];
   const props: SupportingViewCardsProps = {
-    pane: { id: "explorer", tabIds: ["files", "changes"], focusedTabId: "files" },
+    pane: { id: "explorer", tabIds: ["files", "changes", "pr"], focusedTabId: "pr" },
     uiTabs: [
       { tabId: "files", target: { kind: "files" }, createdAt: 1 },
       { tabId: "changes", target: { kind: "changes_tree" }, createdAt: 2 },
+      { tabId: "pr", target: { kind: "pull_request" }, createdAt: 3 },
     ],
     normalizedServerId: "host",
     normalizedWorkspaceId: "workspace",
@@ -138,7 +139,7 @@ describe("supporting view cards", () => {
     [...container.querySelectorAll("button")].find((button) => button.textContent === title)!;
   beforeEach(() => {
     vi.clearAllMocks();
-    usePanelStore.setState({ supportingCardExpanded: { files: true }, inlineCardExpanded: {} });
+    usePanelStore.setState({ supportingCardExpanded: { changes: true }, inlineCardExpanded: {} });
     useSupportingCardRequests.setState({ requests: {} });
     container = document.createElement("div");
     document.body.append(container);
@@ -173,62 +174,56 @@ describe("supporting view cards", () => {
     }
   });
 
-  it("keeps both designated cards and preserves panel state across folding", () => {
+  it("omits legacy files and changes cards from the desktop right sidebar while retaining other tabs", () => {
     render();
-    const files = container.querySelector<HTMLInputElement>('[aria-label="files state"]')!;
-    files.value = "selected nested file";
-    act(() => disclosure("files").click());
-    expect(disclosure("files").getAttribute("aria-expanded")).toBe("false");
-    expect(files.parentElement?.hidden).toBe(true);
-    act(() => disclosure("files").click());
-    expect(container.querySelector('[aria-label="files state"]')).toBe(files);
-    expect(files.value).toBe("selected nested file");
-    expect(disclosure("changes_tree")).toBeTruthy();
+    expect(disclosure("files")).toBeUndefined();
+    expect(disclosure("changes_tree")).toBeUndefined();
+    const prInput = container.querySelector<HTMLInputElement>('[aria-label="pr state"]')!;
+    prInput.value = "retained scroll position";
+    act(() => disclosure("pull_request").click());
+    expect(disclosure("pull_request").getAttribute("aria-expanded")).toBe("false");
+    expect(prInput.parentElement?.hidden).toBe(true);
+    act(() => disclosure("pull_request").click());
+    expect(container.querySelector('[aria-label="pr state"]')).toBe(prInput);
+    expect(prInput.value).toBe("retained scroll position");
   });
 
-  it("selects a folded view without folding the other open card", () => {
+  it("selects a folded supporting view and preserves disclosure across workspaces", () => {
+    act(() => {
+      usePanelStore.setState({
+        supportingCardExpanded: { changes: false },
+        inlineCardExpanded: {},
+      });
+    });
     render();
-    act(() => disclosure("changes_tree").click());
-    expect(select).toHaveBeenCalledWith("explorer", "changes");
-    render({ ...props, pane: { ...props.pane, focusedTabId: "changes" } });
-    expect(disclosure("files").getAttribute("aria-expanded")).toBe("true");
-    expect(disclosure("changes_tree").getAttribute("aria-expanded")).toBe("true");
-  });
-
-  it("preserves disclosure preferences when another workspace selects a different view", () => {
-    render();
-    expect(disclosure("changes_tree").getAttribute("aria-expanded")).toBe("false");
+    expect(disclosure("pull_request").getAttribute("aria-expanded")).toBe("false");
+    act(() => disclosure("pull_request").click());
+    expect(select).toHaveBeenCalledWith("explorer", "pr");
+    expect(disclosure("pull_request").getAttribute("aria-expanded")).toBe("true");
+    act(() => {
+      usePanelStore.setState({
+        supportingCardExpanded: { changes: false },
+        inlineCardExpanded: {},
+      });
+    });
     render({
       ...props,
       normalizedWorkspaceId: "another-workspace",
-      pane: { ...props.pane, focusedTabId: "changes" },
     });
-    expect(disclosure("changes_tree").getAttribute("aria-expanded")).toBe("false");
-    act(() => requestSupportingCard("host:another-workspace", "changes_tree"));
-    expect(disclosure("changes_tree").getAttribute("aria-expanded")).toBe("true");
+    expect(disclosure("pull_request").getAttribute("aria-expanded")).toBe("false");
+    act(() => requestSupportingCard("host:another-workspace", "pull_request"));
+    expect(disclosure("pull_request").getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("reveals the already selected card after it was folded", () => {
-    render();
-    act(() => disclosure("files").click());
-    expect(disclosure("files").getAttribute("aria-expanded")).toBe("false");
-    act(() => requestSupportingCard("host:workspace", "files"));
-    expect(disclosure("files").getAttribute("aria-expanded")).toBe("true");
-    act(() => disclosure("files").click());
-    act(() => requestSupportingCard("host:workspace", "files"));
-    expect(disclosure("files").getAttribute("aria-expanded")).toBe("true");
-  });
-
-  it("keeps a close action for other retained supporting tabs", () => {
+  it("keeps a close action for retained supporting tabs", () => {
     render({
       ...props,
       uiTabs: [
         ...props.uiTabs,
-        { tabId: "file", target: { kind: "file", path: "/repo/file.ts" }, createdAt: 3 },
+        { tabId: "file", target: { kind: "file", path: "/repo/file.ts" }, createdAt: 4 },
       ],
     });
     act(() => disclosure("Close file").click());
     expect(close).toHaveBeenCalledOnce();
-    expect(disclosure("Close files")).toBeUndefined();
   });
 });

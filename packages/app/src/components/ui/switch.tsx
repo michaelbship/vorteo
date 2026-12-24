@@ -16,6 +16,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { switchGeometryForLayout, type SwitchGeometry } from "@/components/ui/control-geometry";
 import { useContainedControlSize } from "@/components/ui/control-size";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { hoverStyle } from "@/styles/hover";
 import { useHiddenDescription } from "./visually-hidden";
 import type { Theme } from "@/styles/theme";
 
@@ -142,6 +143,7 @@ export function Switch({
     () => [
       styles.switchControl,
       { minHeight: geometry.reservedHeight },
+      !disabled && styles.hoverable,
       disabled ? styles.disabled : null,
       style,
     ],
@@ -181,6 +183,7 @@ const styles = StyleSheet.create((theme) => {
     switchControl: {
       justifyContent: "center",
     },
+    hoverable: hoverStyle({ opacity: 0.85 }, { cursor: "pointer" }),
     switchTrack: {
       justifyContent: "center",
     },

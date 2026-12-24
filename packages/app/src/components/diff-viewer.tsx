@@ -8,6 +8,7 @@ import { diffLinePrefix } from "@/utils/diff-highlight";
 import { syntaxTokenStyleFor } from "@/styles/syntax-token-styles";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { getCodeInsets } from "./code-insets";
+import { SelectionBody } from "@/assistant-selection-copy/selection-body";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { isWeb } from "@/constants/platform";
 
@@ -53,7 +54,7 @@ function DiffLineRow({ line }: { line: DiffLine }) {
 
   if (line.tokens) {
     return (
-      <View style={lineContainerStyle}>
+      <View style={lineContainerStyle} dataSet={DIFF_LINE}>
         <Text style={styles.lineText}>
           <Text style={prefixStyle}>{diffLinePrefix(line)}</Text>
           <DiffTokens tokens={line.tokens} />
@@ -63,7 +64,7 @@ function DiffLineRow({ line }: { line: DiffLine }) {
   }
 
   return (
-    <View style={lineContainerStyle}>
+    <View style={lineContainerStyle} dataSet={DIFF_LINE}>
       {line.segments ? (
         <Text style={styles.lineText}>
           <Text style={line.type === "add" ? styles.addText : styles.removeText}>
@@ -165,11 +166,13 @@ export function DiffViewer({
   }
 
   const lines = (
-    <View style={linesContainerStyle} dataSet={CODE_SURFACE_DATASET}>
-      {keyedDiffLines.map(({ key, line }) => (
-        <DiffLineRow key={key} line={line} />
-      ))}
-    </View>
+    <SelectionBody>
+      <View style={linesContainerStyle} dataSet={DIFF_ROWS}>
+        {keyedDiffLines.map(({ key, line }) => (
+          <DiffLineRow key={key} line={line} />
+        ))}
+      </View>
+    </SelectionBody>
   );
 
   const horizontalScroll = (
@@ -197,6 +200,9 @@ export function DiffViewer({
 
   return content;
 }
+
+const DIFF_ROWS = { ...CODE_SURFACE_DATASET, detailText: "lines" };
+const DIFF_LINE = { detailLine: "true" };
 
 const styles = StyleSheet.create((theme) => {
   const insets = getCodeInsets(theme);

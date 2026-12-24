@@ -226,8 +226,9 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 220,
     maxWidth: "100%",
   },
+  // The status sits before the field, so the field ends flush with the row's other controls.
   row: {
-    flexDirection: "row",
+    flexDirection: "row-reverse",
     alignItems: "center",
     gap: theme.spacing[2],
   },

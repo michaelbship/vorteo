@@ -1,12 +1,7 @@
 import { useSidebarSync } from "@/sidebar-state/use-sidebar-sync";
-import { useWorkspaceScheduleStates } from "@/workspace/lifecycle/scheduled";
-import {
-  decorateStandingWorkspaces,
-  type StandingWorkspaces,
-} from "@/workspace/lifecycle/scheduled-workspaces";
 import { useHostFeatureMap } from "@/runtime/host-features";
 import { useProjectExpansion } from "./use-project-expansion";
-import React, { createContext, useContext, useMemo, useRef, type ReactNode } from "react";
+import React, { createContext, useContext, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   useSidebarWorkspacesList,
@@ -33,6 +28,8 @@ import { filterWorkspacesByProjects, resolveActiveProjectFilters } from "./sideb
 
 interface SidebarModel extends SidebarWorkspacesListResult {
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  /** Every Space the sidebar could show, before any filter; `workspaceEntriesByKey` is filtered. */
+  allWorkspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   /**
    * Every project the sidebar could show, before any filter narrows it.
    *
@@ -103,19 +100,7 @@ export function SidebarModelProvider({
     list.workspacePlacements,
     modelActive || needsWorkspaceEntries,
   );
-  const scheduleStates = useWorkspaceScheduleStates();
-  const standingWorkspacesRef = useRef<StandingWorkspaces<SidebarWorkspaceEntry>>(undefined);
-  // Rows are memoised on their entry, so an entry keeps its identity until it or its standing
-  // value changes.
-  const workspaceEntriesByKey = useMemo(() => {
-    const standingWorkspaces = decorateStandingWorkspaces({
-      entries: rawWorkspaceEntries,
-      scheduleStates,
-      previous: standingWorkspacesRef.current,
-    });
-    standingWorkspacesRef.current = standingWorkspaces;
-    return standingWorkspaces.decorated;
-  }, [rawWorkspaceEntries, scheduleStates]);
+  const workspaceEntriesByKey = rawWorkspaceEntries;
   const filteredWorkspaceEntriesByKey = useMemo(() => {
     const byProject = filterWorkspacesByProjects({
       workspaces: [...workspaceEntriesByKey.values()],
@@ -210,6 +195,7 @@ export function SidebarModelProvider({
       resolvedProjectFilters,
       hasProjectsBeforeFilter: list.projects.length > 0,
       workspaceEntriesByKey: filteredWorkspaceEntriesByKey,
+      allWorkspaceEntriesByKey: workspaceEntriesByKey,
       groupMode,
       workspaceGroups: projection.workspaceGroups,
       projectIconTargets: projection.projectIconTargets,
@@ -227,10 +213,15 @@ export function SidebarModelProvider({
       projection,
       toggleProjectCollapsed,
       filteredWorkspaceEntriesByKey,
+      workspaceEntriesByKey,
     ],
   );
 
   return <SidebarModelContext.Provider value={value}>{children}</SidebarModelContext.Provider>;
+}
+
+export function useOptionalSidebarModel(): SidebarModel | null {
+  return useContext(SidebarModelContext);
 }
 
 export function useSidebarModel(): SidebarModel {

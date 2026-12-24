@@ -1,6 +1,16 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { statSync } from "node:fs";
-import { mkdir, rm, stat } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  readdir,
+  readlink,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  unlink,
+} from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { bootstrapIsolatedHome, execCommand, spawnProcess } from "@getpaseo/plugin/server";
@@ -81,6 +91,83 @@ function accountHeavyQueueDir(accountDir: string, override?: string): string {
     preparedHomeByDir.get(path.resolve(accountDir))?.heavyQueueDir ||
     path.resolve(homedir(), ".local", "share", "vorteo-host", "state", "heavy-jobs")
   );
+}
+
+const LINK_TYPE = process.platform === "win32" ? "junction" : "dir";
+
+async function realpathOrNull(target: string): Promise<string | null> {
+  try {
+    return await realpath(target);
+  } catch {
+    return null;
+  }
+}
+
+async function listSkillDirs(directory: string): Promise<string[]> {
+  let entries: string[];
+  try {
+    entries = await readdir(directory);
+  } catch {
+    return [];
+  }
+  const names: string[] = [];
+  for (const name of entries) {
+    if (await fileExists(path.join(directory, name, "SKILL.md"))) names.push(name);
+  }
+  return names;
+}
+
+/**
+ * Ensures an isolated Antigravity account home sees every skill in `<realHome>/.agents/skills`.
+ * Accounts whose `.agents` is already symlinked to `<realHome>/.agents` (the default from
+ * `bootstrapIsolatedHome`) need no extra work; accounts with a real `.agents` folder receive
+ * per-skill symlinks without touching account-owned skills and have stale links pruned.
+ */
+export async function ensureAntigravityAccountSkills(
+  accountDir: string,
+  realHome: string = homedir(),
+): Promise<void> {
+  const resolvedAccount = await realpathOrNull(accountDir);
+  const resolvedRealHome = await realpathOrNull(realHome);
+  if (!resolvedAccount || (resolvedRealHome && resolvedAccount === resolvedRealHome)) return;
+
+  const daemonAgents = path.join(realHome, ".agents");
+  const daemonSkills = path.join(daemonAgents, "skills");
+  const accountAgents = path.join(resolvedAccount, ".agents");
+  const accountAgentsInfo = await lstat(accountAgents).catch(() => null);
+  if (accountAgentsInfo === null) {
+    if (await directoryExists(daemonAgents)) {
+      await symlink(daemonAgents, accountAgents, LINK_TYPE).catch(() => {});
+      return;
+    }
+    return;
+  }
+  if (accountAgentsInfo.isSymbolicLink() || !accountAgentsInfo.isDirectory()) return;
+
+  const accountSkills = path.join(accountAgents, "skills");
+  await mkdir(accountSkills, { recursive: true }).catch(() => {});
+  const accountSkillsInfo = await lstat(accountSkills).catch(() => null);
+  if (!accountSkillsInfo?.isDirectory()) return;
+
+  for (const name of await listSkillDirs(daemonSkills)) {
+    await symlink(path.join(daemonSkills, name), path.join(accountSkills, name), LINK_TYPE).catch(
+      () => {},
+    );
+  }
+  const existing = await readdir(accountSkills, { withFileTypes: true }).catch(() => []);
+  for (const entry of existing) {
+    if (!entry.isSymbolicLink()) continue;
+    const linkPath = path.join(accountSkills, entry.name);
+    const rawTarget = await readlink(linkPath).catch(() => null);
+    if (
+      !rawTarget ||
+      path.resolve(path.dirname(linkPath), rawTarget) !== path.join(daemonSkills, entry.name)
+    )
+      continue;
+    if (!(await directoryExists(linkPath))) {
+      await unlink(linkPath).catch(() => {});
+    }
+  }
 }
 
 export function withIsolatedAccountQueue(launch: ProviderLaunch): ProviderLaunch {
@@ -516,6 +603,7 @@ export function createAntigravityAccountSupport(
     },
     async prepareDirectory({ accountDir, realHome }) {
       const prepared = await bootstrapIsolatedHome({ accountDir, realHome });
+      await ensureAntigravityAccountSkills(accountDir, realHome).catch(() => {});
       if (preparedHomeByDir.size >= PREPARED_CACHE_LIMIT) {
         preparedHomeByDir.clear();
       }

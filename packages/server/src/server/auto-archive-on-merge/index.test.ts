@@ -8,6 +8,7 @@ import {
   type AutoArchiveOnMergeOptions,
 } from "./index.js";
 import type { WorkspaceGitRuntimeSnapshot } from "../workspace-git-service.js";
+import type { ArchiveThreadsOutcome } from "./archive-threads-if-safe.js";
 
 function createSnapshot(
   cwd: string,
@@ -73,6 +74,7 @@ test("fans one fresh observation out to every workspace attached to its exact cw
     resolveFinished = resolvePromise;
   });
   const deps: AutoArchiveOnMergeDependencies = {
+    archiveThreadsIfSafe: vi.fn(),
     archiveIfSafe: async (input) => {
       calls.push({
         workspaceId: input.workspaceId,
@@ -129,6 +131,7 @@ test("serializes the complete fan-out for duplicate merge events on one cwd", as
     resolveFinished = resolvePromise;
   });
   const deps: AutoArchiveOnMergeDependencies = {
+    archiveThreadsIfSafe: vi.fn(),
     archiveIfSafe: async (input) => {
       archivedWorkspaceIds.push(input.workspaceId);
       if (input.workspaceId === "workspace-a") {
@@ -176,7 +179,11 @@ test("does not fan out a stale merged event when the fresh observation has no PR
     ]),
   } as unknown as AutoArchiveOnMergeOptions;
 
-  setupAutoArchiveOnMerge(options, { archiveIfSafe, resolvePath: resolve });
+  setupAutoArchiveOnMerge(options, {
+    archiveIfSafe,
+    archiveThreadsIfSafe: vi.fn(),
+    resolvePath: resolve,
+  });
   if (!onSnapshotUpdated) throw new Error("Snapshot listener was not registered");
   onSnapshotUpdated(createSnapshot("/repo/worktree", "open"));
   onSnapshotUpdated(eventSnapshot);
@@ -205,7 +212,11 @@ test("logs and skips when the fresh observation cannot be read", async () => {
     listActiveWorkspaces: vi.fn(),
   } as unknown as AutoArchiveOnMergeOptions;
 
-  setupAutoArchiveOnMerge(options, { archiveIfSafe, resolvePath: resolve });
+  setupAutoArchiveOnMerge(options, {
+    archiveIfSafe,
+    archiveThreadsIfSafe: vi.fn(),
+    resolvePath: resolve,
+  });
   if (!onSnapshotUpdated) throw new Error("Snapshot listener was not registered");
   onSnapshotUpdated(createSnapshot("/repo/worktree", "open"));
   onSnapshotUpdated(createSnapshot("/repo/worktree"));
@@ -236,9 +247,89 @@ test("does not read an observation when auto-archive is disabled", async () => {
     listActiveWorkspaces: vi.fn(),
   } as unknown as AutoArchiveOnMergeOptions;
 
-  setupAutoArchiveOnMerge(options, { archiveIfSafe, resolvePath: resolve });
+  setupAutoArchiveOnMerge(options, {
+    archiveIfSafe,
+    archiveThreadsIfSafe: vi.fn(),
+    resolvePath: resolve,
+  });
   if (!onSnapshotUpdated) throw new Error("Snapshot listener was not registered");
   onSnapshotUpdated(createSnapshot("/repo/worktree"));
   expect(getSnapshot).not.toHaveBeenCalled();
   expect(archiveIfSafe).not.toHaveBeenCalled();
+});
+
+function startMergeWatcher(input: {
+  autoArchiveAfterMerge: boolean;
+  threadFoldersEnabled?: () => boolean;
+  threadsOutcome?: ArchiveThreadsOutcome;
+}) {
+  let onSnapshotUpdated: ((snapshot: WorkspaceGitRuntimeSnapshot) => void) | null = null;
+  const getSnapshot = vi.fn(async () => createSnapshot("/repo/worktree"));
+  const options = {
+    logger: { child: () => ({ warn: vi.fn() }) } as unknown as Logger,
+    daemonConfigStore: { get: () => ({ autoArchiveAfterMerge: input.autoArchiveAfterMerge }) },
+    workspaceGitService: {
+      onSnapshotUpdated: (listener: (next: WorkspaceGitRuntimeSnapshot) => void) => {
+        onSnapshotUpdated = listener;
+        return { unsubscribe: vi.fn() };
+      },
+      getSnapshot,
+    },
+    listActiveWorkspaces: async () => [{ workspaceId: "workspace-a", cwd: "/repo/worktree" }],
+    ...(input.threadFoldersEnabled ? { threadFoldersEnabled: input.threadFoldersEnabled } : {}),
+  } as unknown as AutoArchiveOnMergeOptions;
+  const archiveIfSafe = vi.fn(async () => undefined);
+  const archiveThreadsIfSafe = vi.fn(
+    async (): Promise<ArchiveThreadsOutcome> => input.threadsOutcome ?? { kind: "not-eligible" },
+  );
+  setupAutoArchiveOnMerge(options, { archiveIfSafe, archiveThreadsIfSafe, resolvePath: resolve });
+  if (!onSnapshotUpdated) throw new Error("Snapshot listener was not registered");
+  const emit: (snapshot: WorkspaceGitRuntimeSnapshot) => void = onSnapshotUpdated;
+  emit(createSnapshot("/repo/worktree", "open"));
+  emit(createSnapshot("/repo/worktree"));
+  return { archiveIfSafe, archiveThreadsIfSafe, emit, getSnapshot };
+}
+
+test("K10: with auto-archive off, neither the workspace nor the thread rule runs", async () => {
+  const watcher = startMergeWatcher({
+    autoArchiveAfterMerge: false,
+    threadFoldersEnabled: () => true,
+  });
+  await Promise.resolve();
+  expect(watcher.getSnapshot).not.toHaveBeenCalled();
+  expect(watcher.archiveIfSafe).not.toHaveBeenCalled();
+  expect(watcher.archiveThreadsIfSafe).not.toHaveBeenCalled();
+});
+
+test("K21: without thread folders a merged pull request runs the workspace rule", async () => {
+  for (const threadFoldersEnabled of [undefined, () => false]) {
+    const watcher = startMergeWatcher({ autoArchiveAfterMerge: true, threadFoldersEnabled });
+    await vi.waitFor(() => expect(watcher.archiveIfSafe).toHaveBeenCalledTimes(1));
+    expect(watcher.archiveThreadsIfSafe).not.toHaveBeenCalled();
+  }
+});
+
+test("K22: with thread folders a merged pull request runs the thread rule", async () => {
+  const watcher = startMergeWatcher({
+    autoArchiveAfterMerge: true,
+    threadFoldersEnabled: () => true,
+  });
+  await vi.waitFor(() => expect(watcher.archiveThreadsIfSafe).toHaveBeenCalledTimes(1));
+  expect(watcher.archiveIfSafe).not.toHaveBeenCalled();
+});
+
+test("K23: after a merged pull request archived its threads, a later merged snapshot archives nothing", async () => {
+  const watcher = startMergeWatcher({
+    autoArchiveAfterMerge: true,
+    threadFoldersEnabled: () => true,
+    threadsOutcome: { kind: "archived", agentIds: ["thread-a"] },
+  });
+  await vi.waitFor(() => expect(watcher.archiveThreadsIfSafe).toHaveBeenCalledTimes(1));
+  await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+
+  watcher.emit(createSnapshot("/repo/worktree"));
+  await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+
+  expect(watcher.getSnapshot).toHaveBeenCalledTimes(1);
+  expect(watcher.archiveThreadsIfSafe).toHaveBeenCalledTimes(1);
 });

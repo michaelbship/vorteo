@@ -92,6 +92,21 @@ export interface PluginThemeColors {
   selection?: string;
   /** Cards in the card column. Defaults to `sidebar`. */
   panel?: string;
+  /**
+   * Accent-colored text, when neither the accent nor `accentBright` reads well as text. Defaults
+   * to `accent` (light) or `accentBright` (dark).
+   */
+  accentText?: string;
+  /** A hovered sidebar row, when the derived hover is too close to `sidebar`. */
+  sidebarHover?: string;
+  /**
+   * The active workspace tab, when it differs from the selected sidebar row. Defaults to
+   * `selection`. With `chrome: "docked"` the active tab takes the thread's shade instead, so it
+   * joins the thread below it.
+   */
+  selectedTab?: string;
+  /** Text and icons on destructive buttons. Defaults to the built-in value for the appearance. */
+  destructiveForeground?: string;
 }
 
 /** Status hues for success, danger, warning and merged signals; badge tints derive from them. */
@@ -100,6 +115,25 @@ export interface PluginThemeStatusColors {
   danger: string;
   warning: string;
   merged: string;
+  /**
+   * The mark of a thread paused until its account's usage resets. Defaults to the warning mark
+   * colour. The first agent-state mark colour a theme can set.
+   */
+  held?: string;
+}
+
+/**
+ * Five surface shades, from the outside of the app to the innermost card: the window (`install`),
+ * the sidebar and tab row (`workspace`), the conversation (`thread`), a card (`card`) and a card
+ * inside a card, such as a helper's (`subagent`). All five are required together, and each must be
+ * opaque (an eight-digit colour only with an `ff` alpha), because text sits on them.
+ */
+export interface PluginThemeDepthColors {
+  install: string;
+  workspace: string;
+  thread: string;
+  card: string;
+  subagent: string;
 }
 
 /**
@@ -138,6 +172,24 @@ export interface PluginThemeShape {
   tabContentGap?: number;
 }
 
+/**
+ * Layout a theme suggests: where things sit, apart from how they are painted. A suggestion applies
+ * to a setting only while the user has not set it on their device, and the first word of each is
+ * the layout the app has without it. A setting or word this version does not know is ignored.
+ */
+export interface PluginThemeLayout {
+  /** Dashboard, History and Schedules as rows, or as icons over a panel of app-wide lists. */
+  homeLinks?: "rows" | "icons";
+  /** A thread's status as a word, or as a mark alone on a lit tree line. */
+  sidebarRows?: "word" | "mark";
+  /** A workspace's threads most urgent first, or newest first and never moving. */
+  threadOrder?: "urgency" | "newest";
+  /** A sidebar row picked up as soon as it moves, or after a press and hold. */
+  rowDrag?: "atOnce" | "pressAndHold";
+  /** The composer on small screens: docked with card tiles above, or floating with a row of cards. */
+  composer?: "docked" | "floating";
+}
+
 export interface PluginThemeContribution<Text extends PluginText = string> {
   id: string;
   name: Text;
@@ -147,7 +199,7 @@ export interface PluginThemeContribution<Text extends PluginText = string> {
   status?: PluginThemeStatusColors;
   /**
    * Diff stats, CI and service footnotes, the merged glyph and the context meter. Default `muted`.
-   * Agent-state marks keep the built-in status mark colours, which a theme cannot set yet.
+   * Agent-state marks keep the built-in status mark colours, except the held mark (`status.held`).
    */
   signalMarks?: "muted" | "colored";
   /** Project icon artwork in color or grayscale. Default `monochrome`. */
@@ -155,6 +207,24 @@ export interface PluginThemeContribution<Text extends PluginText = string> {
   /** Vorteo's own typeface or the platform's interface font. Default `app`. */
   font?: "app" | "system";
   shape?: PluginThemeShape;
+  /**
+   * How panels sit in the window. Default `floating`: panels float with a gap and rounded corners.
+   * `docked`: panels sit flush, separated by 1px lines, and the tab row and headers take the
+   * sidebar tone. Only the frame changes; every control stays where it is.
+   */
+  chrome?: "floating" | "docked";
+  /**
+   * How clickable controls look at rest. Default `stock`: borderless until hovered. `hairline`:
+   * a quiet 1px frame at rest, and passive counts and badges go flat.
+   */
+  affordance?: "stock" | "hairline";
+  /**
+   * Declared depth shades. Cards take the shade of their level and, in light themes, a soft lift.
+   * Left out, every level keeps the surface it has today and every card the one card surface.
+   */
+  depth?: PluginThemeDepthColors;
+  /** Suggested layout settings; see `PluginThemeLayout`. Default: none. */
+  layout?: PluginThemeLayout;
 }
 
 export interface PluginAttachmentSourceContribution<Text extends PluginText = string> {

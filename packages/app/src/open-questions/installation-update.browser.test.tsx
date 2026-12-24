@@ -30,12 +30,37 @@ vi.mock("./card", () => ({
 }));
 vi.mock("./expanded-modal", () => ({ ExpandedOpenQuestionsModal: () => null }));
 vi.mock("@/previews/global-live-previews-card", () => ({ GlobalLivePreviewsCard: () => null }));
+vi.mock("@/components/sidebar/global-pinned-card", () => ({ GlobalPinnedCard: () => null }));
 vi.mock("@/agent-profiles/model-release-notices", () => ({ ModelReleaseNotices: () => null }));
 vi.mock("./approval-item", () => ({ ApprovalItem: () => null }));
-vi.mock("expo-router", () => ({ useRouter: () => ({ push: mocks.push }) }));
-vi.mock("@/runtime/host-runtime", () => ({ useHosts: () => [] }));
+vi.mock("expo-router", () => ({
+  router: { push: mocks.push },
+  useRouter: () => ({ push: mocks.push }),
+  useLocalSearchParams: () => ({}),
+  usePathname: () => "/",
+  useSegments: () => [],
+}));
+vi.mock("@/runtime/host-runtime", () => ({
+  getHostRuntimeStore: () => undefined,
+  hasConfiguredLocalDaemonOverride: () => false,
+  isHostRuntimeConnected: () => true,
+  isHostRuntimeDirectoryLoading: () => false,
+  useHostConfirmation: () => undefined,
+  useHostMutations: () => undefined,
+  useHostRegistryLoaded: () => true,
+  useHostRegistryStatus: () => undefined,
+  useHostRuntimeAgentDirectoryStatus: () => undefined,
+  useHostRuntimeClient: () => null,
+  useHostRuntimeConnectionStatus: () => "online",
+  useHostRuntimeConnectionStatuses: () => new Map(),
+  useHostRuntimeIsConnected: () => true,
+  useHostRuntimeLastError: () => null,
+  useHostRuntimeSnapshot: () => undefined,
+  useHosts: () => [],
+}));
 vi.mock("@/stores/session-store", () => ({ useSessionStore: () => [] }));
 vi.mock("@/hooks/use-archive-agent", () => ({
+  ARCHIVE_AGENT_PENDING_QUERY_KEY: ["archive-agent-pending"],
   selectPendingArchiveAgentIds: () => [],
   usePendingArchiveState: () => ({}),
 }));
@@ -100,9 +125,7 @@ it("keeps a running install accessible with no questions, shows a spinner withou
   const unregister = registerSettingsJump(jump);
   try {
     act(() => root.render(<SidebarStatusRows />));
-    await expect
-      .element(page.getByRole("button", { name: "Open questions" }))
-      .not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Questions" })).not.toBeInTheDocument();
     expect(node.querySelector('[data-testid="global-installation-update-rule"]')).toBeNull();
     expect(
       node.querySelector('[data-testid="global-installation-update-progress"]'),

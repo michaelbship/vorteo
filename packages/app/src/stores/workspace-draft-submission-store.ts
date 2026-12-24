@@ -27,6 +27,8 @@ export interface PendingWorkspaceDraftSubmission {
   thinkingOptionId?: string;
   featureValues?: Record<string, unknown>;
   allowEmptyText?: boolean;
+  /** Labels for the thread the draft creates; absent sends none, as before. */
+  labels?: Record<string, string>;
 }
 
 export interface PendingWorkspaceDraftSetup {

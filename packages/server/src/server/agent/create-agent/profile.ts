@@ -1,4 +1,6 @@
 import { managedWorkerLimit } from "../worker-limit.js";
+import { profileModels, type ProfileModelEntry } from "@getpaseo/protocol/agent-profile";
+import { resolveProfileLineMode } from "@getpaseo/protocol/profile-permission-level";
 import type {
   AgentProfile,
   MutableDaemonConfig,
@@ -33,25 +35,32 @@ export class ProfileLaunchError extends Error {
   }
 }
 
-function resolveWorkerProfile(
+function lookupWorkerProfile(
+  workerId: string,
+  profiles: readonly AgentProfile[],
+  settings?: MutableDaemonConfig,
+): AgentProfile | undefined {
+  const direct = profiles.find((entry) => entry.id === workerId);
+  if (direct) return direct;
+  if (settings && isSharedWorkflowProfile(workerId)) {
+    try {
+      return resolveSharedReference(workerId, decodeURIComponent(workerId.split("/")[1]), settings);
+    } catch (error) {
+      if (!(error instanceof ProfileLaunchError)) throw error;
+    }
+  }
+  const library = (settings as AdmittedProfileConfig | undefined)?.profileLibrary;
+  return library ? resolveProfileReference(library, workerId, settings?.providers) : undefined;
+}
+
+/** A worker member as a launch resolves it; refuses what a launch would refuse. */
+export function resolveWorkerProfile(
   profile: AgentProfile,
   workerId: string,
   profiles: readonly AgentProfile[],
   settings?: MutableDaemonConfig,
 ): AgentProfile {
-  let worker = profiles.find((entry) => entry.id === workerId);
-  if (!worker && settings && isSharedWorkflowProfile(workerId)) {
-    try {
-      worker = resolveSharedReference(
-        workerId,
-        decodeURIComponent(workerId.split("/")[1]),
-        settings,
-      );
-    } catch (error) {
-      if (!(error instanceof ProfileLaunchError)) throw error;
-      throw new ProfileLaunchError(workerId, "Worker profile not found.");
-    }
-  }
+  const worker = lookupWorkerProfile(workerId, profiles, settings);
   if (!worker) {
     throw new ProfileLaunchError(workerId, "Worker profile not found.");
   }
@@ -138,38 +147,128 @@ function resolveProfileSelection(
   return { profile, candidates, provenance, shared };
 }
 
+function findMatchingLibraryModelEntry(
+  target: AgentProfile,
+  provider: string,
+  providers: MutableDaemonConfig["providers"] | undefined,
+): ProfileModelEntry | undefined {
+  const entries = profileModels(target);
+  const exact = entries.find((entry) => entry.provider === provider);
+  if (exact) return exact;
+  return entries.find((entry) => genericEntryServes(entry.provider, provider, providers));
+}
+
 /**
- * COMPAT(profileLibrary): added 2026-12-09. An id the per-provider lookup no longer knows (an
- * earlier id recorded by an old thread or caller) resolves through the admitted profile list.
+ * Whether a profile line that does not name `provider` exactly still serves it: only a generic
+ * line naming a provider type serves an account of that type. A line naming a specific account
+ * or gateway serves that account only. Shared by launches and by profile updates (row U30).
+ */
+export function genericEntryServes(
+  entryProvider: string,
+  provider: string,
+  providers: MutableDaemonConfig["providers"] | undefined,
+): boolean {
+  const providerMap = providers ?? {};
+  const entryType = resolveProviderType(entryProvider, providerMap);
+  if (entryProvider !== entryType) return false;
+  return entryType === resolveProviderType(provider, providerMap);
+}
+
+function buildLibrarySelection(
+  target: AgentProfile,
+  config: ProfileSelectionConfig,
+  profiles: readonly AgentProfile[],
+  settings: AdmittedProfileConfig,
+) {
+  const entry = findMatchingLibraryModelEntry(target, config.provider, settings.providers);
+  if (!entry) {
+    throw new ProfileLaunchError(
+      target.id,
+      "The selected workflow belongs to another account.",
+      "another-account",
+    );
+  }
+  const profile: AgentProfile = {
+    ...structuredClone(target),
+    provider: config.provider,
+  };
+  delete profile.model;
+  delete profile.modeId;
+  delete profile.thinkingOptionId;
+  delete profile.featureValues;
+  if (entry.model !== undefined) profile.model = entry.model;
+  if (entry.modeId !== undefined) profile.modeId = entry.modeId;
+  if (entry.thinkingOptionId !== undefined) profile.thinkingOptionId = entry.thinkingOptionId;
+  if (entry.featureValues !== undefined)
+    profile.featureValues = structuredClone(entry.featureValues);
+  const preferences = settings.sharedProviderPreferences;
+  applySharedSelection(profile, config, preferences);
+  const candidates = legacyProfileCandidates(profiles, settings);
+  for (const libraryProfile of settings.profileLibrary?.profiles ?? []) {
+    if (!candidates.some((candidate) => candidate.id === libraryProfile.id)) {
+      candidates.push(structuredClone(libraryProfile));
+    }
+  }
+  if (!candidates.some((candidate) => candidate.id === profile.id)) candidates.push(profile);
+  const workflowId = isSharedWorkflowProfile(target.id)
+    ? decodeURIComponent(target.id.split("/")[2] ?? "")
+    : undefined;
+  const provenance = preferences
+    ? {
+        configurationRevision: preferences.revision,
+        providerType: resolveProviderType(config.provider, settings.providers),
+        ...(workflowId ? { workflowId } : {}),
+      }
+    : {};
+  return { profile, candidates, provenance, shared: true };
+}
+
+/**
+ * COMPAT(profileLibrary): added 2026-12-09. Resolves earlier ids, moved profiles whose models
+ * no longer include the provider in their id, and provider-neutral (`shared-profile/any/...`)
+ * profiles through the admitted version 2 profile list.
  */
 function resolveProfileSelectionWithLibrary(
   config: ProfileSelectionConfig,
   profiles: readonly AgentProfile[],
   settings?: AdmittedProfileConfig,
 ) {
-  // KNOWN-LIMITATION(library-after-legacy): the list is consulted only when the per-provider
-  // lookup reports "not found", so a launch takes its settings from the per-provider data first,
-  // and that data holds only one model: for a profile with several models, only the profile
-  // route (routeNewThreadProfile, for a new thread the owner starts from the app) reads the
-  // list's later models and sets the account, model, mode, thinking and features from the entry
-  // it chooses; Factory, MCP, schedules and re-creates run the per-provider model; the Lean
+  // KNOWN-LIMITATION(library-after-legacy): this lookup consults the library after the
+  // per-provider lookup reports "not-found" or "another-account". The per-provider data
+  // holds one model. Eligible session creates, helper launches and saved-profile scheduled
+  // launches use routeNewThreadProfile to select across the library's models. The Lean
   // Factory account policy and system-thread launch selection call profileLaunchModel with the
-  // daemon's stored settings, which never hold the list, so an id only the list knows counts as
-  // unresolved there (no quota exemption) while the launch itself resolves it; accepted because
-  // those launches name their account and keep today's behaviour, and the gap only withholds an
-  // exemption; to close: resolve every launch through the list first, keep the per-provider data
-  // for older readers only, and pass the admitted settings to those callers.
+  // daemon's stored settings, which do not hold the list. Those callers give no quota
+  // exemption to an ID only the library knows, even when launch resolution can use it.
   try {
     return resolveProfileSelection(config, profiles, settings);
   } catch (error) {
     const library = settings?.profileLibrary;
-    if (!(error instanceof ProfileLaunchError) || error.code !== "not-found" || !library)
+    if (
+      !(error instanceof ProfileLaunchError) ||
+      (error.code !== "not-found" && error.code !== "another-account") ||
+      !library ||
+      !settings
+    ) {
       throw error;
+    }
     const target = config.profileId
       ? resolveProfileReference(library, config.profileId, settings.providers)
       : undefined;
-    if (!target || target.id === config.profileId) throw error;
-    return resolveProfileSelection({ ...config, profileId: target.id }, profiles, settings);
+    if (!target) throw error;
+    if (target.id !== config.profileId && error.code === "not-found") {
+      try {
+        return resolveProfileSelection({ ...config, profileId: target.id }, profiles, settings);
+      } catch (inner) {
+        if (
+          !(inner instanceof ProfileLaunchError) ||
+          (inner.code !== "not-found" && inner.code !== "another-account")
+        ) {
+          throw inner;
+        }
+      }
+    }
+    return buildLibrarySelection(target, config, profiles, settings);
   }
 }
 
@@ -239,23 +338,6 @@ function legacyProfileCandidates(
   return [...legacy, ...profiles.filter((profile) => !legacyIds.has(profile.id))];
 }
 
-/** Mirrors the dispatch rule: the preset account, or the supervisor's current same-type account. */
-function workerAccountInstruction(
-  profile: AgentProfile,
-  worker: AgentProfile,
-  settings?: MutableDaemonConfig,
-): string {
-  const providers = settings?.providers;
-  const follows =
-    profile.provider === worker.provider ||
-    (!!providers &&
-      resolveProviderType(profile.provider, providers) ===
-        resolveProviderType(worker.provider, providers));
-  return follows
-    ? "That account is the preset's default. A worker may instead run on the account this thread currently uses, when it is the same provider type: keep the profileId and model and name that account as the provider. "
-    : "";
-}
-
 interface ProfileWorkers {
   worker?: AgentProfile;
   workers?: AgentProfile[];
@@ -306,8 +388,9 @@ function resolveProfileWorkers({
 function supervisionInstructions(
   profile: AgentProfile,
   { worker, workers }: ProfileWorkers,
-  settings?: MutableDaemonConfig,
 ): string {
+  // A chat-only thread has no create_agent tool to supervise anyone with.
+  if (profile.nodeAccess?.mode === "none") return "";
   const limit = managedWorkerLimit(profile);
   const count =
     limit === null
@@ -335,8 +418,9 @@ function supervisionInstructions(
   if (!worker) return "";
   return (
     tool +
-    `Use profileId ${JSON.stringify(worker.id)} and provider ${JSON.stringify(`${worker.provider}/${worker.model}`)}. ` +
-    workerAccountInstruction(profile, worker, settings) +
+    `Use profileId ${JSON.stringify(worker.id)}. ` +
+    // A profile names no account for its helpers: the daemon routes them like any thread.
+    "Omit provider to let the daemon choose an eligible account. " +
     guidance +
     "On quota exhaustion stop, preserve progress, and ask the user to select another profile."
   );
@@ -365,9 +449,9 @@ function resolveProfileConfiguration(
   const instructions = [
     profile.instructions?.trim(),
     config.systemPrompt?.trim(),
-    supervisionInstructions(profile, { worker, workers }, sharedConfig),
+    supervisionInstructions(profile, { worker, workers }),
   ];
-  const presetMode = profile.modeId?.trim() || undefined;
+  const presetMode = profileLineLaunchMode(profile, sharedConfig, options?.deferLineCheck === true);
   const modeId = shared ? presetMode : (config.modeId ?? presetMode);
   const compatibilityWorker = workers?.[0] ?? worker;
   const { profileId: _, ...base } = config;
@@ -391,6 +475,36 @@ function resolveProfileConfiguration(
 interface ProfileLaunchOptions {
   /** The daemon fetched the profile from the authenticated installation admission endpoint. */
   installationProfilesAdmitted?: boolean;
+  /**
+   * The launch is routed next (routeNewThreadProfile), which passes over a model line that
+   * cannot run at the profile's permission level; the route checks the line it falls back to.
+   */
+  deferLineCheck?: boolean;
+}
+
+/**
+ * The mode the selected model line launches with under the profile's permission level
+ * (resolveProfileLineMode, rows P1 to P8). Refuses a level this build does not know, and a line
+ * no mode of its provider fits, unless the route decides the line.
+ */
+export function profileLineLaunchMode(
+  profile: AgentProfile,
+  sharedConfig: MutableDaemonConfig | undefined,
+  deferLineCheck = false,
+): string | undefined {
+  const type = resolveProviderType(profile.provider, sharedConfig?.providers ?? {});
+  const result = resolveProfileLineMode(profile, profile, type);
+  if (result.kind === "unknown-level")
+    throw new ProfileLaunchError(profile.id, "This profile needs a newer Vorteo.", "unknown-level");
+  if (result.kind === "cannot-run") {
+    if (deferLineCheck) return profile.modeId?.trim() || undefined;
+    throw new ProfileLaunchError(
+      profile.id,
+      `No permission mode of ${type} fits this profile's level. Change the profile's level or its model.`,
+      "level-cannot-run",
+    );
+  }
+  return result.modeId;
 }
 
 export function resolveProfileLaunch(

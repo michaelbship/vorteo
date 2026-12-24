@@ -28,25 +28,18 @@ const input = {
   providers,
   supervisor: { id: "supervisor", provider: "claude-one" },
   selectedWorkerId: "",
-  accountId: null,
 };
 
-it("keeps account bindings separate and only shows profiles belonging to the selected account", () => {
-  const choices = workerChoices({ ...input, accountId: "codex-two" });
-  expect(choices.accountOptions.map((option) => option.value)).toEqual([
-    "",
-    "claude-one",
-    "codex-one",
-    "codex-two",
-  ]);
-  expect(choices.profiles).toEqual([
-    { id: profiles[2].id, value: profiles[2].id, label: "Worker", description: "Model" },
-  ]);
+it("offers every eligible worker profile, whatever account it was saved on", () => {
+  const choices = workerChoices(input);
+  expect(choices.profiles.map((option) => option.value)).toEqual(
+    profiles.map((profile) => profile.id),
+  );
 });
 
 it("resolves a saved cross-provider worker without changing its account", () => {
   const choices = workerChoices({ ...input, selectedWorkerId: profiles[1].id });
-  expect(choices.accountId).toBe("codex-one");
+  expect(choices.selectedWorkerId).toBe(profiles[1].id);
   expect(choices.profileDisplay.label).toBe("Worker");
   expect(choices.unavailable).toBe(false);
 });
@@ -58,14 +51,14 @@ it("excludes self references, nested teams, unavailable models and excluded envi
     { ...profiles[2], model: "missing" },
     { ...profiles[2], id: "excluded", excludedEnvironments: ["host" as const] },
   ];
-  expect(
-    workerChoices({ ...input, profiles: candidates, environment: "host" }).accountOptions,
-  ).toEqual([{ id: "none", value: "", label: "No workers" }]);
+  expect(workerChoices({ ...input, profiles: candidates, environment: "host" }).profiles).toEqual(
+    [],
+  );
 });
 
 it("preserves an unavailable saved worker instead of displaying No workers", () => {
   const choices = workerChoices({ ...input, selectedWorkerId: "removed" });
-  expect(choices.accountDisplay.label).not.toBe("No workers");
+  expect(choices.profileDisplay.label).not.toBe("No workers");
   expect(choices.profileDisplay.description).toBe("removed");
   expect(choices.unavailable).toBe(true);
 });
@@ -79,7 +72,6 @@ it("does not offer disabled accounts or models that cannot be selected", () => {
         }),
   );
   expect(workerChoices({ ...input, entries: unavailable }).profiles).toEqual([]);
-  expect(workerChoices({ ...input, entries: unavailable }).accountOptions).toHaveLength(1);
 });
 
 it("displays the runtime's local binding for an unchanged installation worker reference", () => {
@@ -96,7 +88,6 @@ it("displays the runtime's local binding for an unchanged installation worker re
     selectedWorkerId: canonical,
     originalWorkerId: canonical,
   });
-  expect(choices.accountId).toBe("codex-two");
   expect(choices.selectedWorkerId).toBe(profiles[2].id);
   expect(choices.unavailable).toBe(false);
   const changed = workerChoices({
@@ -105,7 +96,7 @@ it("displays the runtime's local binding for an unchanged installation worker re
     selectedWorkerId: profiles[1].id,
     originalWorkerId: canonical,
   });
-  expect(changed.accountId).toBe("codex-one");
+  expect(changed.selectedWorkerId).toBe(profiles[1].id);
 });
 
 it("offers one portable team choice per eligible profile and retains unavailable selections", () => {

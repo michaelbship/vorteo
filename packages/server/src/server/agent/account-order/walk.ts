@@ -1,9 +1,20 @@
 import type { AccountOrder } from "@getpaseo/protocol/account-order";
 import type { ProviderUsageWindow } from "@getpaseo/protocol/messages";
+import {
+  ANTIGRAVITY_MIN_POLL_INTERVAL_MS,
+  ANTIGRAVITY_USAGE_TIMEOUT_MS,
+} from "../../../services/quota-fetcher/providers/antigravity.js";
+import { HISTORY_SAMPLE_INTERVAL_MS } from "../../../services/quota-fetcher/service.js";
 import { ACCOUNT_READING_MAX_AGE_MS } from "../../factory/project/account-choice.js";
 
 const LOW_REMAINING_PCT = 1;
 export const NATURAL_RESET_WAIT_MS = 15 * 60_000;
+const GOOGLE_READING_MAX_AGE_MS =
+  ANTIGRAVITY_MIN_POLL_INTERVAL_MS + HISTORY_SAMPLE_INTERVAL_MS + ANTIGRAVITY_USAGE_TIMEOUT_MS;
+
+function readingMaxAgeMs(providerType: string): number {
+  return providerType === "antigravity" ? GOOGLE_READING_MAX_AGE_MS : ACCOUNT_READING_MAX_AGE_MS;
+}
 
 export interface RowFacts {
   readonly ref: string;
@@ -41,6 +52,12 @@ export interface ThreadAtBoundary {
    * it. Such an account is judged for billing on every turn, like a destination.
    */
   readonly chosenByOrder?: boolean;
+  /**
+   * False for a family whose move starts a new session from a summary: such a thread moves only
+   * after its provider refused it at a usage limit (a recorded stop), never early on a reading.
+   * Absent means it moves at 1% left.
+   */
+  readonly movesBeforeRefusal?: boolean;
 }
 
 interface Binding {
@@ -63,7 +80,14 @@ export type Capacity =
 export type MoveDecision =
   | {
       readonly kind: "stay";
-      readonly reason: "order-off" | "left-out" | "room" | "unmeasured" | "resets-soon" | "no-room";
+      readonly reason:
+        | "order-off"
+        | "left-out"
+        | "room"
+        | "unmeasured"
+        | "resets-soon"
+        | "no-room"
+        | "not-refused";
     }
   | {
       readonly kind: "move";
@@ -123,6 +147,8 @@ export function decideMove({ order, rows, thread, nowMs }: MoveInput): MoveDecis
   if (!here.ready) return { kind: "stay", reason: "unmeasured" };
   const current = capacityOf(here, nowMs);
   if (current.kind !== "limited") return { kind: "stay", reason: current.kind };
+  if (thread.movesBeforeRefusal === false && here.stop === null)
+    return { kind: "stay", reason: "not-refused" };
   if (current.resetAtMs !== null && current.resetAtMs - nowMs <= NATURAL_RESET_WAIT_MS)
     return { kind: "stay", reason: "resets-soon" };
 
@@ -200,7 +226,7 @@ export function eligibleDestination(
 }
 
 export function capacityOf(row: RowFacts, nowMs: number): Capacity {
-  const windows = measuredWindows(row.usage, nowMs);
+  const windows = measuredWindows(row.usage, nowMs, row.providerType);
   const limits = windows.filter(({ remainingPct }) => remainingPct <= LOW_REMAINING_PCT);
   const binding = limits.reduce<Binding | null>(
     (current, window) =>
@@ -221,11 +247,11 @@ export function capacityOf(row: RowFacts, nowMs: number): Capacity {
   return { kind: fullyMeasured ? "room" : "unmeasured" };
 }
 
-function measuredWindows(usage: RowFacts["usage"], nowMs: number): Binding[] {
+function measuredWindows(usage: RowFacts["usage"], nowMs: number, providerType: string): Binding[] {
   if (!usage) return [];
   const observedAt = Date.parse(usage.fetchedAt);
   const age = nowMs - observedAt;
-  if (!Number.isFinite(age) || age < 0 || age > ACCOUNT_READING_MAX_AGE_MS) return [];
+  if (!Number.isFinite(age) || age < 0 || age > readingMaxAgeMs(providerType)) return [];
 
   const measured: Binding[] = [];
   for (const { id, label, remainingPct, usedPct, resetsAt } of usage.windows) {

@@ -129,8 +129,8 @@ const styles = StyleSheet.create((theme) => {
       borderColor: "transparent",
     },
     outline: {
-      backgroundColor: theme.colors.surface2,
-      borderColor: "transparent",
+      backgroundColor: theme.colors.buttonOutlineBackground,
+      borderColor: theme.colors.buttonOutlineBorder,
     },
     ghost: {
       backgroundColor: "transparent",
@@ -144,7 +144,7 @@ const styles = StyleSheet.create((theme) => {
     group: hoverGroup(BUTTON_HOVER_GROUP),
     hoveredSolidOutline: hoverStyle({
       backgroundColor: theme.colors.surface3,
-      borderColor: "transparent",
+      borderColor: theme.colors.buttonOutlineBorder,
     }),
     hoveredGhost: hoverStyle({
       backgroundColor: theme.colors.interactionHighlight,

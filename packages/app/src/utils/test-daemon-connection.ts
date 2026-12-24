@@ -5,6 +5,7 @@ import {
   type DaemonAuthFailureReason,
 } from "@getpaseo/client/internal/daemon-client";
 import type { DaemonClientConfig } from "@getpaseo/client/internal/daemon-client";
+import { assertDestinationProfileLaunchSupported } from "@/agent-profiles/internal/draft-node-access-guard";
 import type { HostConnection } from "@/types/host-connection";
 import { createAppWebSocketFactory } from "@/runtime/websocket-factory";
 import { getOrCreateClientId } from "./client-id";
@@ -44,6 +45,12 @@ export const APP_DAEMON_CLIENT_CONFIG = {
   clientType: "mobile",
   // Without wire mode the client library downloads the full catalog on every announcement.
   providerSnapshots: "wire",
+  verifyReplayProfileNodeAccess: (profileId, client) =>
+    assertDestinationProfileLaunchSupported({
+      serverId: client.getLastServerInfoMessage()?.serverId ?? "",
+      profileId,
+      client,
+    }),
 } as const satisfies Partial<DaemonClientConfig>;
 
 const defaultDaemonConnectionDependencies: DaemonConnectionDependencies<DaemonClient> = {

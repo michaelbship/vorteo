@@ -1,4 +1,5 @@
 import { DisclosureCaret } from "@/components/settings/disclosure";
+import { useInstallationAccountEmail } from "@/provider-usage/use-provider-login";
 import { useRetainedUsage } from "@/components/settings/use-retained-usage";
 import { useToast } from "@/contexts/toast-context";
 import { SettingsStatusLine } from "@/components/settings/settings-status-line";
@@ -38,6 +39,7 @@ import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { AdaptiveRenameModal } from "@/components/rename-modal";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { FadeText } from "@/components/ui/fade-text";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -95,6 +97,7 @@ import {
 import {
   groupInstallationProviders,
   type ProviderAccount,
+  type ProviderDetectionSource,
   type ProviderFamily,
 } from "./shared-providers-model";
 import { useProviderDetection } from "./use-provider-detection";
@@ -257,6 +260,7 @@ export function ProviderDetail({ providerType }: { providerType: string }) {
         family={family}
         snapshot={snapshot}
         environments={environments}
+        detection={detection}
         busy={change.isPending}
         save={change.mutate}
         saveAsync={change.mutateAsync}
@@ -285,6 +289,7 @@ function ConnectionsSection({
   family,
   snapshot,
   environments,
+  detection,
   busy,
   save,
   saveAsync,
@@ -293,6 +298,7 @@ function ConnectionsSection({
   family: ProviderFamily;
   snapshot: InstallationSettingsSnapshot & { settings: InstallationSettings };
   environments: InstallationEnvironment[];
+  detection: readonly ProviderDetectionSource[];
   busy: boolean;
   save(update: InstallationSettingsUpdate): void;
   saveAsync: SettingsSave;
@@ -401,10 +407,25 @@ function ConnectionsSection({
         title="Connections"
         trailing={addButton}
         status={saving ? "Saving..." : null}
-        info="A connection works in every environment. Use Environment access only to keep it out of a specific environment."
+        info={
+          environments.length > 1
+            ? "A connection works in every environment. Use Environment access only to keep it out of a specific environment."
+            : "Connections live on this Host. Use a row's menu to manage API keys, rename, or set your primary account."
+        }
         testID="provider-detail-connections-header"
       />
-      {inline.map((account) => renderRow(account, false))}
+      {inline.length === 0 ? (
+        <View
+          style={[settingsStyles.row, settingsStyles.rowBorder]}
+          testID="provider-detail-no-connections"
+        >
+          <Text style={settingsStyles.rowHint}>
+            {`No connections yet. Add a connection, or sign in to ${family.name} on Host.`}
+          </Text>
+        </View>
+      ) : (
+        inline.map((account) => renderRow(account, false))
+      )}
       {overflow ? (
         <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
           <Text style={[settingsStyles.rowHint, styles.overflowHint]}>
@@ -435,6 +456,7 @@ function ConnectionsSection({
         family={family}
         snapshot={snapshot}
         hostId={environments.find((environment) => environment.kind === "host")?.serverId ?? null}
+        detection={detection}
         busy={busy}
         save={save}
       />
@@ -539,8 +561,15 @@ function useConnectionState(
     attention: needsAttention(states),
     error: states.find((state) => state.error)?.error ?? null,
     windows: usage?.windows ?? [],
-    name: account.name === "Default connection" ? providerName(provider) : account.name,
+    name:
+      account.name === "Default connection" ? `${providerName(provider)} on Host` : account.name,
     signInEnvironment,
+    // Where an enabled connection's sign-in email is read from; an off connection reads none.
+    emailServerId: signInEnvironment?.serverId ?? null,
+    emailProviderId:
+      account.enabled && signInEnvironment
+        ? provider.bindings[signInEnvironment.serverId]
+        : undefined,
     signInId: signInEnvironment ? provider.bindings[signInEnvironment.serverId] : undefined,
     signInUsage: states.find((state) => state.environment === signInEnvironment)?.usage,
     signInCatchingUp: Boolean(
@@ -692,6 +721,9 @@ function ConnectionRow({
         <ConnectionDisclosure
           accountId={account.id}
           name={name}
+          emailServerId={connection.emailServerId}
+          emailProviderType={baseProviderType}
+          emailProviderId={connection.emailProviderId}
           status={connection.status}
           attention={connection.attention}
           summary={summary}
@@ -760,9 +792,33 @@ function connectionHasDetails(detail: ConnectionDetailContent): boolean {
 }
 
 /** The name and status, which open the row's details when it has any. */
+/** The email a Claude or Codex connection is signed in as; nothing where it is not known. */
+function ConnectionEmail({
+  accountId,
+  serverId,
+  providerType,
+  providerId,
+}: {
+  accountId: string;
+  serverId: string | null;
+  providerType: string;
+  providerId: string | undefined;
+}) {
+  const email = useInstallationAccountEmail(serverId, providerType, providerId);
+  if (!email) return null;
+  return (
+    <Text style={styles.status} numberOfLines={1} testID={`provider-connection-email-${accountId}`}>
+      {email}
+    </Text>
+  );
+}
+
 function ConnectionDisclosure({
   accountId,
   name,
+  emailServerId,
+  emailProviderType,
+  emailProviderId,
   status,
   attention,
   summary,
@@ -773,6 +829,10 @@ function ConnectionDisclosure({
 }: {
   accountId: string;
   name: string;
+  /** Where the account's sign-in email is read from, when the installation knows it. */
+  emailServerId: string | null;
+  emailProviderType: string;
+  emailProviderId: string | undefined;
   status: string;
   attention: boolean;
   summary: string | null;
@@ -792,9 +852,7 @@ function ConnectionDisclosure({
   const identity = (
     <View style={[styles.identity, stacked && styles.identityStacked]}>
       <View style={styles.connectionTitle}>
-        <Text style={settingsStyles.rowTitle} numberOfLines={1}>
-          {name}
-        </Text>
+        <FadeText style={[settingsStyles.rowTitle, styles.connectionName]}>{name}</FadeText>
         {onToggle ? <DisclosureCaret expanded={open} /> : null}
         {primary ? (
           <View testID={`provider-connection-primary-${accountId}`}>
@@ -809,6 +867,12 @@ function ConnectionDisclosure({
       >
         {status}
       </Text>
+      <ConnectionEmail
+        accountId={accountId}
+        serverId={emailServerId}
+        providerType={emailProviderType}
+        providerId={emailProviderId}
+      />
     </View>
   );
   if (!onToggle) return <View style={styles.disclosure}>{identity}</View>;
@@ -990,7 +1054,9 @@ function AddConnectionSheet({
       header={header}
     >
       <Text style={settingsStyles.rowHint}>
-        Sign in once. Vorteo shares the connection with every environment.
+        {environments.length > 1
+          ? "Sign in once. Vorteo shares the connection with every environment."
+          : "Sign in once on this Host."}
       </Text>
       {target ? <ProvidersSection serverId={target.serverId} runtimeOnly /> : null}
     </AdaptiveModalSheet>
@@ -1546,7 +1612,7 @@ function RemoveProviderRow({
   const remove = useCallback(async () => {
     const confirmed = await confirmDialog({
       title: `Remove ${family.name} from Vorteo?`,
-      message: `${family.name} stops appearing for new chats in every environment. Saved profiles, credentials and chat history stay, and you can restore it from Add provider.`,
+      message: `${family.name} stops appearing for new threads in every environment. Saved profiles, credentials and thread history stay, and you can restore it from Add provider.`,
       confirmLabel: "Remove provider",
       destructive: true,
     });
@@ -1628,8 +1694,10 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     flexShrink: 1,
+    minWidth: 0,
     gap: theme.spacing[2],
   },
+  connectionName: { flexShrink: 1, minWidth: 0 },
   status: { flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   statusAttention: { flexShrink: 1, color: theme.colors.statusDanger, fontSize: theme.fontSize.sm },
   usageSummary: {

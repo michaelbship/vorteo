@@ -2,7 +2,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, test, vi } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { page } from "vitest/browser";
 import {
   profileModels,
   withProfileModels,
@@ -10,8 +10,6 @@ import {
 } from "@getpaseo/protocol/agent-profile";
 import { ProfileLibrarySection } from "./profile-library-section";
 
-// S9: the real Profiles editor and its real "Edit details" page against a fake coordinator that stores the shared list with a
-// revision, as the owner route does. Synthetic profiles and providers, no network.
 const fake = vi.hoisted(() => ({
   library: null as unknown,
   revision: 1,
@@ -150,13 +148,12 @@ vi.mock("@/execution-installation/profile-library", async () => {
           fake.saves += 1;
           fake.library = next;
           for (const listener of fake.listeners) listener();
+          return { profileLibrary: next };
         },
       };
     },
   };
 });
-
-const CAPTURES = ".vitest-screenshots/profiles-editor-details";
 
 function seed(): ProfileLibrary {
   return {
@@ -248,46 +245,21 @@ function untouched(profile: ProfileLibrary["profiles"][number], ...changed: stri
   return JSON.stringify(rest, Object.keys(rest).sort());
 }
 
-async function openDetails() {
-  await page.getByTestId("profile-library-details").getByRole("button").click();
-  await expect.element(page.getByTestId("agent-profile-page")).toBeVisible();
-}
-
-async function saveDetailsThenProfile() {
-  // The page opens in a sheet that is capped at 85% of its parent; this test page gives that
-  // parent no height, so the sheet runs past the viewport and its Save cannot be scrolled to.
-  // Press it as a keyboard user does: focus, then Enter. Loose end
-  // test-page-sheet-no-parent-height; not a product fault as far as reading shows.
-  const save = page.getByTestId("agent-profile-save-button");
-  await expect.element(save).toBeEnabled();
-  (save.element() as HTMLElement).focus();
-  await userEvent.keyboard("{Enter}");
-  await expect.element(page.getByTestId("agent-profile-page")).not.toBeInTheDocument();
-  await page.getByTestId("profile-library-save").click();
-  await expect.poll(() => fake.saves).toBe(1);
-}
-
-test("Edit details on a multi-model profile: a new name, and every model byte for byte as it was", async () => {
+test("renaming an agent profile preserves each model byte for byte", async () => {
   fake.library = seed();
   fake.revision = 1;
   fake.saves = 0;
   await mount(1280, 900);
   const before = structuredClone(stored().profiles[0]!);
-  await openDetails();
-  const name = page.getByTestId("agent-profile-page").getByRole("textbox").first();
-  await name.clear();
-  await name.fill("Planner (renamed)");
-  await page.screenshot({ path: `${CAPTURES}-1-multi-model.png` });
-  await saveDetailsThenProfile();
+  await page.getByTestId("flow-name").fill("Planner (renamed)");
+  await page.getByTestId("profile-library-save").click();
+  await expect.poll(() => fake.saves).toBe(1);
   const after = stored().profiles.find((profile) => profile.id === before.id)!;
   expect(after.name).toBe("Planner (renamed)");
   expect(JSON.stringify(profileModels(after))).toBe(JSON.stringify(profileModels(before)));
   expect(JSON.stringify(after.models)).toBe(JSON.stringify(before.models));
   expect(untouched(after, "name")).toBe(untouched(before, "name"));
   for (const account of ACCOUNT_IDS) expect(JSON.stringify(after)).not.toContain(account);
-  // The page says plainly that its model fields are not what it saves.
-  await openDetails();
-  await expect.element(page.getByTestId("profile-library-details-model-note")).toBeVisible();
 });
 
 test("Edit details on a profile whose first entry inherits: the entry stays inheriting", async () => {
@@ -300,14 +272,14 @@ test("Edit details on a profile whose first entry inherits: the entry stays inhe
     stored().profiles.find((profile) => profile.id === "shared-profile/claude/inheritor")!,
   );
   expect(profileModels(before)[0]).toEqual({ provider: "claude" });
-  await openDetails();
-  const notes = page.getByTestId("agent-profile-notes-field").getByRole("textbox");
-  await notes.fill("Quick questions about this repository");
-  await page.screenshot({ path: `${CAPTURES}-2-inheriting.png` });
-  await saveDetailsThenProfile();
+  await page
+    .getByRole("textbox", { name: "When to use" })
+    .fill("Quick questions about this repository");
+  expect(fake.saves).toBe(0);
+  await page.getByTestId("profile-library-save").click();
+  await expect.poll(() => fake.saves).toBe(1);
   const after = stored().profiles.find((profile) => profile.id === before.id)!;
   expect(after.notes).toBe("Quick questions about this repository");
-  // The page showed the first entry with the catalog's defaults filled in; none of them is saved.
   expect(profileModels(after)[0]).toEqual({ provider: "claude" });
   expect(JSON.stringify(after.models)).toBe(JSON.stringify(before.models));
   expect(untouched(after, "notes")).toBe(untouched(before, "notes"));
@@ -320,27 +292,10 @@ test("Edit details changed and changed back writes nothing", async () => {
   fake.saves = 0;
   await mount(1280, 900);
   const before = structuredClone(stored().profiles[0]!);
-  await openDetails();
-  const name = page.getByTestId("agent-profile-page").getByRole("textbox").first();
-  await name.clear();
-  await name.fill("Planner (renamed)");
-  await name.clear();
-  await name.fill("Planner");
-  // Record what the page's own Save does now: hidden, disabled or enabled.
-  const pageSave = page.getByTestId("agent-profile-save-button").query() as HTMLElement | null;
-  let pageSaveState = "enabled";
-  if (!pageSave) pageSaveState = "hidden";
-  else if (pageSave.getAttribute("aria-disabled") === "true") pageSaveState = "disabled";
-  console.log(`page Save after a change and back: ${pageSaveState}`);
-  if (pageSaveState === "enabled") {
-    pageSave!.focus();
-    await userEvent.keyboard("{Enter}");
-    await expect.element(page.getByTestId("agent-profile-page")).not.toBeInTheDocument();
-  }
-  // Nothing to save on the profile either, and nothing was written.
-  if (pageSaveState === "enabled") {
-    await expect.element(page.getByTestId("profile-library-save")).toBeDisabled();
-  }
+  const notes = page.getByRole("textbox", { name: "When to use" });
+  await notes.fill("Temporary notes");
+  await notes.fill(before.notes ?? "");
+  await expect.element(page.getByTestId("profile-library-save")).toBeDisabled();
   expect(fake.saves).toBe(0);
   expect(JSON.stringify(stored().profiles[0])).toBe(JSON.stringify(before));
 });

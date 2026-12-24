@@ -45,7 +45,7 @@ export const styles = StyleSheet.create((theme) => ({
   cardOn: {
     borderColor: theme.colors.accent,
   },
-  cardHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  cardHoverable: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   cardHead: {
     flexDirection: "row",
     alignItems: "center",
@@ -81,7 +81,7 @@ export const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[2],
     paddingHorizontal: theme.spacing[3],
   },
-  insetHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  insetHoverable: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   programRow: {
     flexDirection: "row",
     alignItems: "center",

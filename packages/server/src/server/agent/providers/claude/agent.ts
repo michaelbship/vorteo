@@ -15,11 +15,16 @@ import {
   protectAcceptanceNativeSession,
 } from "../../private-acceptance-workspace.js";
 import {
+  replaceSessionSkillSnapshot,
   sessionSkillSnapshot,
   verifySkillSnapshot,
 } from "../../../orchestration-skills/internal/policy.js";
+import type { SkillSnapshot } from "@getpaseo/protocol/skill-library";
+import { linkDaemonSkillsIntoClaudeAccount } from "../../../orchestration-skills/internal/account-links.js";
 import { ClaudeSetupTokenLoginSession } from "./setup-token-login.js";
 import { ClaudeLoginSession } from "./login.js";
+import { assertImportHoldMode, ImportHoldError, importedFromFolder } from "../../import-hold.js";
+import { isFolderImportFirstLine } from "../../host-source/claude-transcript-rebuild.js";
 import { CLAUDE_SIGN_IN_ENV, claudeSignInMode } from "./sign-in-mode.js";
 import {
   claudeGatewayEnvironment,
@@ -53,7 +58,9 @@ import {
   verifyFactoryReviewInit,
 } from "./factory-review.js";
 import { validateProviderOptions } from "../../provider-options.js";
+import { hasInternalPaseoMcpServer } from "../../runtime-mcp-config.js";
 import { usageLimitStopRowText } from "../../quota-error.js";
+import { SIGN_IN_REQUIRED_CODE } from "../../sign-in/signed-out-accounts.js";
 import type { ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -65,7 +72,6 @@ import {
   type AgentDefinition,
   type CanUseTool,
   type McpServerConfig as ClaudeSdkMcpServerConfig,
-  type ModelInfo,
   type PermissionMode,
   type PermissionResult,
   type PermissionUpdate,
@@ -101,17 +107,22 @@ import {
 import {
   CLAUDE_DISABLED_THINKING_OPTION_ID,
   CLAUDE_ULTRACODE_THINKING_OPTION_ID,
-  getClaudeCliUpdate,
-  claudeCodeVersionAtLeast,
-  claudeModelCliRequirement,
   parseClaudeCodeVersion,
   resolveClaudeDisabledThinkingForModel,
 } from "./model-manifest.js";
+import {
+  type ClaudeAdvertisedModel,
+  getCachedDiscoveredClaudeModels,
+  loadClaudeDiscoveryCache,
+  recordObservedClaudeContextWindow,
+} from "./discovery-cache.js";
 import { expandTilde } from "../../../../utils/path.js";
 import { parsePartialJsonObject } from "./partial-json.js";
 import { withClaudeReplayHistory, type ClaudeReplayHistory } from "./transcript-history.js";
 import { ClaudeSidechainTracker } from "./sidechain-tracker.js";
 import { readClaudeSubagentHandback } from "./subagent-handback.js";
+// Keep profile delegation restrictions when adding provider-specific tool denials.
+import { claudeHelperDenials } from "../../program-helpers.js";
 import { ClaudeTaskState } from "./task-state.js";
 import {
   ClaudeTaskProtocolSource,
@@ -149,6 +160,7 @@ import {
   settleClaudeIdleRenewals,
 } from "./model-discovery.js";
 import { claudeQuery, type ClaudeOptions, type ClaudeQueryFactory } from "./query.js";
+import { PromptSnapshotArgProbe, withoutPromptSnapshot } from "./prompt-snapshot.js";
 import {
   findSteeredMessageParent,
   realClaudeRewindSdk,
@@ -211,6 +223,7 @@ import {
   type ImportableProviderSession,
   type ImportProviderSessionContext,
   type ImportProviderSessionInput,
+  type ImportHoldLifted,
   type ListImportableSessionsOptions,
   type NativeSessionLocation,
   type McpServerConfig,
@@ -560,12 +573,16 @@ export function applyToolLessClaudeOptions(options: ClaudeOptions): ClaudeOption
 }
 
 /** A provider command that adds CLI arguments could re-enable tools, so a tool-less launch refuses it. */
-function assertToolLessClaudeCommand(runtimeSettings: ProviderRuntimeSettings | undefined): void {
+function claudeCommandAddsArguments(runtimeSettings: ProviderRuntimeSettings | undefined): boolean {
   const command = runtimeSettings?.command;
-  const addsArguments =
+  return (
     (command?.mode === "append" && (command.args?.length ?? 0) > 0) ||
-    (command?.mode === "replace" && command.argv.length > 1);
-  if (addsArguments) {
+    (command?.mode === "replace" && command.argv.length > 1)
+  );
+}
+
+function assertToolLessClaudeCommand(runtimeSettings: ProviderRuntimeSettings | undefined): void {
+  if (claudeCommandAddsArguments(runtimeSettings)) {
     throw new Error(
       "A thread without tools cannot run on a Claude provider whose command adds arguments.",
     );
@@ -648,6 +665,8 @@ interface ClaudeAgentClientOptions {
   resolveVersion?: (signal?: AbortSignal) => Promise<string>;
   /** Claude Code's version for the executable one launch uses; null when it cannot be told. */
   resolveBinaryVersion?: (executable: string) => Promise<string | null>;
+  /** Whether the executable one launch uses accepts the argument that turns its prompt record off. */
+  binaryAcceptsPromptSnapshotArg?: (executable: string) => Promise<boolean>;
   rewindSdk?: ClaudeRewindSdk;
   /** A model gateway account: its key comes only from the host key store. */
   gateway?: ClaudeGatewayAccount;
@@ -671,6 +690,7 @@ interface ClaudeAgentSessionOptions {
   queryFactory?: ClaudeQueryFactory;
   resolveBinary: () => Promise<string>;
   resolveBinaryVersion: (executable: string) => Promise<string | null>;
+  binaryAcceptsPromptSnapshotArg: (executable: string) => Promise<boolean>;
   rewindSdk?: ClaudeRewindSdk;
   /** A model gateway account: its key comes only from the host key store. */
   gateway?: ClaudeGatewayAccount;
@@ -1008,6 +1028,22 @@ function splitClaudeToolResultImages(content: unknown): {
     return block;
   });
   return { images, text };
+}
+
+/** Whether a transcript's first line is a folder import's mark. A missing file is not. */
+async function startsAsFolderImportCopy(transcript: string): Promise<boolean> {
+  let handle: Awaited<ReturnType<typeof promises.open>> | null = null;
+  try {
+    handle = await promises.open(transcript, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    const buffer = Buffer.alloc(4096);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    const first = buffer.subarray(0, bytesRead).toString("utf8").split("\n", 1)[0] ?? "";
+    return isFolderImportFirstLine(first);
+  } catch {
+    return false;
+  } finally {
+    await handle?.close();
+  }
 }
 
 function normalizeClaudeTranscriptText(value: unknown): string | null {
@@ -1913,6 +1949,8 @@ export class ClaudeAgentClient implements AgentClient {
   private readonly discoverModels: typeof discoverClaudeModels;
   readonly provider = "claude" as const;
   readonly capabilities = CLAUDE_CAPABILITIES;
+  /** Every query appends the instructions from the session's config; the transcript holds none. */
+  readonly resumeAppliesInstructions = true;
 
   private readonly defaults?: { agents?: Record<string, AgentDefinition> };
   private readonly logger: Logger;
@@ -1923,6 +1961,8 @@ export class ClaudeAgentClient implements AgentClient {
   private readonly resolveBinary: () => Promise<string>;
   private readonly resolveVersion: (signal?: AbortSignal) => Promise<string>;
   private readonly resolveBinaryVersion: (executable: string) => Promise<string | null>;
+  private readonly binaryAcceptsPromptSnapshotArg: (executable: string) => Promise<boolean>;
+  private readonly promptSnapshotProbe = new PromptSnapshotArgProbe();
   private readonly rewindSdk: ClaudeRewindSdk;
   private readonly gateway?: ClaudeGatewayAccount;
   private readonly scheduleImportDescriptors = createImportDescriptorScheduler(
@@ -1950,8 +1990,15 @@ export class ClaudeAgentClient implements AgentClient {
     this.resolveBinaryVersion =
       options.resolveBinaryVersion ??
       ((executable) => claudeExecutableVersion(executable, this.runtimeSettings));
+    this.binaryAcceptsPromptSnapshotArg =
+      options.binaryAcceptsPromptSnapshotArg ??
+      ((executable) =>
+        this.promptSnapshotProbe.accepts(executable, { runtimeSettings: this.runtimeSettings }));
     this.rewindSdk = options.rewindSdk ?? realClaudeRewindSdk;
     this.gateway = options.gateway;
+    if (this.paseoHome) {
+      void loadClaudeDiscoveryCache(this.paseoHome);
+    }
   }
 
   resolveConfiguredModel(model: AgentModelDefinition): AgentModelDefinition {
@@ -1975,6 +2022,7 @@ export class ClaudeAgentClient implements AgentClient {
       queryFactory: this.queryFactory,
       resolveBinary: this.resolveBinary,
       resolveBinaryVersion: this.resolveBinaryVersion,
+      binaryAcceptsPromptSnapshotArg: this.binaryAcceptsPromptSnapshotArg,
       rewindSdk: this.rewindSdk,
       autoAnswerSetting: this.autoAnswerSetting,
       gateway: this.gateway,
@@ -2014,6 +2062,7 @@ export class ClaudeAgentClient implements AgentClient {
       queryFactory: this.queryFactory,
       resolveBinary: this.resolveBinary,
       resolveBinaryVersion: this.resolveBinaryVersion,
+      binaryAcceptsPromptSnapshotArg: this.binaryAcceptsPromptSnapshotArg,
       rewindSdk: this.rewindSdk,
       autoAnswerSetting: this.autoAnswerSetting,
       gateway: this.gateway,
@@ -2063,14 +2112,20 @@ export class ClaudeAgentClient implements AgentClient {
     }
     signal.throwIfAborted();
     const env = this.buildProviderEnv();
-    let discoveredModelIds = new Set<string>();
-    let advertisedModels: ModelInfo[] = [];
+    const discoveryAccountKey = JSON.stringify([
+      claudeConfigDir(env),
+      claudeSignInMode(env),
+      env.ANTHROPIC_BASE_URL ?? "",
+      this.runtimeSettings?.command ?? null,
+    ]);
+    let advertisedModels: ClaudeAdvertisedModel[] = [];
     try {
       advertisedModels = await runProviderRefreshActivity(context, "models", () =>
         this.discoverModels({
           resolveBinary: this.resolveBinary,
           runtimeSettings: this.runtimeSettings,
           env,
+          paseoHome: this.paseoHome,
           signal,
           force,
           lifetime: this.shutdownController.signal,
@@ -2081,33 +2136,31 @@ export class ClaudeAgentClient implements AgentClient {
           },
         }),
       );
-      discoveredModelIds = new Set(
-        advertisedModels
-          .map((model) => normalizeClaudeRuntimeModelId(model.resolvedModel ?? model.value))
-          .filter((id): id is string => id !== null),
-      );
     } catch (error) {
       signal.throwIfAborted();
-      this.logger.warn(
-        { err: error },
-        "Claude model discovery failed; omitting discovery-required models",
-      );
+      const cached = await getCachedDiscoveredClaudeModels(discoveryAccountKey, this.paseoHome);
+      if (cached) {
+        advertisedModels = cached;
+        this.logger.warn(
+          { err: error, cachedCount: cached.length },
+          "Claude model discovery failed; serving persisted catalog cache",
+        );
+      } else {
+        this.logger.warn(
+          { err: error },
+          "Claude model discovery failed with no cached catalog available",
+        );
+      }
     }
     signal.throwIfAborted();
     const models = await runProviderRefreshActivity(context, "settings", () =>
-      getClaudeModelsWithSettings(
-        this.logger,
-        claudeConfigDir(env),
-        claudeCodeVersion,
-        discoveredModelIds,
-        advertisedModels,
-      ),
+      getClaudeModelsWithSettings(this.logger, claudeConfigDir(env), advertisedModels),
     );
     signal.throwIfAborted();
     const modeCatalog = claudeModeCatalog(env);
+    void claudeCodeVersion;
     return {
       models,
-      cliUpdate: getClaudeCliUpdate(claudeCodeVersion),
       ...modeCatalog,
     };
   }
@@ -2214,6 +2267,19 @@ export class ClaudeAgentClient implements AgentClient {
   async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
     const configDir = claudeConfigDir(this.buildProviderEnv(context.launchContext?.env));
     await this.assertPublicHistory(input, context.launchContext?.env);
+    // A copy a folder import wrote comes in only held, even when a run stopped before it did.
+    if (!context.storedConfig.importHold) {
+      const transcript = await claudeTranscriptPath({
+        cwd: input.cwd,
+        sessionId: input.providerHandleId,
+        configDir,
+      });
+      if (await startsAsFolderImportCopy(transcript)) {
+        throw new Error(
+          "This conversation was copied in by a folder import; bring it in again from that folder, where it comes in held.",
+        );
+      }
+    }
     // Carry a /rename onto the imported agent without leaking the import preview.
     const renamedTitle = await readClaudeRenamedSessionTitle({
       cwd: input.cwd,
@@ -2603,6 +2669,9 @@ export async function resolveClaudeBinary(
   );
 }
 
+// Executables already reported as launching without the prompt-record argument.
+const executablesWithoutPromptSnapshotArg = new Set<string>();
+
 /**
  * Claude Code's version for one executable, which may differ from the one the catalog probed:
  * a session host or a provider command can launch another installation. Null when it cannot be
@@ -2630,27 +2699,6 @@ export async function claudeExecutableVersion(
     ? parseClaudeCodeVersion(output)
     : null;
   return parsed ? parsed.join(".") : null;
-}
-
-/**
- * Refuses a launch before the CLI starts when its executable is too old for the requested model.
- * The catalog gates on the version its own probe saw, which another process or a shared profile
- * can bypass; the CLI would otherwise fail the first turn with an unrecognized-model API error.
- */
-async function assertClaudeModelRunsOn(
-  model: string | undefined,
-  executable: string,
-  resolveVersion: (executable: string) => Promise<string | null>,
-): Promise<void> {
-  const requirement = claudeModelCliRequirement(model);
-  if (!requirement) return;
-  const version = await resolveVersion(executable);
-  if (!version || claudeCodeVersionAtLeast(version, requirement.minimumVersion)) return;
-  throw new Error(
-    `${requirement.label} needs Claude Code ${requirement.minimumVersion} or newer, but this ` +
-      `agent would launch Claude Code ${version} from ${executable}. Update that installation ` +
-      "(claude update, or brew upgrade --cask claude-code for Homebrew) or choose another model.",
-  );
 }
 
 export interface ClaudeCliSelection {
@@ -3053,7 +3101,7 @@ class ClaudeAgentSession implements AgentSession {
   private readonly queryFactory?: ClaudeQueryFactory;
   private readonly autoAnswerSetting?: AutoAnswerSetting;
   private readonly resolveBinary: () => Promise<string>;
-  private readonly resolveBinaryVersion: (executable: string) => Promise<string | null>;
+  private readonly binaryAcceptsPromptSnapshotArg: (executable: string) => Promise<boolean>;
   private query: Query | null = null;
   private reviewHandshake: Promise<void> | null = null;
   private readonly runtimeSafety = new ClaudeRuntimeSafety();
@@ -3165,6 +3213,8 @@ class ClaudeAgentSession implements AgentSession {
   >();
   private queryPumpPromise: Promise<void> | null = null;
   private queryRestartNeeded = false;
+  /** Skills changed; the CLI restarts at a turn start where that loses no background work. */
+  private skillRestartPending = false;
   private querySkillSnapshot: ReturnType<typeof sessionSkillSnapshot>;
   private queryCredentialDigest: string | null = null;
   private pendingInterruptAbort = false;
@@ -3179,6 +3229,8 @@ class ClaudeAgentSession implements AgentSession {
   private activeTurnToolCalls = 0;
   /** Set when Claude rejects this turn for a usage limit; consumed by the turn's result. */
   private activeTurnUsageLimit: (UsageLimitReport & { stopped?: boolean }) | null = null;
+  /** Claude Code tagged a reply in the active turn as an authentication failure. */
+  private activeTurnSignInRejected = false;
   /**
    * The reply Claude Code writes when a turn stops on an API error ("You've hit your session
    * limit", "API Error: 529 ..."), held back until the result says whether the turn failed: a
@@ -3209,7 +3261,7 @@ class ClaudeAgentSession implements AgentSession {
     this.queryFactory = options.queryFactory;
     this.autoAnswerSetting = options.autoAnswerSetting;
     this.resolveBinary = options.resolveBinary;
-    this.resolveBinaryVersion = options.resolveBinaryVersion;
+    this.binaryAcceptsPromptSnapshotArg = options.binaryAcceptsPromptSnapshotArg;
     this.gateway = options.gateway;
     this.rewindSdk = options.rewindSdk ?? realClaudeRewindSdk;
     this.contextUsage = new ClaudeContextUsageState(
@@ -3240,12 +3292,21 @@ class ClaudeAgentSession implements AgentSession {
     this.currentMode = isPermissionMode(config.modeId) ? config.modeId : "default";
     if (config.factoryReviewHead && this.currentMode !== "plan")
       throw new Error("The Factory Reviewer must start in Claude plan mode.");
+    // A held thread always starts in the mode it was brought in with, whatever is stored or passed.
+    if (config.importHold && isPermissionMode(config.importHold.modeId)) {
+      this.currentMode = config.importHold.modeId;
+    }
     if (config.toolAccess === "none" && !TOOL_LESS_PERMISSION_MODES.has(this.currentMode)) {
       this.currentMode = "default";
     }
     if (this.currentMode !== "plan") {
       this.planResumeMode = this.currentMode;
     }
+  }
+
+  liftImportHold(lifted: ImportHoldLifted): void {
+    delete this.config.importHold;
+    this.config.importHoldLifted = lifted;
   }
 
   get id(): string | null {
@@ -3335,10 +3396,7 @@ class ClaudeAgentSession implements AgentSession {
       throw new Error("A foreground turn is already active");
     }
 
-    await this.verifySessionSkills();
-    if (this.query && sessionSkillSnapshot(this.config) !== this.querySkillSnapshot) {
-      this.queryRestartNeeded = true;
-    }
+    await this.prepareSkillsForTurn();
     const slashCommand = this.resolveSlashCommandInvocation(prompt);
     if (this.config.factoryReviewHead) {
       if (slashCommand) throw new Error("The Factory Reviewer cannot use slash commands.");
@@ -3366,6 +3424,7 @@ class ClaudeAgentSession implements AgentSession {
     this.activeTurnHasAssistantText = false;
     this.activeTurnToolCalls = 0;
     this.activeTurnUsageLimit = null;
+    this.activeTurnSignInRejected = false;
     this.withheldErrorReply = [];
     this.contextUsage.beginTurn();
     this.transitionTurnState("foreground", "foreground turn started");
@@ -3558,6 +3617,8 @@ class ClaudeAgentSession implements AgentSession {
     const normalized = isPermissionMode(modeId) ? modeId : "default";
     if (this.config.factoryReviewHead && normalized !== "plan")
       throw new Error("The Factory Reviewer cannot leave Claude plan mode.");
+    // Covers the provider's own mode changes too, such as approving a plan switching modes.
+    assertImportHoldMode(this.config, normalized);
     if (this.config.toolAccess === "none" && !TOOL_LESS_PERMISSION_MODES.has(normalized)) {
       throw new Error(`A thread without tools cannot use the '${modeId}' mode.`);
     }
@@ -3680,6 +3741,45 @@ class ClaudeAgentSession implements AgentSession {
 
   private chromeIntegrationEnabled(): boolean {
     return this.config.featureValues?.[CLAUDE_CHROME_FEATURE_ID] === true;
+  }
+
+  /**
+   * Claude reads its skill folders and the skill allow-list, which the SDK passes as `Skill(name)`
+   * launch rules, when its CLI starts. Changed skills therefore take effect in a new CLI process
+   * with the same session ID, like the Chrome flag. The refreshed selection is checked from the
+   * next turn on; the process restarts at the first turn start that stops no background work.
+   */
+  async refreshSkills(selection: SkillSnapshot | null): Promise<void> {
+    this.assertOpen();
+    if (this.config.toolAccess === "none") return;
+    if (selection) replaceSessionSkillSnapshot(this.config, selection);
+    this.skillRestartPending = true;
+  }
+
+  private async prepareSkillsForTurn(): Promise<void> {
+    const beforeVerify = sessionSkillSnapshot(this.config);
+    await this.verifySessionSkills();
+    const afterVerify = sessionSkillSnapshot(this.config);
+    if (
+      this.query &&
+      afterVerify !== this.querySkillSnapshot &&
+      (afterVerify !== beforeVerify || !this.skillRestartPending)
+    ) {
+      this.queryRestartNeeded = true;
+    }
+    await this.restartForChangedSkills();
+  }
+
+  private async restartForChangedSkills(): Promise<void> {
+    if (!this.skillRestartPending) return;
+    if (!this.query) {
+      // The next CLI starts with the current skills anyway.
+      this.skillRestartPending = false;
+      return;
+    }
+    if (!(await this.canStopRuntime())) return;
+    this.skillRestartPending = false;
+    this.queryRestartNeeded = true;
   }
 
   private applyChromeLaunchArg(options: ClaudeOptions): void {
@@ -4074,6 +4174,10 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async revertFiles(input: { messageId: string }): Promise<void> {
+    // Rewind checkpoints are never brought in, and a transcript names the paths a rewind writes.
+    if (importedFromFolder(this.config)) {
+      throw new ImportHoldError("Files cannot be rewound in a thread brought in from a folder.");
+    }
     await this.ensureHistoryReady();
     const messageId = await this.resolveClaudeMessageId(input.messageId);
     await revertClaudeFiles({
@@ -4211,6 +4315,10 @@ class ClaudeAgentSession implements AgentSession {
     deletions?: number;
   }> {
     if (this.config.factoryReviewHead) throw new Error("The Factory Reviewer cannot rewind files.");
+    // Rewind checkpoints are never brought in, and a transcript names the paths a rewind writes.
+    if (importedFromFolder(this.config)) {
+      throw new ImportHoldError("Files cannot be rewound in a thread brought in from a folder.");
+    }
     try {
       const activeQuery = await this.ensureFreshQuery();
       return await activeQuery.rewindFiles(messageId, { dryRun: false });
@@ -4690,6 +4798,50 @@ class ClaudeAgentSession implements AgentSession {
     return { thinking: undefined, effort: undefined, ultracode: false };
   }
 
+  /**
+   * Uses Claude Code's preset system prompt and appends provider-agnostic agent prompts. An
+   * internal tool-less call, such as naming a thread, sends only its own prompt: the preset
+   * describes tools and project instructions it does not have.
+   */
+  private buildSystemPromptOption(appendedSystemPrompt: string): ClaudeOptions["systemPrompt"] {
+    if (this.isLeanInternalLaunch()) return this.config.systemPrompt ?? "";
+    return { type: "preset", preset: "claude_code", append: appendedSystemPrompt };
+  }
+
+  /**
+   * An internal call that asked for a lean launch, such as naming a thread. On a provider whose
+   * command adds arguments it takes the ordinary launch instead, as it did before lean calls.
+   */
+  private isLeanInternalLaunch(): boolean {
+    return (
+      this.config.internal === true &&
+      this.config.leanMetadata === true &&
+      !claudeCommandAddsArguments(this.runtimeSettings)
+    );
+  }
+
+  private applyToolAccess(base: ClaudeOptions): ClaudeOptions {
+    if (this.config.toolAccess === "none") {
+      assertToolLessClaudeCommand(this.runtimeSettings);
+      return applyToolLessClaudeOptions(base);
+    }
+    if (this.isLeanInternalLaunch()) return applyToolLessClaudeOptions(base);
+    if (this.config.internal && this.config.leanMetadata) this.logLeanFallbackOnce();
+    return base;
+  }
+
+  private leanFallbackLogged = false;
+
+  /** A lean call that takes the full launch costs as much as before lean calls; say so once. */
+  private logLeanFallbackOnce(): void {
+    if (this.leanFallbackLogged) return;
+    this.leanFallbackLogged = true;
+    this.logger.info(
+      { title: this.config.title },
+      "Lean metadata call takes the full Claude launch because the provider command adds arguments",
+    );
+  }
+
   private buildAppendedSystemPrompt(): string {
     return (
       composeSystemPromptParts(this.config.systemPrompt, this.config.daemonAppendSystemPrompt) ?? ""
@@ -4811,6 +4963,28 @@ class ClaudeAgentSession implements AgentSession {
     this.protectedNativeIds.add(id);
   }
 
+  /**
+   * A thread on an account lists personal skills only from the account's Claude folder. Runs
+   * before every query start, including the draft session that reads an account's default skills,
+   * and skips chat-only (`toolAccess === "none"`) sessions.
+   */
+  private async linkDaemonSkills(): Promise<void> {
+    if (this.config.toolAccess === "none") return;
+    const configDir = claudeConfigDir(this.harnessEnvironment);
+    const createIfMissing = Boolean(
+      this.gateway?.folder && path.resolve(configDir) === path.resolve(this.gateway.folder),
+    );
+    try {
+      await linkDaemonSkillsIntoClaudeAccount(configDir, { createIfMissing });
+    } catch (error) {
+      // Like a missing built-in skill list: the thread still starts, without the daemon's skills.
+      this.logger.warn(
+        { err: error, configDir },
+        "Could not link the daemon's skills into the account's Claude folder",
+      );
+    }
+  }
+
   private verifySessionSkills(): Promise<string[] | undefined> {
     return verifySkillSnapshot(this.config, {
       claudeConfigDir: claudeConfigDir(this.harnessEnvironment),
@@ -4819,6 +4993,7 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private async buildOptions(permissionMode: PermissionMode): Promise<ClaudeOptions> {
+    await this.linkDaemonSkills();
     const selectedSkills = await this.verifySessionSkills();
     const { thinking, effort, ultracode } = this.resolveThinkingConfig();
     const appendedSystemPrompt = this.buildAppendedSystemPrompt();
@@ -4831,7 +5006,6 @@ class ClaudeAgentSession implements AgentSession {
     assertClaudeModeCanRun(permissionMode, sdkEnv);
 
     const claudeBinary = await this.resolveBinary();
-    await assertClaudeModelRunsOn(this.config.model, claudeBinary, this.resolveBinaryVersion);
     this.logger.debug(
       {
         claudeBinary,
@@ -4860,13 +5034,7 @@ class ClaudeAgentSession implements AgentSession {
       agents: this.defaults?.agents,
       canUseTool: this.handlePermissionRequest,
       pathToClaudeCodeExecutable: claudeBinary,
-      // Use Claude Code preset system prompt and load CLAUDE.md files
-      // Append provider-agnostic system prompts for agents.
-      systemPrompt: {
-        type: "preset",
-        preset: "claude_code",
-        append: appendedSystemPrompt,
-      },
+      systemPrompt: this.buildSystemPromptOption(appendedSystemPrompt),
       settingSources: CLAUDE_SETTING_SOURCES,
       stderr: (data: string) => {
         this.captureStderr(data);
@@ -4904,14 +5072,49 @@ class ClaudeAgentSession implements AgentSession {
     if (this.claudeSessionId && !this.pendingFreshSessionId) {
       base.resume = this.claudeSessionId;
     }
-    if (this.runtimeSettings?.disallowedTools?.length) {
-      base.disallowedTools = [
-        ...(base.disallowedTools ?? []),
-        ...this.runtimeSettings.disallowedTools,
-      ];
-    }
+    this.applyDisallowedTools(base);
     if (selectedSkills) base.skills = selectedSkills;
-    return this.restrictFactoryOptions(base, permissionMode, appendedSystemPrompt);
+    const restricted = await this.restrictFactoryOptions(
+      base,
+      permissionMode,
+      appendedSystemPrompt,
+    );
+    return this.renderPromptFromThisLaunch(restricted, claudeBinary);
+  }
+
+  /**
+   * Applied last, after the restrictions that drop launch arguments, so every kind of thread
+   * runs on the instructions this launch passes and not on those Claude Code recorded on the
+   * thread's first turn. An executable that does not know the argument launches unchanged.
+   */
+  private async renderPromptFromThisLaunch(
+    options: ClaudeOptions,
+    claudeBinary: string,
+  ): Promise<ClaudeOptions> {
+    if (await this.binaryAcceptsPromptSnapshotArg(claudeBinary)) {
+      return withoutPromptSnapshot(options);
+    }
+    if (!executablesWithoutPromptSnapshotArg.has(claudeBinary)) {
+      executablesWithoutPromptSnapshotArg.add(claudeBinary);
+      this.logger.info(
+        { claudeBinary },
+        "This Claude Code does not list --system-prompt-snapshot; if it records system prompts, a resumed thread keeps the instructions from its first turn",
+      );
+    }
+    return options;
+  }
+
+  private applyDisallowedTools(base: ClaudeOptions): void {
+    const extra = [
+      ...(this.runtimeSettings?.disallowedTools ?? []),
+      ...claudeHelperDenials(this.config),
+    ];
+    if (hasInternalPaseoMcpServer(this.config)) {
+      extra.push("AskUserQuestion");
+    }
+    if (extra.length > 0) {
+      base.disallowedTools = [...new Set([...(base.disallowedTools ?? []), ...extra])];
+    }
   }
 
   private async restrictFactoryOptions(
@@ -4926,11 +5129,7 @@ class ClaudeAgentSession implements AgentSession {
       await verifyFactoryReviewCheckout(this.config.cwd, this.config.factoryReviewHead);
       return factoryReviewOptions(base, appendedSystemPrompt);
     }
-    if (this.config.toolAccess === "none") {
-      assertToolLessClaudeCommand(this.runtimeSettings);
-      return applyToolLessClaudeOptions(base);
-    }
-    return base;
+    return this.applyToolAccess(base);
   }
 
   private async buildSettingsOptions(
@@ -5112,6 +5311,12 @@ class ClaudeAgentSession implements AgentSession {
    * no stop, so they leave the turn alone.
    */
   private observeUsageLimit(message: SDKMessage): void {
+    // Claude Code reports a dead or rejected sign-in as a synthetic reply with this tag. The tag
+    // is the evidence; the reply's wording is never matched.
+    if (message.type === "assistant" && message.error === "authentication_failed") {
+      this.activeTurnSignInRejected = true;
+      return;
+    }
     if (message.type === "assistant" && message.error === "rate_limit") {
       this.activeTurnUsageLimit = { ...this.activeTurnUsageLimit, stopped: true };
       return;
@@ -5166,6 +5371,18 @@ class ClaudeAgentSession implements AgentSession {
       },
     });
     return true;
+  }
+
+  /**
+   * A failed turn whose sign-in Claude Code rejected carries the sign-in code, so the daemon
+   * holds the account instead of sending it the next queued message.
+   */
+  private buildResultFailedEvent(
+    errorMessage: string,
+    signInRejected: boolean,
+  ): Extract<AgentStreamEvent, { type: "turn_failed" }> {
+    const failure = this.buildTurnFailedEvent(errorMessage);
+    return signInRejected ? { ...failure, code: SIGN_IN_REQUIRED_CODE } : failure;
   }
 
   private buildTurnFailedEvent(
@@ -5341,6 +5558,7 @@ class ClaudeAgentSession implements AgentSession {
     this.activeTurnHasAssistantText = false;
     this.activeTurnToolCalls = 0;
     this.activeTurnUsageLimit = null;
+    this.activeTurnSignInRejected = false;
     this.contextUsage.beginTurn();
     this.notifySubscribers({ type: "turn_started", provider: "claude" });
     this.syncTurnState("autonomous turn started");
@@ -6366,6 +6584,8 @@ class ClaudeAgentSession implements AgentSession {
     events: AgentStreamEvent[],
   ): void {
     const usage = this.convertUsage(message);
+    const signInRejected = this.activeTurnSignInRejected;
+    this.activeTurnSignInRejected = false;
     if (this.appendUsageLimitStop(message, events, usage)) return;
     // Claude Code reports a turn that stopped on an API error (a usage limit, an overloaded or
     // rejected request) as `success` with `is_error`, carrying the error text in `result`.
@@ -6379,7 +6599,12 @@ class ClaudeAgentSession implements AgentSession {
         .trim();
       if (usage) events.push({ type: "usage_updated", provider: "claude", usage });
       events.push(...this.sidechainTracker.finishAll("failed"));
-      events.push(this.buildTurnFailedEvent(resultText || withheldText || "Claude run failed"));
+      events.push(
+        this.buildResultFailedEvent(
+          resultText || withheldText || "Claude run failed",
+          signInRejected,
+        ),
+      );
       return;
     }
     const releasedErrorReply = this.withheldErrorReply.length > 0;
@@ -6418,7 +6643,7 @@ class ClaudeAgentSession implements AgentSession {
         : "Claude run failed";
     if (usage) events.push({ type: "usage_updated", provider: "claude", usage });
     events.push(...this.sidechainTracker.finishAll("failed"));
-    events.push(this.buildTurnFailedEvent(errorMessage));
+    events.push(this.buildResultFailedEvent(errorMessage, signInRejected));
   }
 
   private releaseWithheldErrorReply(events: AgentStreamEvent[]): void {
@@ -6585,7 +6810,12 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private convertUsage(message: SDKResultMessage): AgentUsage | undefined {
-    return this.contextUsage.buildResultUsage(message, this.lastRuntimeModel ?? this.config.model);
+    const modelId = this.lastRuntimeModel ?? this.config.model;
+    const usage = this.contextUsage.buildResultUsage(message, modelId);
+    if (usage?.contextWindowMaxTokens !== undefined) {
+      recordObservedClaudeContextWindow(modelId, usage.contextWindowMaxTokens, this.paseoHome);
+    }
+    return usage;
   }
 
   private handlePermissionRequest: CanUseTool = async (
@@ -6593,6 +6823,13 @@ class ClaudeAgentSession implements AgentSession {
     input,
     options,
   ): Promise<PermissionResult> => {
+    if (toolName === "AskUserQuestion" && hasInternalPaseoMcpServer(this.config)) {
+      return {
+        behavior: "deny",
+        message:
+          "Use the Paseo update_questions MCP tool instead of AskUserQuestion so your question appears in Open questions.",
+      };
+    }
     const requestId = `permission-${randomUUID()}`;
     const kind = resolvePermissionKind(toolName, input);
     const requestInput = normalizeClaudeAskUserQuestionRequestInput(toolName, input);

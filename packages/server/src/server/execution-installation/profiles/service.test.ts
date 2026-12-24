@@ -11,6 +11,7 @@ import {
   normalizeLegacyProfileValues,
 } from "./migration.js";
 import { expect, test } from "vitest";
+import type { SharedProviderPreferences } from "@getpaseo/protocol/messages";
 import {
   MutableDaemonConfigSchema,
   type MutableDaemonConfigPatch,
@@ -23,7 +24,10 @@ import {
 } from "./service.js";
 import { ProfileSaveRefused, ProfileSharingConflict, mergeProfileEdits } from "./merge.js";
 import { planProviderPreferencesMigration } from "../../agent/provider-preferences/migration.js";
-import { validateProviderPreferences } from "../../agent/provider-preferences/validation.js";
+import {
+  validateProviderPreferences,
+  brokenWorkerLinkKeys,
+} from "../../agent/provider-preferences/validation.js";
 
 class Environment implements ProfileEnvironment {
   readyProviders: string[] = [];
@@ -1311,7 +1315,7 @@ test("team edits require the Host, ignore legacy Dev capabilities, and survive a
   expect(clearedProjection?.workerProfileId).toBe("");
 });
 
-test("an explicit worker account cannot fall back to another account when unavailable", async () => {
+test("a saved worker account is kept but ignored at launch: helpers follow the account order", async () => {
   const { service, host, container } = fixture();
   host.workerAccounts = true;
   container.workerAccounts = true;
@@ -1338,15 +1342,17 @@ test("an explicit worker account cannot fall back to another account when unavai
   );
   await service.patch({ expectedRevision: snapshot.revision, providers });
   await service.synchronize();
+  expect(service.snapshot()!.providers.codex.workflows.at(-1)?.workerAccount).toBe(
+    "installation-account/chosen-account",
+  );
   host.config.providers.chosen.enabled = false;
-  expect(() =>
-    resolveProfileLaunch(
-      { provider: "other", cwd: "/work", profileId: "shared-profile/codex/team" },
-      [],
-      0,
-      host.config,
-    ),
-  ).toThrow("worker account is unavailable");
+  const launch = resolveProfileLaunch(
+    { provider: "other", cwd: "/work", profileId: "shared-profile/codex/team" },
+    [],
+    0,
+    host.config,
+  );
+  expect(launch.profileLaunch?.worker?.provider).not.toBe("chosen");
 });
 
 test("requires the Host to support uncapped profiles before canonical save without blocking on legacy Dev", async () => {
@@ -1482,5 +1488,77 @@ test("provisions ready providers once, preserves profiles and remembers deleted 
   expect(restarted.snapshot()?.providers.muse.workflows).toHaveLength(1);
   expect(container.config.sharedProviderPreferences?.providers).toEqual(
     restarted.snapshot()?.providers,
+  );
+});
+
+test("a worker that inherits its provider's default model stays valid once the profile list is read", () => {
+  // The list entry leaves an inherited model unset; it must not hide the resolved definition.
+  interface Worker {
+    model?: string;
+    team?: boolean;
+  }
+  const libraryProfiles = [
+    {
+      id: "shared-profile/pi/local-fast",
+      name: "Local",
+      provider: "pi",
+      models: [{ provider: "pi" }],
+    },
+  ];
+  const saved = (worker: Worker) => ({
+    preferences: {
+      version: 1,
+      revision: 1,
+      legacyProfiles: {},
+      providers: {
+        codex: {
+          defaults: {},
+          preferredModels: [],
+          preferredThinkingOptions: [],
+          defaultWorkflowId: "lead",
+          workflows: [
+            {
+              id: "lead",
+              name: "Lead",
+              provider: "codex",
+              model: "astra",
+              workerProfileId: "shared-workflow/pi/local-fast",
+            },
+          ],
+        },
+        pi: {
+          defaults: worker.model ? { model: worker.model } : {},
+          preferredModels: [],
+          preferredThinkingOptions: [],
+          defaultWorkflowId: "local-fast",
+          workflows: [
+            {
+              id: "local-fast",
+              name: "Local",
+              provider: "pi",
+              ...(worker.team ? { workerProfileId: "shared-workflow/codex/lead" } : {}),
+            },
+          ],
+        },
+      },
+    } satisfies SharedProviderPreferences,
+    providers: {},
+    legacyProfiles: [],
+    libraryProfiles,
+  });
+  const check = (now: Worker, before?: Worker) =>
+    validateProviderPreferences({
+      ...saved(now),
+      ...(before ? { alreadyBrokenWorkerLinks: brokenWorkerLinkKeys(saved(before)) } : {}),
+    });
+  const refusal = "Choose an existing worker with an explicit model";
+  expect(() => check({ model: "local/qwen" })).not.toThrow();
+  expect(() => check({})).toThrow(refusal);
+  // A link that was already broken is left alone, so other profiles can still be saved.
+  expect(() => check({}, {})).not.toThrow();
+  // A save that breaks a working link is still refused: the worker loses its model, or gains a team.
+  expect(() => check({}, { model: "local/qwen" })).toThrow(refusal);
+  expect(() => check({ model: "local/qwen", team: true }, { model: "local/qwen" })).toThrow(
+    refusal,
   );
 });

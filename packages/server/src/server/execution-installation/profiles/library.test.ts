@@ -1,3 +1,9 @@
+import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
+import {
+  ProfileDeleteImpactSchema,
+  InstallationProfilesSnapshotSchema,
+  InstallationProfileLibraryPatchSchema,
+} from "@getpaseo/protocol/execution-installation";
 import { describe, expect, test } from "vitest";
 import {
   profileModelSelection,
@@ -12,9 +18,12 @@ import { profileModelsForRoute } from "../../agent/account-order/profile-route.j
 import { PersistedConfigSchema } from "../../persisted-config.js";
 import { ProfileLibraryInvalid, ProfileListNotSaved, ProfileSaveUnfinished } from "./library.js";
 import { ProfileSharingConflict } from "./merge.js";
+import { profileDigest } from "./unlink.js";
 import { readInstallationProfileConfig, type InstallationProfileReader } from "./admission.js";
 import {
   InstallationProfiles,
+  ProfileRecoverySchema,
+  type ProfileRecovery,
   type PendingProfileLibrary,
   type ProfileEnvironment,
   type ProfileSharingJournal,
@@ -344,18 +353,189 @@ describe("saving the list from a client that reads it", () => {
     ]);
   });
 
-  test("refuses a profile older readers could not launch", async () => {
+  test("moves a profile wholly off its original provider, preserves default & alias launches, and still blocks deletion", async () => {
     const journal = new Journal();
     const service = restart(journal);
     const library = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
     library.profiles[0] = withProfileModels(library.profiles[0], [
+      { provider: "codex", model: "gpt-6.2-sol", modeId: "auto" },
+    ]);
+    const revision = journal.state.revision;
+    const saved = await service.patchLibrary({ expectedRevision: revision, library });
+    expect(saved.revision).toBe(revision + 1);
+    // Legacy Claude group drops Planner because older readers cannot run a Codex model under Claude.
+    expect(journal.state.providers.claude.workflows.map((w) => w.id)).toEqual(["fast-worker"]);
+    expect(journal.state.providers.claude.defaultWorkflowId).toBe("fast-worker");
+
+    // Library retains Planner with its moved Codex model and keeps it as overall default across restarts.
+    const reloaded = restart(journal).ownerProfileLibrary();
+    const moved = reloaded?.profiles.find((p) => p.id === "shared-profile/claude/planner");
+    expect(moved && profileModels(moved)).toEqual([
+      { provider: "codex", model: "gpt-6.2-sol", modeId: "auto" },
+    ]);
+    expect(reloaded?.defaultProfileId).toBe("shared-profile/claude/planner");
+
+    // An older app editing another provider does not drop or clobber the moved library-only profile.
+    const olderGroups = structuredClone(journal.state.providers);
+    olderGroups.codex.workflows[0].name = "Coder 2";
+    await service.patch({ expectedRevision: journal.state.revision, providers: olderGroups });
+    expect(
+      service.ownerProfileLibrary()?.profiles.find((p) => p.id === "shared-profile/claude/planner"),
+    ).toBeDefined();
+    expect(service.ownerProfileLibrary()?.defaultProfileId).toBe("shared-profile/claude/planner");
+
+    // Daemon launches the moved profile by canonical ID and by its legacy alias on Codex, and refuses Claude.
+    const admitted = {
+      mcp: { injectIntoAgents: false },
+      providers: {
+        "codex-work": { extends: "codex" },
+        "claude-work": { extends: "claude" },
+      },
+      sharedProviderPreferences: service.admission("host"),
+      profileLibrary: service.profileLibrary("host"),
+    };
+    for (const profileId of ["shared-profile/claude/planner", "planner-on-work-account"]) {
+      const resolved = resolveProfileLaunch(
+        { provider: "codex-work", profileId, cwd: "/work" },
+        [],
+        0,
+        admitted as never,
+        "host",
+      );
+      expect(resolved.model).toBe("gpt-6.2-sol");
+      expect(resolved.modeId).toBe("auto");
+    }
+    expect(() =>
+      resolveProfileLaunch(
+        { provider: "claude-work", profileId: "shared-profile/claude/planner", cwd: "/work" },
+        [],
+        0,
+        admitted as never,
+        "host",
+      ),
+    ).toThrow("The selected workflow belongs to another account.");
+
+    // Deleting the moved profile is still refused while legacy profile id `planner-on-work-account` needs it.
+    const withoutPlanner = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    withoutPlanner.profiles = withoutPlanner.profiles.filter(
+      (p) => p.id !== "shared-profile/claude/planner",
+    );
+    withoutPlanner.defaultProfileId = "shared-profile/claude/fast-worker";
+    await expect(
+      service.patchLibrary({ expectedRevision: journal.state.revision, library: withoutPlanner }),
+    ).rejects.toMatchObject({ code: "profile_sharing_refused" });
+
+    // Adding a Claude model back re-projects Planner into the legacy Claude group seamlessly.
+    const restoredClaude = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    restoredClaude.profiles[0] = withProfileModels(restoredClaude.profiles[0], [
+      { provider: "codex", model: "gpt-6.2-sol", modeId: "auto" },
+      { provider: "claude", model: "claude-opus-5-5" },
+    ]);
+    await service.patchLibrary({
+      expectedRevision: journal.state.revision,
+      library: restoredClaude,
+    });
+    expect(journal.state.providers.claude.workflows.map((w) => w.id)).toContain("planner");
+  });
+
+  test("creates, launches, preserves, and deletes a provider-neutral gateway-only profile", async () => {
+    const journal = new Journal();
+    const service = restart(journal);
+    const gatewayProfile = withProfileModels(
+      {
+        id: "shared-profile/any/framing-estimator",
+        name: "Framing Estimator",
+        provider: "litellm-openrouter",
+      },
+      [{ provider: "litellm-openrouter", model: "deepseek-r1" }],
+    );
+    const library = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    library.profiles.push(gatewayProfile);
+    library.defaultProfileId = gatewayProfile.id;
+
+    await service.patchLibrary({ expectedRevision: journal.state.revision, library });
+    // Never creates a bogus "any" group in legacy per-provider preferences.
+    expect(journal.state.providers).not.toHaveProperty("any");
+    expect(restart(journal).ownerProfileLibrary()?.defaultProfileId).toBe(gatewayProfile.id);
+
+    // Launches on the exact gateway account and refuses unrelated Claude subscriptions.
+    const admitted = {
+      mcp: { injectIntoAgents: false },
+      providers: {
+        "litellm-openrouter": { extends: "claude", billingMode: "pay-per-use" },
+        "claude-work": { extends: "claude" },
+      },
+      sharedProviderPreferences: service.admission("host"),
+      profileLibrary: service.profileLibrary("host"),
+    };
+    const launched = resolveProfileLaunch(
+      { provider: "litellm-openrouter", profileId: gatewayProfile.id, cwd: "/work" },
+      [],
+      0,
+      admitted as never,
+      "host",
+    );
+    expect(launched.model).toBe("deepseek-r1");
+    expect(() =>
+      resolveProfileLaunch(
+        { provider: "claude-work", profileId: gatewayProfile.id, cwd: "/work" },
+        [],
+        0,
+        admitted as never,
+        "host",
+      ),
+    ).toThrow("The selected workflow belongs to another account.");
+
+    // Deleting the gateway-only profile succeeds cleanly via patchLibrary.
+    const deleted = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    deleted.profiles = deleted.profiles.filter((p) => p.id !== gatewayProfile.id);
+    deleted.defaultProfileId = "shared-profile/claude/planner";
+    await service.patchLibrary({ expectedRevision: journal.state.revision, library: deleted });
+    expect(
+      restart(journal)
+        .ownerProfileLibrary()
+        ?.profiles.some((p) => p.id === gatewayProfile.id),
+    ).toBe(false);
+  });
+
+  test("reconcileEnvironment strips moved legacy bindings from daemon projection while keeping coordinator aliases", async () => {
+    const journal = new Journal();
+    const patched: SharedProviderPreferences[] = [];
+    const env: ProfileEnvironment = {
+      serverId: "host",
+      kind: "host",
+      read: async () =>
+        ({
+          mcp: { injectIntoAgents: false },
+          providers: {},
+          sharedProviderPreferences: journal.state.sources.host.projection,
+        }) as never,
+      patch: async (patch) => {
+        if (patch.sharedProviderPreferences) {
+          patched.push(structuredClone(patch.sharedProviderPreferences));
+        }
+        return {
+          mcp: { injectIntoAgents: false },
+          providers: {},
+          sharedProviderPreferences: patch.sharedProviderPreferences,
+        } as never;
+      },
+    };
+    const service = new InstallationProfiles(journal, [env], installation.installationId);
+    const library = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    library.profiles[0] = withProfileModels(library.profiles[0], [
       { provider: "codex", model: "gpt-6.2-sol" },
     ]);
-    const before = structuredClone(journal.state);
-    await expect(
-      service.patchLibrary({ expectedRevision: before.revision, library }),
-    ).rejects.toBeInstanceOf(ProfileLibraryInvalid);
-    expect(journal.state).toEqual(before);
+    await service.patchLibrary({ expectedRevision: journal.state.revision, library });
+    await service.synchronize();
+
+    expect(patched).toHaveLength(1);
+    // Outgoing legacy daemon projection omits the legacy binding whose workflow moved off Claude.
+    expect(patched[0].legacyProfiles).not.toHaveProperty("planner-on-work-account");
+    // Coordinator still preserves the alias in the admitted profileLibrary for v2 daemons!
+    expect(service.profileLibrary("host")?.aliases["planner-on-work-account"]).toBe(
+      "shared-profile/claude/planner",
+    );
   });
 });
 
@@ -757,6 +937,20 @@ describe("fix round 1: N10: the server refuses lists the resolver or editor cann
           thinkingOptionId: "low",
         },
       ]);
+    });
+    expect(error).toBeInstanceOf(ProfileLibraryInvalid);
+    expect(error).toMatchObject({ profileId: "shared-profile/claude/planner" });
+  });
+
+  test("a model that cannot run at the profile's permission level", async () => {
+    const error = await save((library) => {
+      library.profiles[0] = withProfileModels(
+        { ...library.profiles[0], permissionLevel: "read-only" },
+        [
+          { provider: "claude", model: "claude-opus-5-5", modeId: "plan" },
+          { provider: "omp", model: "local", modeId: "full" },
+        ],
+      );
     });
     expect(error).toBeInstanceOf(ProfileLibraryInvalid);
     expect(error).toMatchObject({ profileId: "shared-profile/claude/planner" });
@@ -1318,4 +1512,325 @@ describe("review round 1: the list and the groups never disagree", () => {
     expect(refusal).toMatchObject({ profileId: "shared-profile/claude/fast-worker" });
     expect(service.ownerProfileLibrary()?.profiles).toHaveLength(3);
   });
+});
+
+test("a list editor without worker controls preserves raw overrides on rename and reorder", async () => {
+  const journal = new Journal();
+  const group = journal.state.providers.claude;
+  group.defaults.maxWorkers = 3;
+  group.workflows[0].quotaReservePolicy = { kind: "protected", cruisePct: 20, redlinePct: 5 };
+  Object.assign(group.workflows[0], {
+    workerProfileIds: [],
+    workerProfileId: "",
+    workerAccount: "",
+    uncappedWorkers: false,
+  });
+  const service = restart(journal);
+  const library = service.ownerProfileLibrary()!;
+  const planner = library.profiles[0];
+  planner.name = "New name";
+  delete planner.workerProfileIds;
+  delete planner.workerAccount;
+  delete planner.quotaReservePolicy;
+  planner.maxWorkers = 2;
+  planner.uncappedWorkers = true;
+  library.profiles.reverse();
+  const saved = await service.patchLibrary({
+    expectedRevision: 1,
+    library,
+    preserveWorkerSettings: true,
+  });
+  expect(saved.providers.claude.workflows[1]).toEqual({
+    ...group.workflows[0],
+    name: planner.name,
+  });
+  expect(
+    restart(journal)
+      .ownerProfileLibrary()
+      ?.profiles.map((p) => p.id),
+  ).toEqual(library.profiles.map((p) => p.id));
+});
+
+class RecoveryJournal extends Journal {
+  receipts = new Map<string, string>();
+  writeRecovery(record: ProfileRecovery) {
+    this.receipts.set(record.operationId, JSON.stringify(record));
+  }
+  readRecovery(id: string) {
+    return ProfileRecoverySchema.parse(JSON.parse(this.receipts.get(id) ?? "null"));
+  }
+}
+
+function deletionFixture() {
+  const journal = new RecoveryJournal();
+  const profileId = "shared-profile/claude/fast-worker";
+  const other = "shared-profile/claude/other";
+  const { claude, codex } = journal.state.providers;
+  claude.workflows.push({ id: "other", provider: "claude", model: "fast", name: "Other" });
+  Object.assign(claude.workflows[0], {
+    workerProfileIds: [other, profileId],
+    workerProfileId: other,
+    maxWorkers: 1,
+  });
+  codex.defaults = {
+    workerProfileId: profileId,
+    workerAccount: "claude",
+    quotaReservePolicy: { kind: "protected", cruisePct: 19, redlinePct: 12 },
+  };
+  const source = journal.state.sources.host.projection!;
+  source.workflowWorkerBindings = { codex: { coder: "shared-workflow/local/fast-worker" } };
+  source.legacyProfiles["old-coder"] = {
+    provider: "codex",
+    providerType: "codex",
+    workflowId: "coder",
+    workerProfileId: profileId,
+  };
+  const { host, open } = openRecoveryJournal(journal);
+  return { journal, host, open, other, request: { expectedRevision: 1, profileId } };
+}
+
+function openRecoveryJournal(journal: RecoveryJournal) {
+  const host: ProfileEnvironment = {
+    serverId: "host",
+    kind: "host",
+    workerTeams: true,
+    workerAccounts: true,
+    uncappedManagedWorkers: true,
+    async read() {
+      throw new Error("No daemon");
+    },
+    async patch() {
+      throw new Error("No daemon");
+    },
+  };
+  const open = () => new InstallationProfiles(journal, [host], installation.installationId);
+  return { host, open };
+}
+
+test("only confirmed deletion detaches inherited and later members, preserving denial and undo after restart", async () => {
+  const { journal, open, host, request, other } = deletionFixture();
+  const service = open();
+  const before = journal.read();
+  const library = journal.readLibrary()!;
+  const legacy = InstallationProfileLibraryPatchSchema.parse({
+    expectedRevision: 1,
+    library: { ...library, profiles: library.profiles.filter((p) => p.id !== request.profileId) },
+  });
+  await expect(service.patchLibrary(legacy)).rejects.toThrow();
+  const impact = ProfileDeleteImpactSchema.parse(await service.previewDeletion(request));
+  expect(impact.providerDefaults).toEqual(["codex"]);
+  expect(impact.requiresConfirmation).toBe(true);
+  expect(impact.defaultChanged).toBe(true);
+  expect(impact.defaultChanges).toEqual([
+    { kind: "helpers", provider: "codex", previous: [impact.target], replacement: [] },
+  ]);
+  expect(impact.affected.map((p) => p.remaining.map((r) => r.id))).toEqual([[other], []]);
+  const confirmed = { ...request, confirmation: impact.confirmation };
+  await expect(
+    service.deleteProfile({ ...confirmed, confirmation: "0".repeat(64) }),
+  ).rejects.toBeInstanceOf(ProfileSharingConflict);
+  await expect(
+    service.deleteProfile({ ...confirmed, confirmation: "é".repeat(64) }),
+  ).rejects.toBeInstanceOf(ProfileSharingConflict);
+  host.workerTeams = false;
+  expect(service.snapshot()?.profileUnlink).toBe(false);
+  await expect(service.deleteProfile(confirmed)).rejects.toThrow();
+  host.workerTeams = true;
+  expect(journal.read()).toEqual(before);
+  expect(journal.receipts.size).toBe(0);
+  const saved = InstallationProfilesSnapshotSchema.parse(await service.deleteProfile(confirmed));
+  expect(saved.providers.claude.workflows[0]).toMatchObject({
+    workerProfileIds: [other],
+    workerProfileId: other,
+    maxWorkers: 1,
+  });
+  expect(saved.providers.codex.defaults).toEqual({
+    quotaReservePolicy: before.providers.codex.defaults.quotaReservePolicy,
+    workerProfileIds: [],
+    workerProfileId: "",
+  });
+  expect(service.admission("host").workflowWorkerBindings?.codex).toEqual({});
+  expect(service.admission("host").legacyProfiles["old-coder"].workerProfileId).toBeUndefined();
+  const config = MutableDaemonConfigSchema.parse({
+    mcp: { injectIntoAgents: false },
+    providers: {},
+    sharedProviderPreferences: service.admission("host"),
+  });
+  const launch = resolveProfileLaunch(
+    { provider: "codex", cwd: "/work", profileId: "shared-profile/codex/coder" },
+    [],
+    0,
+    config,
+    "host",
+    { installationProfilesAdmitted: true },
+  );
+  expect(launch.profileLaunch?.workers).toEqual([]);
+  await expect(service.deleteProfile(confirmed)).rejects.toBeInstanceOf(ProfileSharingConflict);
+  const undo = { expectedRevision: saved.revision, operationId: saved.profileUndo!.operationId };
+  const restored = await open().undoDeletion(undo);
+  expect(restored.revision).toBe(3);
+  expect(restored.providers).toEqual(before.providers);
+  expect(restored.profileLibrary).toEqual(library);
+  expect(open().admission("host").workflowWorkerBindings).toEqual(
+    before.sources.host.projection?.workflowWorkerBindings,
+  );
+  expect(launch.profileLaunch?.workers).toEqual([]);
+  await expect(open().undoDeletion(undo)).rejects.toBeInstanceOf(ProfileSharingConflict);
+});
+
+test("recovery receipt precedes all changes and a crash after state promotion keeps Undo until another edit", async () => {
+  const { journal, request, open } = deletionFixture();
+  const service = open();
+  const { confirmation } = await service.previewDeletion(request);
+  const save = journal.writeRecovery.bind(journal);
+  journal.writeRecovery = () => {
+    throw new Error("disk full");
+  };
+  await expect(service.deleteProfile({ ...request, confirmation })).rejects.toBeInstanceOf(
+    ProfileListNotSaved,
+  );
+  expect(journal.state.revision).toBe(1);
+  expect(journal.pending).toBeNull();
+  journal.writeRecovery = save;
+  const write = journal.write.bind(journal);
+  const list = journal.writeLibrary.bind(journal);
+  journal.writeLibrary = () => {
+    throw new Error("offline");
+  };
+  journal.write = (state) => {
+    if (state.revision === 1) throw new Error("offline");
+    write(state);
+  };
+  await expect(service.deleteProfile({ ...request, confirmation })).rejects.toBeInstanceOf(
+    ProfileSaveUnfinished,
+  );
+  journal.write = write;
+  journal.writeLibrary = list;
+  // A state with the same groups but different bindings must not consume the pending list.
+  const mixed = new RecoveryJournal();
+  mixed.state = journal.read();
+  mixed.state.sources.host.projection!.legacyProfiles["old-coder"].workerProfileId =
+    request.profileId;
+  mixed.library = journal.readLibrary();
+  mixed.pending = journal.readPendingLibrary();
+  expect(restart(mixed).ownerProfileLibrary()).toBeNull();
+  expect(mixed.pending).toEqual(journal.pending);
+  const recovered = open();
+  const undo = recovered.snapshot()!.profileUndo!;
+  expect(journal.pending).toBeNull();
+  expect(
+    open()
+      .ownerProfileLibrary()
+      ?.profiles.some((p) => p.id === request.profileId),
+  ).toBe(false);
+  expect(journal.receipts.size).toBe(1);
+  const library = recovered.ownerProfileLibrary()!;
+  library.profiles[0].name = "Later edit";
+  await recovered.patchLibrary({ expectedRevision: 2, library, preserveWorkerSettings: true });
+  await expect(
+    recovered.undoDeletion({ operationId: undo.operationId, expectedRevision: 3 }),
+  ).rejects.toBeInstanceOf(ProfileSharingConflict);
+  expect(open().ownerProfileLibrary()?.profiles[0].name).toBe("Later edit");
+});
+
+test("deleting another provider's default reports its replacement even when the installation default stays put", async () => {
+  const journal = new RecoveryJournal();
+  const { open } = openRecoveryJournal(journal);
+  const service = open();
+  const request = { profileId: "shared-profile/codex/coder", expectedRevision: 1 };
+  const impact = ProfileDeleteImpactSchema.parse(await service.previewDeletion(request));
+  const saved = await service.deleteProfile({ ...request, confirmation: impact.confirmation });
+  expect(saved.providers.codex.defaultWorkflowId).toBeNull();
+  expect(saved.profileLibrary?.defaultProfileId).toBe("shared-profile/claude/planner");
+  expect(impact.defaultChanged).toBe(true);
+  expect(impact.requiresConfirmation).toBe(true);
+  expect(impact.defaultChanges).toEqual([
+    { kind: "provider", provider: "codex", previous: impact.target, replacement: null },
+  ]);
+});
+
+test("every deletion needs confirmation by name, even with no additional link or default impact", async () => {
+  const journal = new RecoveryJournal();
+  journal.state.sources.host.projection!.legacyProfiles = {};
+  const { open } = openRecoveryJournal(journal);
+  const service = open();
+  const plain = { profileId: "shared-profile/claude/fast-worker", expectedRevision: 1 };
+  const preview = await service.previewDeletion(plain);
+  expect(preview).toMatchObject({
+    requiresConfirmation: false,
+    defaultChanges: [],
+    defaultChanged: false,
+    affected: [],
+  });
+  // No default moves in either direction of a direct link.
+  const linked = new RecoveryJournal();
+  linked.state.providers.claude.workflows[1].workerProfileId = "shared-profile/codex/coder";
+  linked.state.providers.codex.defaultWorkflowId = null;
+  const other = openRecoveryJournal(linked).open();
+  expect(await other.previewDeletion(plain)).toMatchObject({
+    requiresConfirmation: true,
+    defaultChanged: false,
+    outgoingHelpers: [{ id: "shared-profile/codex/coder" }],
+  });
+  expect(
+    await other.previewDeletion({ ...plain, profileId: "shared-profile/codex/coder" }),
+  ).toMatchObject({
+    requiresConfirmation: true,
+    defaultChanged: false,
+    affected: [{ id: plain.profileId }],
+  });
+  const saved = await service.deleteProfile({ ...plain, confirmation: preview.confirmation });
+  const restored = await open().undoDeletion({
+    operationId: saved.profileUndo!.operationId,
+    expectedRevision: saved.revision,
+  });
+  const library = restored.profileLibrary!;
+  const [planner, fast, coder] = library.profiles;
+  const replacement = withProfileModels(
+    { id: "shared-profile/codex/other", name: "Other", provider: "codex" },
+    [{ provider: "codex", model: "other" }],
+  );
+  library.profiles = [planner, replacement, fast, coder];
+  const reopened = open();
+  const revision = (await reopened.patchLibrary({ expectedRevision: restored.revision, library }))
+    .revision;
+  const request = { profileId: planner.id, expectedRevision: revision };
+  const impact = await reopened.previewDeletion(request);
+  expect(impact.requiresConfirmation).toBe(true);
+  expect(impact.defaultChanges).toMatchObject([
+    { kind: "installation", previous: { id: planner.id }, replacement: { id: replacement.id } },
+    {
+      kind: "provider",
+      provider: "claude",
+      previous: { id: planner.id },
+      replacement: { id: fast.id },
+    },
+    {
+      kind: "provider",
+      provider: "codex",
+      previous: { id: coder.id },
+      replacement: { id: replacement.id },
+    },
+  ]);
+  const deleted = await reopened.deleteProfile({ ...request, confirmation: impact.confirmation });
+  expect(deleted.providers.claude.defaultWorkflowId).toBe("fast-worker");
+  expect(deleted.providers.codex.defaultWorkflowId).toBe("other");
+  expect(deleted.profileLibrary?.defaultProfileId).toBe(replacement.id);
+});
+
+test("recovery digest ignores source key order but detects changed bindings", () => {
+  const journal = new Journal();
+  const library = restart(journal).ownerProfileLibrary()!;
+  const state = journal.read();
+  const host = state.sources.host;
+  const container = structuredClone(host);
+  container.projection!.legacyProfiles = {};
+  state.sources = { host, container };
+  const digest = profileDigest(state, library);
+  state.sources = { container, host };
+  expect(profileDigest(state, library)).toBe(digest);
+  container.projection!.workflowWorkerBindings = {
+    claude: { planner: "shared-profile/claude/fast-worker" },
+  };
+  expect(profileDigest(state, library)).not.toBe(digest);
 });

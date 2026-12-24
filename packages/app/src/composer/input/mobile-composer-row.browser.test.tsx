@@ -5,6 +5,8 @@ import { flushSync } from "react-dom";
 import { useState } from "react";
 import { Text, View } from "react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { DEFAULT_CLIENT_SETTINGS } from "@/hooks/use-settings";
+import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
 
 const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
@@ -92,7 +94,9 @@ const FAKE_CLIENT = {} as never;
 function Harness({
   onSubmit,
   onQueue,
+  running = true,
 }: {
+  running?: boolean;
   onSubmit: (payload: { text: string }) => void;
   onQueue: (payload: { text: string }) => void;
 }) {
@@ -108,7 +112,7 @@ function Harness({
       attachmentMenuItems={ATTACHMENT_MENU_ITEMS}
       client={FAKE_CLIENT}
       isReadyForDictation
-      isAgentRunning
+      isAgentRunning={running}
       defaultSendBehavior="steer"
       sendShortcut="enter"
       leftContent={PROFILE_SLOT}
@@ -178,5 +182,39 @@ describe("mobile composer horizontal bottom row", () => {
     await page.getByTestId("composer-send-button").click();
     await expect.poll(() => onSubmit.mock.calls.length).toBe(1);
     expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({ text: "Immediate mobile note" });
+  });
+
+  it("offers Queue for an idle capsule only once a draft is available", async () => {
+    await page.viewport(390, 844);
+    const onSubmit = vi.fn();
+    const onQueue = vi.fn();
+    const queryClient = new QueryClient();
+    // The capsule is switched on as a device value, the way a person does it in Appearance.
+    queryClient.setQueryData(APP_SETTINGS_QUERY_KEY, {
+      ...DEFAULT_CLIENT_SETTINGS,
+      composer: "floating",
+    });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    flushSync(() => {
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <Harness onSubmit={onSubmit} onQueue={onQueue} running={false} />
+        </QueryClientProvider>,
+      );
+    });
+
+    await expect.element(page.getByTestId("profile-slot")).toBeVisible();
+    await expect.element(page.getByTestId("mobile-queue-message")).not.toBeInTheDocument();
+    await expect.element(page.getByTestId("composer-send-button")).not.toBeInTheDocument();
+
+    await page.getByRole("textbox").fill("Check the stair dimensions");
+    await expect.element(page.getByTestId("composer-send-button")).toBeEnabled();
+    await page.getByTestId("mobile-queue-message").click();
+    expect(onQueue.mock.calls).toEqual([
+      [expect.objectContaining({ text: "Check the stair dimensions" })],
+    ]);
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 });

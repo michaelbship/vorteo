@@ -1348,6 +1348,92 @@ describe("Legacy Dev container migration", () => {
     expect(conflicts).toContain("owner-claims-runner-cwd");
   });
 
+  it("reconciles a late Docker commit only with immutable evidence for this stopped container", async () => {
+    const f = await setupLifecycleFixture();
+    const id = f.containerId;
+    const tag = "vorteo-dev-recovery:" + id;
+    const image = f.recoveryDigest;
+    const base = "sha256:" + "1".repeat(64);
+    const layer = "sha256:" + "2".repeat(64);
+    const diff = "sha256:" + "3".repeat(64);
+    let present = true;
+    let saves = 0;
+    let evidence = "";
+    let created = "";
+    let changed = false;
+    const dockerCommand: DevDockerCommand = async (_engine, args) => {
+      const command = args.slice(0, 2).join(" ");
+      if (command === "container ls") return present ? id : "";
+      if (command === "container inspect") {
+        if (args.some((s) => s.includes("FinishedAt")))
+          return id + " " + base + " exited 2026-01-01T00:00:00Z";
+        return JSON.stringify({ Id: id, State: { Running: false } });
+      }
+      if (command === "container commit") {
+        saves++;
+        created = new Date().toISOString();
+        throw new Error("reply lost");
+      }
+      if (command === "image ls") return image;
+      if (command === "image inspect")
+        return args.at(-1) === base
+          ? [base, created, layer].join(" ")
+          : [image, created, changed ? diff : layer, diff].join(" ");
+      if (args[0] === "events") return evidence;
+      if (command === "container rm") {
+        expect(args).toEqual(["container", "rm", id]);
+        present = false;
+        return id;
+      }
+      throw new Error(command);
+    };
+    const create = () =>
+      createDevEnvironmentLifecycle({
+        configFile: f.configFile,
+        setupFile: f.setupFile,
+        hostOsHome: f.hostOsHome,
+        assertIdle: vi.fn().mockResolvedValue(undefined),
+        activateConfig: vi.fn().mockResolvedValue(undefined),
+        dockerCommand,
+      });
+    const service = create();
+    await service.transition({ action: "migrate-data", revision: service.status().revision });
+    await applyPendingDevRegistryImport(f.hostHome);
+    expect(
+      await service.transition({
+        action: "remove",
+        confirmRemoval: true,
+        revision: service.status().revision,
+      }),
+    ).toMatchObject({ state: "removing" });
+    const retry = () =>
+      create().transition({ action: "retry", revision: create().status().revision });
+    const ts = Date.now();
+    const event = (kind: string, action: string, actor: string, name: string) =>
+      [ts + "000000", kind, JSON.stringify(action), actor, JSON.stringify(name)].join("\t");
+    const made = event("image", "create", image, image);
+    const tagged = event("image", "tag", image, tag);
+    const committed = event("container", "commit", id, "dev");
+    const valid = [made, tagged, committed].join("\n");
+    for (const invalid of [
+      "",
+      [made, tagged].join("\n"),
+      [tagged, committed].join("\n"),
+      [made, tagged.replace(image, base), committed].join("\n"),
+      valid + "\n" + event("container", "start", id, "dev"),
+    ]) {
+      evidence = invalid;
+      expect((await retry()).state).toBe("removing");
+      expect(present).toBe(true);
+    }
+    evidence = valid;
+    changed = true;
+    expect((await retry()).state).toBe("removing");
+    changed = false;
+    expect(await retry()).toMatchObject({ state: "removed", recoveryImageId: image });
+    expect(present).toBe(false);
+    expect(saves).toBe(1);
+  });
   it("moves again after the Host imported the first move, in the layout a real Dev home has", async () => {
     const f = await setupLifecycleFixture();
     let containerPresent = true;
@@ -2396,6 +2482,23 @@ describe("Legacy Dev container migration", () => {
           cwd: "/workspace/demo",
           kind: "directory",
           displayName: "demo",
+          title: "File the quarterly return",
+          worktreeRoot: null,
+          mainRepoRoot: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          archivedAt: null,
+        },
+        // A second task workspace in the SAME folder: a project holds many of these, so neither
+        // the Host workspace above nor its sibling may swallow it.
+        {
+          workspaceId: "wks_dev_demo_2",
+          projectId: "prj_dev_active",
+          projectMembership: { key: "host:srv_dev:/workspace/demo", name: "demo" },
+          cwd: "/workspace/demo",
+          kind: "directory",
+          displayName: "demo",
+          title: "Chase the missing receipts",
           worktreeRoot: null,
           mainRepoRoot: null,
           createdAt: nowIso,
@@ -2403,6 +2506,22 @@ describe("Legacy Dev container migration", () => {
           archivedAt: null,
         },
       ]),
+    );
+    // Also seed conversations in each same-folder Dev workspace so we verify they keep their own
+    // workspaceIds rather than being remapped into wks_host_dup_cwd or into each other.
+    await writeFile(
+      path.join(f.devPaseo, "agents", "conv-ws-1.json"),
+      JSON.stringify({
+        ...makeStoredAgent("conv-ws-1", "/workspace/demo", "Quarterly Return Thread"),
+        workspaceId: "wks_dev_demo",
+      }),
+    );
+    await writeFile(
+      path.join(f.devPaseo, "agents", "conv-ws-2.json"),
+      JSON.stringify({
+        ...makeStoredAgent("conv-ws-2", "/workspace/demo", "Missing Receipts Thread"),
+        workspaceId: "wks_dev_demo_2",
+      }),
     );
     // Also place a corrupt Dev agent JSON to verify it is recorded as a conflict, not an uncaught throw
     await writeFile(path.join(f.devPaseo, "agents", "broken-agent.json"), "{not-valid-json");
@@ -2452,7 +2571,9 @@ describe("Legacy Dev container migration", () => {
     const cleanRes = clean.migration!.result!;
     expect(cleanRes.conflictsCount).toBe(0);
     expect(cleanRes.projectsMigrated).toBe(1);
-    expect(cleanRes.workspacesMatchedExisting).toBe(1);
+    expect(cleanRes.workspacesMigrated).toBe(2);
+    // A Dev workspace sharing a Host workspace's folder is still its own workspace.
+    expect(cleanRes.workspacesMatchedExisting).toBe(0);
     expect(cleanRes.workspacesSkippedExisting).toBe(0);
     expect(cleanRes.registryImportPending).toBe(true);
 
@@ -2472,14 +2593,15 @@ describe("Legacy Dev container migration", () => {
     }
 
     // Apply on Host startup and verify active Dev project was NOT folded into archived Host project,
-    // same-cwd Dev workspace WAS folded into existing Host workspace, and host:srv_dev: keys were re-keyed.
+    // the same-cwd Dev workspace was imported as its own workspace rather than folded into the
+    // existing Host one, and host:srv_dev: keys were re-keyed.
     const applied = await applyPendingDevRegistryImportOnHostStartup(f.hostHome);
     expect(applied).toMatchObject({
       applied: true,
       projectsAdded: 1,
-      workspacesAdded: 0,
+      workspacesAdded: 2,
       labelsAdded: 0,
-      conversationsAdded: 1,
+      conversationsAdded: 3,
     });
     await expect(stat(evilBackupDir)).rejects.toThrow();
 
@@ -2498,7 +2620,23 @@ describe("Legacy Dev container migration", () => {
       path.join(f.hostHome, "projects", "workspaces.json"),
       silentLogger,
     ).list();
-    expect(workspaces.map((w) => w.workspaceId)).toEqual(["wks_host_dup_cwd"]);
+    // Every Dev workspace keeps its own identity and title; none is folded away by folder.
+    expect(workspaces.map((w) => w.workspaceId)).toEqual([
+      "wks_host_dup_cwd",
+      "wks_dev_demo",
+      "wks_dev_demo_2",
+    ]);
+    expect(workspaces.map((w) => w.title)).toEqual([
+      null,
+      "File the quarterly return",
+      "Chase the missing receipts",
+    ]);
+
+    // Conversations in same-folder Dev workspaces keep their own workspaceIds rather than being
+    // remapped into wks_host_dup_cwd or into a sibling workspace.
+    const hostAgents = new AgentStorage(path.join(f.hostHome, "agents"), silentLogger);
+    expect((await hostAgents.get("conv-ws-1"))?.workspaceId).toBe("wks_dev_demo");
+    expect((await hostAgents.get("conv-ws-2"))?.workspaceId).toBe("wks_dev_demo_2");
 
     // Rerunning migrate-data after Host renamed/moved conv-1 via AgentStorage MUST produce 0 conflicts
     // and NOT create a stale duplicate file at agents/conv-1.json!
@@ -2517,6 +2655,9 @@ describe("Legacy Dev container migration", () => {
     const rerunRes = rerun.migration!.result!;
     expect(rerunRes.conflictsCount).toBe(0);
     expect(rerunRes.conversationsMigrated).toBe(0);
+    expect(rerunRes.workspacesMigrated ?? 0).toBe(0);
+    expect(rerunRes.workspacesMatchedExisting).toBe(0);
+    expect(rerunRes.registryImportPending).toBe(false);
     await expect(stat(path.join(f.hostHome, "agents", "conv-1.json"))).rejects.toThrow();
 
     // Corrupt staged import file MUST fail open (never throw), quarantine the file, and surface error

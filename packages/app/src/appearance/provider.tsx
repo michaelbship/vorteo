@@ -13,6 +13,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -27,6 +28,7 @@ import {
   type AppSettings,
   type PluginThemeSnapshot,
 } from "@/hooks/use-settings";
+import { readInitialWebAppSettings } from "./initial-settings";
 import {
   pluginThemeSnapshot,
   rememberPluginThemeHost,
@@ -35,6 +37,11 @@ import {
   type PluginThemeOption,
 } from "@/plugins/themes";
 import { usePluginCatalogStatus } from "@/plugins/registry";
+import { NO_LAYOUT_SUGGESTIONS } from "@/layout-settings/registry";
+import {
+  LayoutStartupSettingsProvider,
+  LayoutSuggestionsProvider,
+} from "@/layout-settings/use-layout-setting";
 import { useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { useShallow } from "zustand/shallow";
@@ -47,10 +54,12 @@ import { applyAppearance, applyContributedTheme } from "./apply";
 import type { AppearanceId } from "@/styles/appearance-catalog";
 import { AppearanceSystemBars } from "./system-bars";
 
+export type ThemePreviewTarget = AppearanceId | PluginThemeOption;
+
 interface ContributedThemes {
   options: PluginThemeOption[];
   selected: PluginThemeOption | null;
-  select: (option: PluginThemeOption) => void;
+  select: (option: PluginThemeOption) => Promise<void> | void;
 }
 
 const ThemePreviewActiveContext = createContext(false);
@@ -58,9 +67,20 @@ export function useThemePreviewActive() {
   return useContext(ThemePreviewActiveContext);
 }
 
-const ThemePreviewContext = createContext<Dispatch<SetStateAction<AppearanceId | null>> | null>(
-  null,
-);
+/**
+ * `value`, held as it was while a hovered theme is previewed. Layout around the theme pills reads
+ * it, so a preview never moves the pill out from under the pointer and ends itself.
+ */
+export function useHeldDuringThemePreview(value: boolean): boolean {
+  const previewing = useThemePreviewActive();
+  const [settled, setSettled] = useState(value);
+  if (!previewing && settled !== value) setSettled(value);
+  return previewing ? settled : value;
+}
+
+const ThemePreviewContext = createContext<Dispatch<
+  SetStateAction<ThemePreviewTarget | null>
+> | null>(null);
 
 export function useThemePreview() {
   const preview = useContext(ThemePreviewContext);
@@ -82,23 +102,95 @@ function applyBuiltInTheme(preference: AppSettings["theme"]): void {
   UnistylesRuntime.setTheme(THEME_TO_UNISTYLES[builtInPreference]);
 }
 
+type AppearanceSettingsFields = Pick<
+  AppSettings,
+  | "theme"
+  | "uiFontFamily"
+  | "monoFontFamily"
+  | "uiBaseFontSize"
+  | "contentFontSize"
+  | "codeFontSize"
+  | "contentMaxWidth"
+  | "syntaxTheme"
+>;
+
+interface ResolvedAppearanceInput {
+  settings: AppearanceSettingsFields;
+  dataSaver: boolean;
+  touch: boolean;
+  preview: ThemePreviewTarget | null;
+  selected: PluginThemeOption | null;
+}
+
+function applyResolvedAppearance(input: ResolvedAppearanceInput): void {
+  const previewPlugin = input.preview && typeof input.preview === "object" ? input.preview : null;
+  const previewBuiltin = typeof input.preview === "string" ? input.preview : null;
+  const activePlugin = previewPlugin ?? (previewBuiltin ? null : input.selected);
+  const appearance = {
+    contributedTheme: activePlugin?.theme,
+    touch: input.touch,
+    ...vortonAppearance(
+      {
+        dataSaver: input.dataSaver,
+        uiFontFamily: input.settings.uiFontFamily,
+        monoFontFamily: input.settings.monoFontFamily,
+        uiBaseFontSize: input.settings.uiBaseFontSize,
+        contentFontSize: input.settings.contentFontSize,
+        codeFontSize: input.settings.codeFontSize,
+        contentMaxWidth: resolveContentMaxWidth({
+          contentMaxWidth: input.settings.contentMaxWidth,
+        }),
+        syntaxTheme: input.settings.syntaxTheme,
+      },
+      input.touch,
+    ),
+  };
+  if (activePlugin) applyContributedTheme(activePlugin.theme, appearance);
+  else applyBuiltInTheme(previewBuiltin ?? input.settings.theme);
+  applyAppearance(appearance);
+  applyShellAppearance(
+    activePlugin ? activePlugin.theme : REGISTERED_THEMES[UnistylesRuntime.themeName ?? "dark"],
+    input.preview === null,
+  );
+}
+
 export function AppearanceProvider({ children }: { children: ReactNode }) {
   const dataSaver = useDataSaver();
   const { settings, updateSettings, isLoading } = useAppSettings();
   const touch = useVortonTouch();
   useApplyInterfaceZoom();
-  const [preview, setPreview] = useState<AppearanceId | null>(null);
+  const [preview, setPreview] = useState<ThemePreviewTarget | null>(null);
   const [previewApplied, setPreviewApplied] = useState(false);
   const systemScheme = useColorScheme();
+  const [initialWebSettings] = useState<AppSettings | null>(() =>
+    isWeb ? readInitialWebAppSettings() : null,
+  );
+  const effectiveSettings = isLoading && initialWebSettings ? initialWebSettings : settings;
+  // Layout readers take this device's values from the same startup copy until the stored
+  // settings load, so the first frame's layout matches the one drawn after the load.
+  const startupSettings = isLoading ? initialWebSettings : null;
 
   useEffect(() => applyVortonWeb(touch), [touch]);
   const compact = useIsCompactFormFactor();
   useEffect(() => applyShellTopChrome(compact), [compact]);
-  const [hasAppliedAppearance, setHasAppliedAppearance] = useState(false);
-  const lastTransitionTheme = useRef<string | null>(null);
+  const [hasAppliedAppearance, setHasAppliedAppearance] = useState(
+    () => initialWebSettings !== null,
+  );
+  const initialThemeKey =
+    initialWebSettings?.theme === PLUGIN_THEME_PREFERENCE
+      ? (initialWebSettings.pluginThemeId ?? initialWebSettings.theme)
+      : (initialWebSettings?.theme ?? null);
+  const lastTransitionTheme = useRef<string | null>(initialThemeKey);
   useEffect(() => {
     if (isLoading || !isWeb) return;
-    const next = preview ?? settings.theme;
+    let next: string;
+    if (preview !== null) {
+      next = typeof preview === "string" ? preview : preview.id;
+    } else if (settings.theme === PLUGIN_THEME_PREFERENCE) {
+      next = settings.pluginThemeId ?? settings.theme;
+    } else {
+      next = settings.theme;
+    }
     const previous = lastTransitionTheme.current;
     lastTransitionTheme.current = next;
     if (
@@ -116,10 +208,12 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       { duration: 180, easing: "ease-out" },
     );
     return () => animation?.cancel();
-  }, [isLoading, preview, settings.theme]);
+  }, [isLoading, preview, settings.pluginThemeId, settings.theme]);
 
   const options = usePluginThemeCatalog();
-  const snapshotHostStatus = usePluginCatalogStatus(settings.pluginThemeSnapshot?.serverId ?? "");
+  const snapshotHostStatus = usePluginCatalogStatus(
+    effectiveSettings.pluginThemeSnapshot?.serverId ?? "",
+  );
   const hosts = useHosts();
   const hostsLoaded = useHostRegistryLoaded();
   const configuredHosts = useMemo(
@@ -145,10 +239,10 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     [versionEntries],
   );
   const resolution = useMemo(() => {
-    if (settings.theme !== PLUGIN_THEME_PREFERENCE) return null;
+    if (effectiveSettings.theme !== PLUGIN_THEME_PREFERENCE) return null;
     return resolveSelectedPluginTheme({
-      pluginThemeId: settings.pluginThemeId,
-      snapshot: settings.pluginThemeSnapshot,
+      pluginThemeId: effectiveSettings.pluginThemeId,
+      snapshot: effectiveSettings.pluginThemeSnapshot,
       options,
       snapshotHostStatus,
       configuredHosts,
@@ -156,11 +250,11 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     });
   }, [
     configuredHosts,
+    effectiveSettings.pluginThemeId,
+    effectiveSettings.pluginThemeSnapshot,
+    effectiveSettings.theme,
     hostVersions,
     options,
-    settings.pluginThemeId,
-    settings.pluginThemeSnapshot,
-    settings.theme,
     snapshotHostStatus,
   ]);
   const selected = resolution?.option ?? null;
@@ -209,51 +303,47 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     themeId,
   ]);
 
-  useEffect(() => {
-    if (isLoading) return;
-    const appearance = {
-      contributedTheme: preview ? undefined : selected?.theme,
+  // Apply appearance in pre-paint commit (never during render) so retried/abandoned renders
+  // never mutate globals, while web still seeds Render 1 synchronously and reconciles when
+  // async settings finish loading.
+  useLayoutEffect(() => {
+    if (isLoading && !initialWebSettings) return;
+    applyResolvedAppearance({
+      settings: {
+        theme: effectiveSettings.theme,
+        uiFontFamily: effectiveSettings.uiFontFamily,
+        monoFontFamily: effectiveSettings.monoFontFamily,
+        uiBaseFontSize: effectiveSettings.uiBaseFontSize,
+        contentFontSize: effectiveSettings.contentFontSize,
+        codeFontSize: effectiveSettings.codeFontSize,
+        contentMaxWidth: effectiveSettings.contentMaxWidth,
+        syntaxTheme: effectiveSettings.syntaxTheme,
+      },
+      dataSaver,
       touch,
-      ...vortonAppearance(
-        {
-          dataSaver,
-          uiFontFamily: settings.uiFontFamily,
-          monoFontFamily: settings.monoFontFamily,
-          uiBaseFontSize: settings.uiBaseFontSize,
-          contentFontSize: settings.contentFontSize,
-          codeFontSize: settings.codeFontSize,
-          contentMaxWidth: resolveContentMaxWidth({ contentMaxWidth: settings.contentMaxWidth }),
-          syntaxTheme: settings.syntaxTheme,
-        },
-        touch,
-      ),
-    };
-    if (!preview && selected) applyContributedTheme(selected.theme, appearance);
-    else applyBuiltInTheme(preview ?? settings.theme);
-    applyAppearance(appearance);
-    applyShellAppearance(
-      preview
-        ? REGISTERED_THEMES[UnistylesRuntime.themeName ?? "dark"]
-        : (selected?.theme ?? REGISTERED_THEMES[UnistylesRuntime.themeName ?? "dark"]),
-      preview === null,
-    );
-    setPreviewApplied(preview !== null);
-    setHasAppliedAppearance(true);
+      preview,
+      selected,
+    });
+    if (!isLoading) {
+      setPreviewApplied(preview !== null);
+      setHasAppliedAppearance(true);
+    }
   }, [
     dataSaver,
+    effectiveSettings.codeFontSize,
+    effectiveSettings.contentFontSize,
+    effectiveSettings.contentMaxWidth,
+    effectiveSettings.monoFontFamily,
+    effectiveSettings.syntaxTheme,
+    effectiveSettings.theme,
+    effectiveSettings.uiBaseFontSize,
+    effectiveSettings.uiFontFamily,
+    initialWebSettings,
     isLoading,
     preview,
-    touch,
     selected,
-    settings.theme,
-    settings.uiFontFamily,
-    settings.monoFontFamily,
-    settings.uiBaseFontSize,
-    settings.contentFontSize,
-    settings.codeFontSize,
-    settings.contentMaxWidth,
-    settings.syntaxTheme,
     systemScheme,
+    touch,
   ]);
 
   const select = useCallback(
@@ -261,7 +351,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       rememberPluginThemeHost(option);
       // Save the copy with the selection in one write, so a reload right after picking a theme
       // already has it; the background write-back only refreshes or clears it later.
-      void updateSettings({
+      return updateSettings({
         theme: PLUGIN_THEME_PREFERENCE,
         pluginThemeId: option.id,
         pluginThemeSnapshot: pluginThemeSnapshot(option, hostVersions.get(option.serverId) ?? null),
@@ -270,6 +360,9 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     [hostVersions, updateSettings],
   );
   const value = useMemo(() => ({ options, selected, select }), [options, selected, select]);
+  // The selected theme's layout suggestions, from the live theme or its remembered copy, so the
+  // layout is right from the first frame. Previewing another theme does not change them.
+  const layoutSuggestions = selected?.contribution.layout ?? NO_LAYOUT_SUGGESTIONS;
 
   // The first settings load changes appearance keys. Mount screens only after applying it
   // so startup does not destroy and recreate an already-visible workspace.
@@ -279,9 +372,13 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     <ThemePreviewActiveContext.Provider value={preview !== null || previewApplied}>
       <ThemePreviewContext.Provider value={setPreview}>
         <ContributedThemesContext.Provider value={value}>
-          <AppearanceSystemBars />
-          {children}
-          <BootHandoff />
+          <LayoutStartupSettingsProvider value={startupSettings}>
+            <LayoutSuggestionsProvider value={layoutSuggestions}>
+              <AppearanceSystemBars />
+              {children}
+              <BootHandoff />
+            </LayoutSuggestionsProvider>
+          </LayoutStartupSettingsProvider>
         </ContributedThemesContext.Provider>
       </ThemePreviewContext.Provider>
     </ThemePreviewActiveContext.Provider>

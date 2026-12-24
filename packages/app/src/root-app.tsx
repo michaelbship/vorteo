@@ -7,6 +7,8 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { queryClient } from "@/data/query-client";
 import { I18nProvider } from "@/i18n/provider";
 import { RootErrorBoundary } from "@/components/root-error-boundary";
+import { isWeb } from "@/constants/platform";
+import { needsDocumentReload } from "@/navigation/root-route-recovery";
 
 // Keep Expo's platform filtering, route root, and lazy import configuration.
 const { ctx: context } = require("expo-router/_ctx") as {
@@ -23,7 +25,16 @@ export function RootApp() {
 
 export function RootRouter({ context: routes }: Pick<ComponentProps<typeof ExpoRoot>, "context">) {
   const [generation, setGeneration] = useState(0);
-  const reload = useCallback(() => setGeneration((value) => value + 1), []);
+  const reload = useCallback(
+    (error: unknown) => {
+      if (isWeb && needsDocumentReload(error, generation)) {
+        window.location.reload();
+        return;
+      }
+      setGeneration((value) => value + 1);
+    },
+    [generation],
+  );
 
   return (
     <QueryClientProvider client={queryClient}>

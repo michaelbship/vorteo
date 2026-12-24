@@ -1,5 +1,12 @@
+import type { WorkspaceQuotaHold } from "@getpaseo/protocol/usage-limit";
 import type { ReactNode } from "react";
+import { useShallow } from "zustand/shallow";
+import { STATUS_EXPLANATION } from "@/components/sidebar/explanations";
 import { StatusKey } from "@/components/sidebar/status-key";
+import { selectThreadChecklistProgress } from "@/folders-view/state/thread-checklist-progress";
+import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
+import { useQuotaHoldSummary } from "@/usage-limit/use-quota-hold-summary";
+import { useSessionStore } from "@/stores/session-store";
 import type { TodoEntry } from "@/types/stream";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -38,8 +45,8 @@ import {
   ChecklistProgressFlower,
   formatChecklistProgressDetail,
 } from "@/task-checklist/progress-flower";
-import { reviewWaitSummary, showsReviewWait } from "@/task-checklist/review-wait";
-import { useWorkspaceReviewTasks } from "@/task-checklist/use-workspace-review-tasks";
+import { reviewWaitSummary } from "@/task-checklist/review-wait";
+import { useWorkspaceStatusState } from "@/workspace-status/use-workspace-status-state";
 import { useWorkspaceChecklistProgress } from "@/task-checklist/workspace-progress";
 import { resolveWorkspaceScriptLink } from "@/utils/workspace-script-links";
 import { agentStateWord, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
@@ -68,21 +75,41 @@ const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const warningColor = (theme: Theme) => ({ color: theme.colors.statusWarning });
 const dangerColor = (theme: Theme) => ({ color: theme.colors.statusDanger });
 
+export interface WorkspaceHoverThreadInfo {
+  agentId: string;
+  title: string;
+  state: SidebarStatusKeyState;
+  openQuestions: number;
+  quotaResetsAt?: string | null;
+  quotaProvider?: string | null;
+  migratedFromDev?: boolean;
+  isPinned?: boolean;
+}
+
 function IconLegendRow({
   label,
+  description,
   testID,
   children,
 }: {
   label: string;
+  description?: string;
   testID: string;
   children: ReactNode;
 }) {
   return (
     <View style={styles.row} testID={testID}>
       <View style={styles.iconSlot}>{children}</View>
-      <Text style={styles.text} numberOfLines={2}>
-        {label}
-      </Text>
+      <View style={styles.textColumn}>
+        <Text style={styles.text} numberOfLines={2}>
+          {label}
+        </Text>
+        {description ? (
+          <Text style={styles.description} numberOfLines={3}>
+            {description}
+          </Text>
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -90,12 +117,21 @@ function IconLegendRow({
 function StatusIconRow({
   state,
   reviewTasks,
+  serverId,
+  quotaHold,
 }: {
   state: SidebarStatusKeyState;
   reviewTasks: readonly TodoEntry[];
+  serverId: string;
+  quotaHold?: WorkspaceQuotaHold | null;
 }) {
   const { t } = useTranslation();
   const label = agentStateWord(state, t);
+  const quotaSummary = useQuotaHoldSummary({
+    serverId,
+    quotaHold,
+    enabled: state === "quota_held",
+  });
 
   if (state === "running") {
     return (
@@ -111,13 +147,43 @@ function StatusIconRow({
       </IconLegendRow>
     );
   }
+  if (state === "unfinished") {
+    return (
+      <IconLegendRow
+        label={label}
+        description={STATUS_EXPLANATION.unfinished}
+        testID="hover-card-icon-status-unfinished"
+      >
+        <StatusMark state="unfinished" surface="popover" />
+      </IconLegendRow>
+    );
+  }
   if (state === "waiting") {
     const summary = reviewWaitSummary(reviewTasks);
     const firstTitle = summary.rows[0]?.title;
     const reviewLabel = firstTitle ? `${summary.heading}: ${firstTitle}` : summary.heading;
     return (
-      <IconLegendRow label={reviewLabel} testID="hover-card-icon-status-review">
+      <IconLegendRow
+        label={reviewLabel}
+        description={firstTitle ? undefined : STATUS_EXPLANATION.waiting}
+        testID="hover-card-icon-status-review"
+      >
         <StatusMark state="waiting" surface="popover" />
+      </IconLegendRow>
+    );
+  }
+  // A held workspace names the account that ran out and when it resets, as its threads do.
+  if (state === "quota_held" && quotaSummary) {
+    return (
+      <IconLegendRow label={quotaSummary.description} testID="hover-card-icon-status-quota-held">
+        <StatusMark state="quota_held" surface="popover" />
+      </IconLegendRow>
+    );
+  }
+  if (state === "quota_held") {
+    return (
+      <IconLegendRow label={label} testID="hover-card-icon-status-quota-held">
+        <StatusMark state="quota_held" surface="popover" />
       </IconLegendRow>
     );
   }
@@ -193,19 +259,38 @@ function LifecycleIconRows({ workspace }: { workspace: SidebarWorkspaceEntry }) 
   );
 }
 
-function ActivityIconRows({ workspace }: { workspace: SidebarWorkspaceEntry }) {
+function ActivityIconRows({
+  workspace,
+  thread,
+}: {
+  workspace: SidebarWorkspaceEntry;
+  thread?: WorkspaceHoverThreadInfo;
+}) {
   const { t } = useTranslation();
   const {
     settings: { sidebarRowItems },
   } = useAppSettings();
   const badgesVisible = sidebarRowItems.activityBadges;
-  const openQuestions = useWorkspaceOpenQuestionCount(workspace.serverId, workspace.workspaceId);
-  const queuedMessages = useWorkspaceQueueCount(workspace.serverId, workspace.workspaceId);
-  const activeSubagents = useWorkspaceSubagentCount(workspace.serverId, workspace.workspaceId);
-  const checklistProgress = useWorkspaceChecklistProgress(
+  const workspaceOpenQuestions = useWorkspaceOpenQuestionCount(
     workspace.serverId,
     workspace.workspaceId,
   );
+  const openQuestions = thread ? thread.openQuestions : workspaceOpenQuestions;
+  const queuedMessages = useWorkspaceQueueCount(workspace.serverId, workspace.workspaceId);
+  const activeSubagents = useWorkspaceSubagentCount(workspace.serverId, workspace.workspaceId);
+  const workspaceChecklistProgress = useWorkspaceChecklistProgress(
+    workspace.serverId,
+    workspace.workspaceId,
+  );
+  const pendingArchive = usePendingArchiveAgentIds(workspace.serverId);
+  const threadChecklistProgress = useSessionStore(
+    useShallow((state) =>
+      thread
+        ? selectThreadChecklistProgress(state, workspace.serverId, thread.agentId, pendingArchive)
+        : null,
+    ),
+  );
+  const checklistProgress = thread ? threadChecklistProgress : workspaceChecklistProgress;
 
   return (
     <>
@@ -304,6 +389,20 @@ export function WorkspaceHoverHostRow({ serverId }: { serverId: string }) {
   );
 }
 
+function resolveHoverQuotaHold(
+  thread: WorkspaceHoverThreadInfo | undefined,
+  workspaceQuotaHold: WorkspaceQuotaHold | null,
+): WorkspaceQuotaHold | null {
+  if (!thread) return workspaceQuotaHold;
+  if (thread.state === "quota_held" && (thread.quotaResetsAt || thread.quotaProvider)) {
+    return {
+      resetsAt: thread.quotaResetsAt ?? undefined,
+      provider: thread.quotaProvider ?? undefined,
+    };
+  }
+  return workspaceQuotaHold;
+}
+
 /**
  * Renders one icon-matched explanation row in `WorkspaceHoverCard` for every status, lifecycle,
  * activity, or trailing icon currently shown on the corresponding sidebar workspace row.
@@ -315,6 +414,7 @@ export function WorkspaceHoverIconRows({
   showPinMarker = false,
   showThreadFold = false,
   hasFactoryReview = false,
+  thread,
 }: {
   workspace: SidebarWorkspaceEntry;
   loading?: boolean;
@@ -326,15 +426,44 @@ export function WorkspaceHoverIconRows({
    */
   showThreadFold?: boolean;
   hasFactoryReview?: boolean;
+  thread?: WorkspaceHoverThreadInfo;
 }) {
   const { t } = useTranslation();
-  const reviewTasks = useWorkspaceReviewTasks(workspace.serverId, workspace.workspaceId);
-  const bucket = loading ? "running" : workspace.statusBucket;
-  const waitsForReview = !showProjectIcon && showsReviewWait(bucket, reviewTasks.length);
-  const current = waitsForReview ? "waiting" : bucket;
+  const { state, reviewTasks } = useWorkspaceStatusState({
+    serverId: workspace.serverId,
+    workspaceId: workspace.workspaceId,
+    bucket: loading ? "running" : workspace.statusBucket,
+  });
+  // A row shown with its project icon reports the workspace's own status, without the wait.
+  const shown = showProjectIcon && state === "waiting" ? workspace.statusBucket : state;
+  // The row draws the held clock from the Host's report before threads load; the card follows it.
+  const workspaceCurrent = shown === "done" && workspace.usageLimitHeld ? "quota_held" : shown;
+  const current = thread ? thread.state : workspaceCurrent;
+  // The sidebar entry carries only whether it is held; the Host's hold names the account.
+  const workspaceQuotaHold = useSessionStore(
+    (session) =>
+      session.sessions[workspace.serverId]?.workspaces.get(workspace.workspaceId)?.quotaHold ??
+      null,
+  );
+  const quotaHold = resolveHoverQuotaHold(thread, workspaceQuotaHold);
   return (
     <>
-      <StatusIconRow state={current} reviewTasks={reviewTasks} />
+      <StatusIconRow
+        state={current}
+        reviewTasks={reviewTasks}
+        serverId={workspace.serverId}
+        quotaHold={quotaHold}
+      />
+      {thread?.migratedFromDev ? (
+        <IconLegendRow
+          label={t("sidebar.threads.migratedFromDevTooltip")}
+          testID="hover-card-icon-migrated-from-dev"
+        >
+          <View style={styles.codeBadge}>
+            <Text style={styles.codeBadgeText}>{t("sidebar.threads.migratedFromDevBadge")}</Text>
+          </View>
+        </IconLegendRow>
+      ) : null}
       {showThreadFold ? <ThreadFoldIconRow workspace={workspace} /> : null}
       {showPinMarker ? (
         <IconLegendRow label="Pinned" testID="hover-card-icon-pinned">
@@ -342,7 +471,7 @@ export function WorkspaceHoverIconRows({
         </IconLegendRow>
       ) : null}
       <LifecycleIconRows workspace={workspace} />
-      <ActivityIconRows workspace={workspace} />
+      <ActivityIconRows workspace={workspace} thread={thread} />
       {hasFactoryReview ? (
         <IconLegendRow
           label={t("projectFactory.reviewBadge")}
@@ -378,12 +507,20 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     flexShrink: 0,
   },
-  text: {
+  textColumn: {
     flex: 1,
     minWidth: 0,
+    gap: 2,
+  },
+  text: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.normal,
+  },
+  description: {
+    color: theme.colors.foregroundExtraMuted,
+    fontSize: theme.fontSize.sm,
+    lineHeight: theme.fontSize.sm * 1.35,
   },
   threadCount: {
     flexDirection: "row",
