@@ -25,7 +25,7 @@ import {
   routeNewThreadProfile,
 } from "./profile-route-launch.js";
 import { ProfileLaunchError } from "./profile.js";
-import { WorkerSpreadLedger } from "./worker-spread.js";
+import { WorkerSpreadLedger, spreadWorkerLaunch } from "./worker-spread.js";
 import { pickWorkerAccount } from "../account-pool/worker-account.js";
 
 vi.mock("../providers/claude/chrome-integration.js", () => ({
@@ -1306,7 +1306,7 @@ describe("helpers: a saved profile with no provider, and the owner's default pro
     /** Also report the launched instructions, MCP servers and provider options. */
     withConfig?: boolean;
     /** Usage per account, and the ledger of workers already placed: spreading is wired. */
-    spread?: { used: Used; ledger: WorkerSpreadLedger };
+    spread?: { used: Used; ledger: WorkerSpreadLedger; gate?: () => Promise<void> };
   }) {
     const options = helperWorld(input.workOut, input.claudeOut, input.spread?.used);
     const workdir = mkdtempSync(join(tmpdir(), "profile-route-helper-"));
@@ -1364,8 +1364,9 @@ describe("helpers: a saved profile with no provider, and the owner's default pro
       ...(input.spread
         ? {
             workerSpread: { ledger: input.spread.ledger, now: () => now },
-            pickTeamWorkerAccount: async ({ worker, launchModel }) =>
-              pickWorkerAccount({
+            pickTeamWorkerAccount: async ({ worker, launchModel }) => {
+              await input.spread?.gate?.();
+              return pickWorkerAccount({
                 settings: options.getSettings() as never,
                 ready: (await options.readProviders("")) as never,
                 usage: options.readUsage() as never,
@@ -1374,7 +1375,8 @@ describe("helpers: a saved profile with no provider, and the owner's default pro
                 launchModel,
                 priority: "normal",
                 nowMs: now,
-              }),
+              });
+            },
           }
         : {}),
     };
@@ -1509,6 +1511,57 @@ describe("helpers: a saved profile with no provider, and the owner's default pro
         placed[provider ?? "refused"] = (placed[provider ?? "refused"] ?? 0) + 1;
       }
       expect(placed).toEqual({ "claude-work": 8, "claude-home": 4 });
+    });
+
+    it("launches that start at the same instant divide the same way", async () => {
+      // Every launch waits at the account read until all twelve are there, then they go together.
+      let waiting = 0;
+      let open: () => void = () => undefined;
+      const all = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      const burst = {
+        used: { work: [40, 10], home: [70, 10] } as Used,
+        ledger: new WorkerSpreadLedger(),
+        gate: () => {
+          waiting += 1;
+          if (waiting === 12) open();
+          return all;
+        },
+      };
+      const starting: ReturnType<typeof worker>[] = [];
+      for (let index = 0; index < 12; index += 1) starting.push(worker({ spread: burst }));
+      const launched = await Promise.all(starting);
+      const placed: Record<string, number> = {};
+      for (const { provider } of launched)
+        placed[provider ?? "refused"] = (placed[provider ?? "refused"] ?? 0) + 1;
+      expect(placed).toEqual({ "claude-work": 8, "claude-home": 4 });
+    });
+
+    it("a launch that fails gives its place back", async () => {
+      const ledger = new WorkerSpreadLedger();
+      const readingAt = 1_000;
+      const failing = spreadWorkerLaunch({
+        readFacts: async () => ({
+          accounts: [{ ref: "work", providerId: "claude-work" }],
+          order: null,
+        }),
+        readCandidates: async () => [
+          {
+            provider: "claude-work",
+            eligibility: "eligible",
+            remainingPct: 60,
+            readingAgeMs: 500,
+            exclusionReason: null,
+          },
+        ],
+        ledger,
+        now: () => readingAt + 500,
+      } as unknown as Parameters<typeof spreadWorkerLaunch>[0]);
+      await failing.readFacts({ choices: [{ model: OPUS }] } as never);
+      expect(ledger.placed("claude-work", readingAt, readingAt + 500)).toBe(1);
+      failing.release();
+      expect(ledger.placed("claude-work", readingAt, readingAt + 500)).toBe(0);
     });
   });
 
