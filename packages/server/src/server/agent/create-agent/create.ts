@@ -73,6 +73,13 @@ import { buildAgentPrompt } from "../prompt-attachments.js";
 import { normalizeClientMessageId, resolveClientMessageId } from "../../client-message-id.js";
 import { resolveRequiredProviderModel, type ResolvedProviderModel } from "../mcp-shared.js";
 import { resolveCreateAgentIntent } from "./intent.js";
+import {
+  launchStageOf,
+  logLaunchFailure,
+  markLaunchStage,
+  noteLaunchFailureStage,
+  type LaunchAttempt,
+} from "./launch-log.js";
 import { savedLabelsForFiling } from "../thread-folder-filing.js";
 import { assertProfileEnvironment, ProfileLaunchError, resolveProfileLaunch } from "./profile.js";
 import {
@@ -675,6 +682,42 @@ export async function createAgentCommand(
   dependencies: CreateAgentCommandDependencies,
   input: CreateAgentCommandInput,
 ): Promise<CreateAgentCommandResult> {
+  return createAndStartAgent(dependencies, input).catch((error: unknown) => {
+    logLaunchFailure(dependencies.logger, launchAttempt(input), error);
+    throw error;
+  });
+}
+
+function mcpLaunchPath(input: CreateAgentFromMcpInput): LaunchAttempt["path"] {
+  if (input.leadLaunch)
+    return input.leadLaunch.phase === "prepare" ? "request_lead_launch" : "lead_launch";
+  return input.scheduledProfile ? "schedule" : "create_agent";
+}
+
+/** Who asked for what, for the launch log. Never the prompt or title. */
+function launchAttempt(input: CreateAgentCommandInput): LaunchAttempt {
+  const stage = launchStageOf(input);
+  if (input.kind === "session")
+    return {
+      path: "session",
+      callerAgentId: input.nodeLaunch?.callerAgentId,
+      profileId: input.config.profileId,
+      provider: input.config.provider,
+      stage,
+    };
+  return {
+    path: mcpLaunchPath(input),
+    callerAgentId: input.callerAgentId,
+    profileId: input.profileId,
+    provider: input.provider,
+    stage,
+  };
+}
+
+async function createAndStartAgent(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentCommandInput,
+): Promise<CreateAgentCommandResult> {
   const admitted = await admitAndCreateAgent(dependencies, input).catch((error: unknown) => {
     logRefusedWorkerLaunch(dependencies, input, error);
     // No thread was registered: an account reserved for this worker is free again.
@@ -748,9 +791,11 @@ async function admitAndCreateAgent(
 ) {
   if (input.kind === "mcp" && input.leadLaunch?.phase === "prepare")
     throw new Error("A lead launch preview never creates a thread.");
+  markLaunchStage(input, "fence");
   await fenceInheritedWorkerLaunch(dependencies, input);
   const admitted = await admitAgent(dependencies, input);
   if (input.kind === "mcp" && input.leadLaunch?.phase === "launch") {
+    markLaunchStage(input, "lead-confirmation");
     await assertConfirmedLeadLaunch(
       admitted.dependencies,
       input,
@@ -761,12 +806,14 @@ async function admitAndCreateAgent(
   const { resolved } = admitted;
   dependencies = admitted.dependencies;
   const nodeLaunch = profileNodeLaunch(dependencies, input);
+  markLaunchStage(input, "nodes");
   resolved.config = await applyProfileNodeSelection({
     config: resolved.config,
     launch: nodeLaunch,
     registry: dependencies.executionNodes,
     logger: dependencies.logger,
   });
+  markLaunchStage(input, "register");
   const snapshot = await dependencies.agentManager.createAgent(
     resolved.config,
     input.kind === "session" ? input.agentId : undefined,
@@ -800,6 +847,7 @@ async function admitAndCreateAgent(
       profileId: input.config.profileId,
       provider: snapshot.provider,
     });
+  markLaunchStage(input, "start");
   return { dependencies, resolved, snapshot };
 }
 
@@ -893,9 +941,13 @@ export async function prepareLeadLaunch(
   if (input.leadLaunch?.phase !== "prepare" || !input.workspaceId || input.worktree)
     throw new Error("A lead launch preview needs an existing workspace and no new worktree.");
   // A preview starts nothing, so it must not count against an account.
-  const { resolved } = await admitAgent(dependencies, input).finally(() =>
-    releaseWorkerSpread(input),
-  );
+  const { resolved } = await admitAgent(dependencies, input)
+    .catch((error: unknown) => {
+      // Alternatives are probed and dropped silently; the tool logs the one it reports.
+      noteLaunchFailureStage(error, launchStageOf(input));
+      throw error;
+    })
+    .finally(() => releaseWorkerSpread(input));
   return resolvedBinding(input, resolved);
 }
 
@@ -986,33 +1038,40 @@ async function admitAgent(
   input: CreateAgentCommandInput,
 ) {
   const bindings = observeLaunchBindings(dependencies);
+  markLaunchStage(input, "profile-admission");
   dependencies = await admitProfileDependencies(
     bindings.dependencies,
     input.kind === "session" ? input.config.profileId : input.profileId,
     input.kind !== "session" && launchesOnDefaultProfile(input),
   );
+  markLaunchStage(input, "resolve");
   const resolved =
     input.kind === "session"
       ? await resolveSessionCreateAgent(dependencies, input)
       : await resolveMcpCreateAgent(dependencies, input);
 
+  markLaunchStage(input, "validate");
   if (input.expectedQuotaModel && resolved.config.model !== input.expectedQuotaModel)
     throw new Error("The launch model changed after quota selection. Select the account again.");
   await validateSharedLaunch(dependencies, resolved.config);
+  markLaunchStage(input, "policy");
   await captureLaunchPolicy(dependencies, resolved.config, {
     requestedProfileId: input.kind === "session" ? input.config.profileId : input.profileId,
   });
 
+  markLaunchStage(input, "reserve");
   if (resolved.config.quotaReserve) {
     await dependencies.agentManager.checkQuotaReserveLaunch(resolved.config);
   }
   // A thread an agent or the daemon starts on a signed-out account would fail its first turn.
   // The owner's own new thread is not refused: they see the reconnect notice, and may be testing
   // the sign-in.
+  markLaunchStage(input, "sign-in");
   const startedForOwner = input.kind === "session" && input.origin !== "agent";
   if (!startedForOwner && dependencies.agentManager.isAccountSignedOut(resolved.config.provider))
     throw new WorkerLaunchRefusal(SIGNED_OUT_LAUNCH_MESSAGE, "signed-out");
 
+  markLaunchStage(input, "bindings");
   bindings.assertCurrent();
   return { dependencies, resolved };
 }
