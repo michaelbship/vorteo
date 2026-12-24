@@ -59,6 +59,7 @@ import {
 import { DayAxis, LANE_ROW_HEIGHT, RunwayLane } from "./runway-lane";
 import { useIsStrataTheme } from "@/styles/use-is-strata-theme";
 import { usageTone } from "./tone";
+import { useRecentHistoryAccounts } from "./use-recent-history";
 import type { ProviderUsageTone, ProviderUsageView } from "./types";
 import { resetAccountIds, useExpiringResets } from "./use-reset-expiry";
 
@@ -220,12 +221,13 @@ export function QuotaAccountList({
         : dayTicks(now, RUNWAY_HORIZON_MS, LANE_NOW),
     [scale, now, minorMinutes],
   );
+  const recent = useRecentHistoryAccounts(serverId, accounts, scale === "hour");
   const hourPlots = useMemo(
     () =>
       scale === "hour"
-        ? new Map(rows.map((row) => [row.account.providerId, hourPlot(row.account, now)]))
+        ? new Map(recent.map((account) => [account.providerId, hourPlot(account, now)]))
         : null,
-    [scale, rows, now],
+    [scale, recent, now],
   );
   const coarse = hourPlots ? [...hourPlots.values()].some((plot) => plot.coarse) : false;
   return (
