@@ -154,10 +154,15 @@ async function renderChooser({
   accountOrderStatus = false,
   thread = "running",
   features,
+  nodePolicy = { independent: false, shareWithWorkers: false },
+  sharesByDefault = false,
 }: {
   accountOrderStatus?: boolean;
   thread?: "running" | "loading";
   features?: AgentFeature[];
+  /** Null is a thread whose owner never chose. */
+  nodePolicy?: Agent["nodePolicy"] | null;
+  sharesByDefault?: boolean;
 } = {}) {
   await page.viewport(1280, 800);
   const agent = {
@@ -165,7 +170,7 @@ async function renderChooser({
     status: "running",
     attachedNodeIds: ["shop"],
     mismatchedNodeIds: ["shop"],
-    nodePolicy: { independent: false, shareWithWorkers: false },
+    ...(nodePolicy ? { nodePolicy } : {}),
     ...(features ? { features } : {}),
   } as Agent;
   useSessionStore.setState({
@@ -174,7 +179,13 @@ async function renderChooser({
       [serverId]: {
         agents: thread === "loading" ? new Map() : new Map([[agentId, agent]]),
         agentDetails: new Map(),
-        serverInfo: { features: { agentProfileNodeAccess: true, accountOrderStatus } },
+        serverInfo: {
+          features: {
+            agentProfileNodeAccess: true,
+            accountOrderStatus,
+            workerNodeSharingDefault: sharesByDefault,
+          },
+        },
       } as (typeof initialSessions)[string],
     },
   });
@@ -355,6 +366,25 @@ test("applies Home off with the thread's current Nodes", async () => {
     hostExcluded: true,
     nodePolicy: { independent: false, shareWithWorkers: false },
   });
+});
+
+test("shows the Host's sharing default and stores a choice only once the owner makes one", async () => {
+  await renderChooser({ nodePolicy: null, sharesByDefault: true });
+  await page.getByTestId("agent-preset-selector").click();
+  const sharing = page.getByRole("switch", { name: "Share Nodes with workers" });
+  await expect.element(sharing).toBeChecked();
+
+  await page.getByTestId("preset-node-survey").click();
+  await page.getByTestId("unified-execution-nodes-apply").click();
+  const nodes = { attachedNodeIds: ["shop", "survey"], primaryNodeId: null, hostExcluded: false };
+  expect(fixtures.updateAgent).toHaveBeenLastCalledWith(agentId, nodes);
+
+  await sharing.click();
+  await page.getByTestId("unified-execution-nodes-apply").click();
+  expect(fixtures.updateAgent).toHaveBeenLastCalledWith(
+    agentId,
+    expect.objectContaining({ nodePolicy: { independent: false, shareWithWorkers: false } }),
+  );
 });
 
 test.each(["running", "loading"] as const)(
