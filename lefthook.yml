@@ -4,18 +4,20 @@ pre-commit:
     - name: vorton-version
       run: node scripts/vorton-version.mjs --hook
     - name: format
-      glob: "*.{css,js,json,jsonc,jsx,md,ts,tsx,yaml,yml}"
+      glob: "*.{css,js,json,jsonc,jsx,md,mjs,ts,tsx,yaml,yml}"
       exclude:
         - "package-lock.json"
         - "**/package-lock.json"
       run: npm run format:check:files -- {staged_files}
     - name: lint
-      glob: "*.{js,jsx,ts,tsx}"
+      glob: "*.{js,jsx,mjs,ts,tsx}"
       run: npm run lint -- {staged_files}
+    - name: staged-safety
+      run: node scripts/precommit-gate.mjs staged-safety
     - name: fresh-declarations
-      run: node scripts/ensure-fresh-declarations.mjs
+      run: node scripts/precommit-gate.mjs fresh-declarations
     - name: typecheck
-      run: npm run typecheck
+      run: node scripts/precommit-gate.mjs typecheck
 
 pre-push:
   jobs:

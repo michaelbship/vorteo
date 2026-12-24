@@ -94,7 +94,7 @@ jobs:
           token: ""
 
       - name: Test Vorteo versions and commit checks
-        run: node --test scripts/vorteo-version.test.mjs scripts/vorton-version.test.mjs
+        run: node --test scripts/vorteo-version.test.mjs scripts/vorton-version.test.mjs scripts/precommit-gate.test.mjs
 
       - name: Detect installer job edits
         id: installer_job
