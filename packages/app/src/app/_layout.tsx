@@ -18,6 +18,7 @@ import {
   AppDiagnosticHost,
   ProjectMoveModalHost,
   SidebarFolderDialogHost,
+  PartsPreload,
 } from "@/components/root-overlays/hosts";
 import { ScheduledWorkspaceProvider } from "@/workspace/lifecycle/scheduled";
 import { InstallationSessionHost } from "@/execution-installation/panel";
@@ -584,6 +585,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
       <InstallationSessionHost />
       <BrowserTimeZoneReporter />
       <QuittingOverlay />
+      <PartsPreload />
     </View>
   );
 
