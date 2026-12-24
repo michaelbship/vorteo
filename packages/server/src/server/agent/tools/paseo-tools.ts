@@ -23,6 +23,7 @@ import type { Logger } from "pino";
 
 import type { AgentMode, AgentProvider, AgentSessionConfig } from "../agent-sdk-types.js";
 import type { AgentManager } from "../agent-manager.js";
+import { delegationDisabled } from "../program-helpers.js";
 import {
   AgentProfileSwitchResultSchema,
   type AgentProfileSwitchResult,
@@ -2586,7 +2587,7 @@ function createToolCatalog(
     {
       title: "Create agent",
       description:
-        "Launch a subagent from a thread or a root agent from the top level. Inspect unfamiliar providers for required modeId.",
+        "Launch a subagent from a thread or a root agent from the top level. Unless your profile links worker profiles, choose the worker yourself for each task: pass profileId for any saved profile (list_profiles gives each one's notes on when to use it), or pass provider as account/model to name a model directly. Match the model to how hard the task is. Inspect unfamiliar providers for required modeId.",
       inputSchema: createAgentInputSchema,
       outputSchema: {
         agentId: z.string(),
@@ -2709,12 +2710,12 @@ function createToolCatalog(
           "Team workers cannot request lead launches. Ask your supervisor.",
         );
       const launch = caller.config.profileLaunch;
-      if (launch?.workers?.length === 0)
-        throw new PaseoToolInputError("This preset disables delegation.");
+      if (delegationDisabled(caller.config))
+        throw new PaseoToolInputError("This profile has delegation turned off.");
       const worker = launch?.workers?.[0] ?? launch?.worker;
       if (!worker)
         throw new PaseoToolInputError(
-          "You have no worker preset, so create_agent already accepts any preset.",
+          "Your profile links no worker profiles, so create_agent already accepts any profile or provider/model.",
         );
       const placement = await resolveCreateAgentWorkspace(
         { kind: "existing", workspaceId },
@@ -4537,7 +4538,7 @@ function createToolCatalog(
     {
       title: "List agent profiles",
       description:
-        "List agent presets. Pass profileId and a compatible account/model to create_agent. Supervisors use their worker presets.",
+        "List saved profiles with their notes on when to use each. Pass a profileId to create_agent; provider is optional and must be compatible when given. A thread whose profile links worker profiles uses only those.",
       inputSchema: {},
       outputSchema: {
         profiles: z.array(AgentProfileSchema),

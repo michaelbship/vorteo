@@ -68,6 +68,17 @@ nor send it, and updated clients ignore it from older daemons. A request from an
 workspace records that carry the flag still load, and the next write drops it. Remove the field
 after 2027-06-23 once the supported daemon and app floors omit it.
 
+### Optional worker links and explicit delegation off
+
+`COMPAT(workerFreeChoice)`, added 2026-12-23: the optional `server_info.features.workerFreeChoice`
+flag means the daemon reads a profile's empty `workerProfileIds` list like an absent one (no worker
+links, so each thread chooses its workers' profile or model) and stops a profile's threads from
+starting workers only when its optional `delegation` field is `"off"`. Older daemons ignore
+`delegation` and still read an empty list as delegation off, so clients offer the delegation
+switch, and describe an empty list as free choice, only when the flag is present. Threads frozen
+with an empty list before the change choose freely on an updated daemon without re-applying their
+profile. Remove the gate after 2027-06-23 once the supported daemon floor advertises the flag.
+
 ### Lean Factory discovery and owner actions
 
 The optional `server_info.features.factoryLean` flag means the daemon has native Lean read handlers

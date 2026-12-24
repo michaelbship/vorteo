@@ -3298,6 +3298,9 @@ export class VoiceAssistantWebSocketServer {
         accountIndependentProfiles: Boolean(this.daemonConfigStore.get().sharedProviderPreferences),
         explicitWorkerAccounts: true,
         workerTeams: true,
+        // COMPAT(workerFreeChoice): an empty list of worker links means free choice, and only
+        // a profile's `delegation: "off"` stops its threads starting workers.
+        workerFreeChoice: true,
         uncappedManagedWorkers: true,
         profileWorkflowAliases: Boolean(this.daemonConfigStore.get().sharedProviderPreferences),
         installationProfileAuthority: Boolean(
