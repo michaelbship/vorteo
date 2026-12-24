@@ -14,6 +14,7 @@ All of it is under `packages/server/src/server/runs/`.
 | ------------------ | ------------------ | ------------------------------------------------------------------------------------------------------- |
 | Saved-graph format | `graph/schema.ts`  | The versioned format of a saved graph: steps, ends and the four shapes                                  |
 | Save checks        | `graph/checks.ts`  | Refuses a graph that breaks a rule, before it can be saved or run                                       |
+| Saved-graph store  | `graph/store.ts`   | `$PASEO_HOME/graphs/<graphId>/v<N>.json`. Checks a graph, then saves it as the next version             |
 | Record format      | `record/moves.ts`  | The start of a run and every kind of move a run can make                                                |
 | Record store       | `record/store.ts`  | One directory per run under `$PASEO_HOME/runs/`, with an append-only list of moves                      |
 | Engine core        | `engine/decide.ts` | Reads a graph and a record, and returns what to do next. No input or output of its own                  |
@@ -27,7 +28,7 @@ A run never stores where it stands. `decide(graph, moves)` walks the graph again
 - **A ticket names one start of one step.** It holds the place in the graph, the try of the nearest Repeat and a count of every start at that place. A finish is accepted only for the ticket that is open. A late finish from an earlier try is refused, and a repeated finish gets the first answer back.
 - **A place is a path of item positions**, joined with dots. Paths of a Choose, sides of a Together and entries of a For each add `p:`, `s:` and `e:` segments. Places never contain names, so renaming a step in a new graph version does not move it.
 - **Starting a Repeat again makes its earlier moves stale.** Moves inside the Repeat from before the `again` move no longer count. Nothing is deleted.
-- **A run uses the graph version it started with.** `run.json` records the graph id and version.
+- **A run uses the graph version it started with.** `run.json` records the graph id and version. A saved version is written once and never changed.
 
 - **Named values travel with the walk, not with the run.** A step sees the values given by the steps the walk passed on the way to it. A side never sees a value its neighbour gave, and a new try of a Repeat never sees a value from the try before. A For each over a list nobody gave runs no entry, and the record says so.
 - **An answer the question did not offer changes nothing.** The run goes on waiting. The driver refuses such an answer before it reaches the record.
@@ -63,6 +64,7 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 ## Known gaps in the formats
 
 - **Expected files.** A run, or a step done by a graph, cannot yet carry the files it plans to change, and a step cannot yet supply that list to a later one. The save check for it is therefore missing. Add the field with the locks, which are its first reader.
+- **A step done by a graph names the graph without a version.** Which version an inner run uses is not decided. Settle it before graphs inside graphs are built.
 - **A For each entry is bound by name only.** No structured field reads it yet, so the save checks have nothing to verify.
 
 ## Decisions
