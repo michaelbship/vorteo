@@ -16,6 +16,7 @@ import {
   type FolderTree,
   type FolderViewRow,
 } from "@/folders-view/model/rows";
+import { withFoldersHeldOpen } from "@/folders-view/model/reveal";
 import { readTreeState, treeThreadEntry, type TreeState } from "@/folders-view/model/tree-wire";
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
 import { useThreadOrder } from "@/components/sidebar/thread-order";
@@ -41,6 +42,7 @@ import {
 } from "./folder-view-threads";
 import { holdFolderSidebarActions } from "./held-actions";
 import { createUnchangedKeeper } from "./keep-unchanged";
+import { foldByHand, useThreadReveal } from "./reveal-on-open";
 import { isFolderSetupInFlight } from "./use-folder-setup";
 import { newEditId } from "./edit-id";
 
@@ -165,6 +167,10 @@ function useFolderSidebarActions(shown: {
         if (folderId !== null) folderCreations.noteCreated(folderId);
         return folderId;
       },
+      setFolderCollapsed(input) {
+        useThreadReveal.setState((state) => foldByHand(state, input));
+        return editable.setFolderCollapsed(input);
+      },
     };
     return holdFolderSidebarActions(tracked, isFolderSetupInFlight);
   }, []);
@@ -248,17 +254,19 @@ export function useBuiltFolderSidebar({
   const threadOrder = useThreadOrder(threads);
   // Until the Host says, a list is drawn as a current Host keeps it, so connecting moves nothing.
   const keepsSpots = useSidebarSyncStatus((state) => state.threadSpotSupport !== "unsupported");
+  const heldOpen = useThreadReveal((state) => state.heldOpen);
+  const drawnState = useMemo(() => withFoldersHeldOpen(treeState, heldOpen), [heldOpen, treeState]);
   const tree = useMemo(
     () =>
       buildFolderTree({
-        tree: treeState,
+        tree: drawnState,
         threads,
         pinnedThreads,
         threadOrder,
         helperOrder: byNeedThenNewest,
         keepsSpots,
       }),
-    [keepsSpots, pinnedThreads, threadOrder, treeState, threads],
+    [drawnState, keepsSpots, pinnedThreads, threadOrder, threads],
   );
   const projectKeysByPlace = useMemo(() => {
     const byServer = new Map<string, Map<string, string>>();

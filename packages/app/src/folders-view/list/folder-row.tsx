@@ -29,12 +29,19 @@ import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import { useSidebarRowFocus } from "@/sidebar-focus/context";
 import { SidebarFocusButton } from "@/sidebar-focus/focus-button";
 import type { SidebarFocusTarget } from "@/sidebar-focus/model";
-import { followRowSurface, hoverGroup, hoverSurface, revealOnGroupHover } from "@/styles/hover";
+import {
+  followRowSurface,
+  hoverGroup,
+  hoverSurface,
+  revealOnGroupHover,
+  rowSurface,
+} from "@/styles/hover";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import { agentStateWord, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { useRowRenameDoubleClick } from "@/components/sidebar/workspace-rename-press";
 import { useIsClassicTheme } from "@/styles/use-is-classic-theme";
 import { useVortonTouch } from "@/vorton-touch";
+import { useHoldsOpenThread } from "../state/reveal-on-open";
 import { useFolderSidebarRequest } from "./folder-requests";
 
 const FOLDER_VIEW_ROW_HOVER_GROUP = "folder-view-row";
@@ -107,6 +114,8 @@ export function FolderRow({
   // Floating, the whole row is one surface and its button fills it. Docked, the button is the row's
   // own box and the controls stand beside it.
   const docked = useIsDockedChrome();
+  // Folded, the row stands for the open thread inside it and is lit as that thread's row would be.
+  const holdsOpenThread = useHoldsOpenThread(folder.id) && docked;
   const boxStyle = useMemo(
     () => [
       sidebarContainerRowStyles.row,
@@ -115,10 +124,14 @@ export function FolderRow({
       density,
       sidebarIndentStyle(depth),
       !docked && !touch && styles.rowHoverable,
+      holdsOpenThread && styles.holdsOpenThread,
     ],
-    [density, depth, docked, touch],
+    [density, depth, docked, holdsOpenThread, touch],
   );
-  const accessibilityState = useMemo(() => ({ expanded: !collapsed }), [collapsed]);
+  const accessibilityState = useMemo(
+    () => ({ expanded: !collapsed, selected: holdsOpenThread }),
+    [collapsed, holdsOpenThread],
+  );
   const [isHovered, setIsHovered] = useState(false);
   const hover = useCallback(() => setIsHovered(true), []);
   const leave = useCallback(() => setIsHovered(false), []);
@@ -235,6 +248,10 @@ const styles = StyleSheet.create((theme) => ({
   rowFrame: { overflow: "hidden" },
   leadingHoverGroup: hoverGroup([FOLDER_VIEW_ROW_HOVER_GROUP, SIDEBAR_LEADING_HOVER_GROUP]),
   rowHoverable: hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
+  holdsOpenThread: {
+    backgroundColor: theme.colors.surfaceSidebarSelected,
+    ...rowSurface(theme.colors.surfaceSidebarSelected),
+  },
   actionsOverlay: {
     position: "absolute",
     top: 0,

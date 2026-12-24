@@ -32,6 +32,7 @@ import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
 import { buildWorkspaceThreadRows } from "@/utils/workspace-agent-activity";
 import { demoFolderSetupInput, demoFolderView } from "../state/demo-setup";
 import { toFolderSidebarThreads } from "../state/folder-view-threads";
+import { FOLDER_LIST_SCROLL_ID } from "../state/row-position";
 import { useFolderSetup } from "../state/use-folder-setup";
 import { FolderSidebarProvider, useFolderSidebar } from "../state/folder-sidebar-provider";
 import { FolderRail } from "./folder-rail";
@@ -193,6 +194,7 @@ function SidebarScroll({ children }: { children: ReactNode }) {
   return (
     <ScrollView
       ref={setScrollRef}
+      testID={FOLDER_LIST_SCROLL_ID}
       style={styles.scroll}
       onScroll={onScroll}
       scrollEventThrottle={16}
