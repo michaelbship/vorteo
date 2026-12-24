@@ -44,7 +44,7 @@ function reportSidebarScrollOffset(offset: number): void {
 
 /**
  * Tracks whether the active sidebar list is scrolled down and exposes a smooth, rapid scroll-to-top
- * handler for the sidebar toolbar's double-caret button.
+ * handler for the pinned icon row and, where that row is absent, the toolbar's double-caret button.
  */
 export const useSidebarScrollTop = create<SidebarScrollTopState>((set) => ({
   scrolled: false,
@@ -110,7 +110,7 @@ export function animateElementScrollToTop(node: HTMLElement, onComplete?: () => 
   return cancel;
 }
 
-/** Connects a sidebar ScrollView / FlatList to the toolbar's scroll-to-top button. */
+/** Connects a sidebar ScrollView / FlatList to the sidebar's scroll-to-top controls. */
 export function useSidebarScrollTopController(
   forwardOnScroll?: (event: NativeSyntheticEvent<NativeScrollEvent>) => void,
   enabled = true,
