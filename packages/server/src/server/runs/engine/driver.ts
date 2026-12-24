@@ -169,8 +169,13 @@ function stopMade(moves: Move[], ticket: Ticket): boolean {
   return moves.some((move) => move.move === "stop-made" && sameTicket(move.ticket, ticket));
 }
 
+/** Whether the run is being stopped: its open steps are about to be closed, and none may begin. */
+function isStopping(moves: Move[]): boolean {
+  return moves.some((move) => move.move === "stop-pressed");
+}
+
 /** Tickets whose stop is in the record and has not been made: closed, or out of time. */
-function stopsOwed(moves: Move[]): { ticket: Ticket; why: StopReason }[] {
+export function stopsOwed(moves: Move[]): { ticket: Ticket; why: StopReason }[] {
   const owed: { ticket: Ticket; why: StopReason }[] = [];
   for (const move of moves) {
     if (move.move === "closed") owed.push({ ticket: move.ticket, why: move.why });
@@ -363,8 +368,10 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
       const record = await store.read(runId);
       // Another start may have tied the ticket since this one was found to be owed.
       if (linkOf(record.moves, ticket)) return null;
-      // Stop may have been pressed, or the ticket closed, since the start was written.
-      const { open } = decide(await graphOf(record), record.moves);
+      // Stop may have been pressed, or the ticket closed, since the start was written. A ticket
+      // stays open after Stop until its own stop is written, so Stop is looked for by itself.
+      const { open, ended } = decide(await graphOf(record), record.moves);
+      if (ended !== null || isStopping(record.moves)) return null;
       if (!open.some((candidate) => sameTicket(candidate, ticket))) return null;
       let link: Promise<StepLink>;
       try {
@@ -414,13 +421,13 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
     if (stopMade(record.moves, ticket)) return;
     const first = await stopOf(record, ticket, why);
     await ports.stopStep(first);
-    // The step's start may be at the port now. The stop above lets the port give it up, and a
-    // start that got through all the same has a link by the time this wait is over.
-    const pending = starting.get(startKey(runId, ticket));
-    if (pending) {
-      await pending.done;
+    if (!first.link) {
+      // The step's start may be at the port now, or may have got through while the stop above
+      // was being made. That stop lets the port give the start up. A start that got through all
+      // the same has written its link by the time this wait is over, and is stopped by it.
+      await starting.get(startKey(runId, ticket))?.done;
       const after = await stopOf(await store.read(runId), ticket, why);
-      if (after.link && !first.link) await ports.stopStep(after);
+      if (after.link) await ports.stopStep(after);
     }
     await inTurn(runId, async () => {
       const latest = await store.read(runId);
@@ -495,9 +502,7 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
     if (ended !== null) effects.push({ kind: "end", end: ended });
     // Stop was pressed, or the run ended: nothing is started, looked at or asked again. What is
     // still open is closed by the `advance` that follows.
-    if (ended !== null || moves.some((move) => move.move === "stop-pressed")) {
-      return { effects, checks };
-    }
+    if (ended !== null || isStopping(moves)) return { effects, checks };
     for (const asked of openQuestions(moves)) {
       const action = actionsBefore(graph, moves, asked.n).find(
         (candidate): candidate is AskAction =>

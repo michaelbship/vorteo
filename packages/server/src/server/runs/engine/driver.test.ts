@@ -143,6 +143,11 @@ function ticketOf(seen: Outside, name: string): Ticket {
   return start.ticket;
 }
 
+async function movesMade(): Promise<string[]> {
+  const { moves } = await store.read(RUN);
+  return moves.map((move) => move.move);
+}
+
 function names(seen: Outside): string[] {
   return seen.starts.map((start) => start.step.name);
 }
@@ -315,20 +320,26 @@ describe("run driver", () => {
 
   it("stops a step whose start got through after Stop, before the stop is written down", async () => {
     const seen = outside();
+    const atPort = Promise.withResolvers<void>();
     const stopAsked = Promise.withResolvers<void>();
     const startStep = seen.ports.startStep;
     const stopStep = seen.ports.stopStep;
     // A port that cannot give the start up: the thread exists by the time it hears of the stop.
     seen.ports.startStep = async (start) => {
+      atPort.resolve();
       await stopAsked.promise;
       return startStep(start);
     };
+    // The first stop is still being made when the start gets through and writes its link.
     seen.ports.stopStep = async (stop) => {
       await stopStep(stop);
       stopAsked.resolve();
+      if (stop.link) return;
+      await expect.poll(movesMade).toContain("started");
     };
     const driver = createRunDriver({ store, ports: seen.ports });
     await driver.start(runStart);
+    await atPort.promise;
     await driver.stop(RUN);
     await driver.settled(RUN);
 
@@ -339,6 +350,18 @@ describe("run driver", () => {
     const order = moves.map((move) => move.move);
     expect(order.slice(0, 4)).toEqual(["about-to-start", "stop-pressed", "closed", "started"]);
     expect(order.slice(4).toSorted()).toEqual(["ended", "stop-made"]);
+  });
+
+  it("begins no step once Stop is in the record, though its ticket is still open", async () => {
+    await store.create(runStart);
+    const seen = outside();
+    const driver = createRunDriver({ store, ports: seen.ports });
+    // Stop is written between the start being owed and the start being made.
+    await Promise.all([driver.advance(RUN), driver.stop(RUN)]);
+    await driver.settled(RUN);
+
+    expect(names(seen)).toEqual([]);
+    expect(seen.ends).toEqual(["Stopped"]);
   });
 
   it("makes one start for two recoveries, and holds a finish until that start is written", async () => {

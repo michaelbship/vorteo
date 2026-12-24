@@ -448,6 +448,9 @@ export function createAgentStepPort({
         return result;
       });
       signal.throwIfAborted();
+      // A brief the thread took just as the wait ran out: the step failed, so the catch below
+      // stops the turn it began.
+      if (overdue.aborted) throw overdue.reason;
       entry.briefed = true;
       // Briefed before a crash: its turn may have ended while nobody was listening.
       if (delivery === "already") lookIn(entry, AFTER_RESTART_MS);

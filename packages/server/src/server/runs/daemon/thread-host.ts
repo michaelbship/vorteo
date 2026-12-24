@@ -103,7 +103,7 @@ export function createThreadHost({
       runOptions: { origin: "agent", clientMessageId: messageId },
     });
     if (disposition !== "turn_started") return "busy";
-    await waitForAgentRunStartWithTimeout(agentManager, agentId);
+    await waitForAgentRunStartWithTimeout(agentManager, agentId, signal);
     return "sent";
   }
 

@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { GRAPH_RUN_LABEL, GRAPH_TICKET_LABEL, ticketOfLabel } from "./daemon/labels.js";
 import { decide, stepAt, type FinishVerdict } from "./engine/decide.js";
-import { createRunDriver, type RunDriver } from "./engine/driver.js";
+import { createRunDriver, stopsOwed, type RunDriver } from "./engine/driver.js";
 import type { SavedGraph } from "./graph/schema.js";
 import { createGraphStore, type SaveVerdict } from "./graph/store.js";
 import type { Move, RunStart, StepLink, StepResult, Ticket } from "./record/moves.js";
@@ -304,7 +304,8 @@ export function createRunService(options: RunServiceOptions): RunService {
     if (ended !== null) {
       const endedAt = record.moves.findLast((move) => move.move === "ended")?.at;
       const age = endedAt ? now().getTime() - Date.parse(endedAt) : 0;
-      if (age > CLOSE_AGAIN_FOR_MS) return;
+      // A step still to be stopped is stopped however long ago the run ended.
+      if (age > CLOSE_AGAIN_FOR_MS && !stopsOwed(record.moves).length) return;
     }
     await runs.recover(runId);
   }

@@ -55,7 +55,7 @@ A run never stores where it stands. `decide(graph, moves)` walks the graph again
 - **A command that changes something outside the worktree is never cut off half way.** The stop port receives the step, lets such a command end and drops its result.
 - **One reader-then-writer per run at a time.** Two finishes that arrive together cannot both decide from the same record.
 - **One start and one stop per ticket at a time.** A start is set down in the same turn that finds it is owed, and two recoveries that overlap share it. A finish for the ticket waits until that start has written what the step is tied to.
-- **No step begins after its stop.** The last look at the record and the call to the start port happen in one turn. A stop written afterwards asks the port to give the start up, waits for it, and stops again with the link when the start got through. Only then is the stop written down. The run's end may be written before that.
+- **No step begins after its stop.** Once Stop is in the record no start is made, though the tickets stay open until each is closed. The last look at the record and the call to the start port happen in one turn. A stop written afterwards asks the port to give the start up, waits for it, and stops again with the link when the start got through, also when it got through while the first stop was being made. Only then is the stop written down. The run's end may be written before that.
 - **A start port must not wait for `finish` on its own ticket.** That finish waits for the start, so each would wait for the other.
 - **A call returns once its own move is on disk.** Starting, finishing, answering and stopping do not wait for what follows. The thread that finishes a step still holds its place under the worker limit until its call returns, so waiting inside the call for the next step to start could wait for ever. `settled` waits for what follows, and a failure there goes to `onError`.
 
@@ -100,11 +100,13 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 - **A thread finishes its step with `finish_step`.** The tool is offered to every thread when the setting is on, and refuses a thread that does no step.
 - **A check command runs in the run's directory** with a small fixed environment plus the named values. Its whole output is kept as `output.log` in the step's directory. After a daemon restart a leftover process is ended only when its process id and start time both match what was written down, and the check runs again under the same ticket.
 - **Your questions arrive on the thread that started the run**, asked by the daemon. Every question also offers "Stop the run". A question you or the thread withdraws is asked again, up to five times. An answer given while the daemon was down is read at the next start.
-- **Waiting for room ends** after the step's time limit, or 60 minutes when it has none. A brief still on its way then is not given, and nothing more is tried. The step fails with the last refusal, and you are asked.
+- **Waiting for room ends** after the step's time limit, or 60 minutes when it has none. A brief still on its way then is not given, a turn it began just then is stopped, and nothing more is tried. The step fails with the last refusal, and you are asked.
 - **A step told to use a different account from another step fails when that cannot be made certain.**
 - **A check's output is cut off at about 100 MB** and the check fails. Nothing watches the size while the daemon is down.
 - **A thread somebody stopped is reminded again after a daemon restart**, unless it runs under a quota reserve. The daemon keeps no record of a manual stop for other threads.
 - **A step's time limit starts again from zero after a daemon restart.**
+- **The command check reads the account's settings as they are now**, not as they were when the starting thread's session began. A thread whose tools were taken away, then given back in settings without the thread being started again, counts as free to run commands while its session may still be narrowed. For the drills, start from a fresh thread.
+- **A shutdown in the middle of a stop leaves that stop to the next daemon.** The start it waits for never answers once the ports are closed, so the stop is made again from the record after the restart.
 
 ## Drills still to run
 
