@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { CLAIM_TTL_MS } from "./claim-lock.js";
-import type { ClaimedPush, TakeVerdict, WorkClaims } from "./work-claims.js";
+import type { ClaimedPush, HoldVerdict, TakeVerdict, WorkClaims } from "./work-claims.js";
 import { workItemKey, type WorkItem } from "./work-item.js";
 
 /**
@@ -33,13 +33,16 @@ export interface RunLocks {
    * carry on nor end the run, and ask again.
    */
   resume(claim: RunClaim): Promise<boolean>;
-  /** Pushes a branch together with the claim, so a run that lost the claim cannot land it. */
+  /**
+   * Pushes a branch together with the claim, so a run that lost the claim cannot land it. When
+   * it throws, the push may have landed, and `onLost` says separately if the claim is gone.
+   */
   push(claim: RunClaim, work: ClaimedPush): Promise<"pushed" | "lost">;
   /**
    * For an effect that cannot share a Git push, such as a comment or a merge through the API.
-   * Reads the claim, then acts. This is weaker than `push`: the claim can lapse and be taken
-   * between the two, or while the effect is on its way. So the effect must be safe to repeat, and
-   * must do no harm when another holder makes it too.
+   * Reads the claim, renews it when little time is left, then acts. This is weaker than `push`:
+   * the claim can change between the two, or run out during a slow effect. So the effect must be
+   * safe to repeat, and must do no harm when another holder makes it too.
    */
   actWhileHeld<T>(
     claim: RunClaim,
@@ -55,7 +58,10 @@ export interface RunLocksOptions {
   /** The claims for an item, or null when this Host cannot claim items like it. */
   claimsFor(item: WorkItem): WorkClaims | null;
   now(): Date;
-  /** Called once for each claim found lost while it was held here. */
+  /**
+   * Called once for each claim found lost while it was held here, at the latest when it runs out,
+   * even if a renewal or a push is still waiting for an answer.
+   */
   onLost(claim: RunClaim): void;
   /** A renewal did not get through. It is tried again until the claim runs out. */
   onProblem(claim: RunClaim, error: unknown): void;
@@ -65,11 +71,15 @@ export interface RunLocksOptions {
 const RENEW_BEFORE_END_MS = CLAIM_TTL_MS / 2;
 /** Each try may cost one of the Host's writes to GitHub, which are limited. */
 const RETRY_AFTER_MS = 5 * 60 * 1000;
+/** An effect outside Git starts only with this much time left on the claim. */
+const ACT_BEFORE_END_MS = 10 * 60 * 1000;
 
 interface Hold {
   claim: RunClaim;
   expiresAtMs: number;
-  timer: NodeJS.Timeout | null;
+  renewal: NodeJS.Timeout | null;
+  /** Runs apart from the claim's turns, so a call that never answers cannot hide the end. */
+  end: NodeJS.Timeout | null;
 }
 
 function keyOf({ runId, item, step }: RunClaim): string {
@@ -114,47 +124,97 @@ export function createRunLocks(options: RunLocksOptions): RunLocks {
     return claims;
   }
 
+  /** A listener that throws must not change what happens to the claim. */
+  function tell(listener: () => void): void {
+    try {
+      listener();
+    } catch {
+      // There is nobody else to tell.
+    }
+  }
+
+  function stopTimers(hold: Hold): void {
+    if (hold.renewal) clearTimeout(hold.renewal);
+    if (hold.end) clearTimeout(hold.end);
+    hold.renewal = null;
+    hold.end = null;
+  }
+
   function drop(claim: RunClaim): boolean {
     const hold = holds.get(keyOf(claim));
-    if (hold?.timer) clearTimeout(hold.timer);
+    if (hold) stopTimers(hold);
     return holds.delete(keyOf(claim));
   }
 
   function lose(claim: RunClaim): void {
-    if (drop(claim)) options.onLost(claim);
+    if (drop(claim)) tell(() => options.onLost(claim));
+  }
+
+  function timerAt(atMs: number, action: () => void): NodeJS.Timeout {
+    const timer = setTimeout(action, Math.max(0, atMs - now()));
+    timer.unref();
+    return timer;
   }
 
   function renewAt(hold: Hold, atMs: number): void {
-    if (hold.timer) clearTimeout(hold.timer);
-    hold.timer = null;
-    if (closed) return;
-    hold.timer = setTimeout(
-      () => void inTurn(hold.claim, () => renew(hold)),
-      Math.max(0, Math.min(atMs, hold.expiresAtMs) - now()),
-    );
-    hold.timer.unref();
+    if (hold.renewal) clearTimeout(hold.renewal);
+    hold.renewal = closed ? null : timerAt(atMs, () => void inTurn(hold.claim, () => renew(hold)));
+  }
+
+  function watchEnd(hold: Hold): void {
+    if (hold.end) clearTimeout(hold.end);
+    hold.end = closed
+      ? null
+      : timerAt(hold.expiresAtMs, () => {
+          // The clock may have been set back since the timer was.
+          if (now() < hold.expiresAtMs) watchEnd(hold);
+          else lose(hold.claim);
+        });
   }
 
   function keep(claim: RunClaim, expiresAtMs: number): void {
-    const hold = holds.get(keyOf(claim)) ?? { claim, expiresAtMs, timer: null };
+    const hold = holds.get(keyOf(claim)) ?? { claim, expiresAtMs, renewal: null, end: null };
     hold.expiresAtMs = expiresAtMs;
     holds.set(keyOf(claim), hold);
     renewAt(hold, expiresAtMs - RENEW_BEFORE_END_MS);
+    watchEnd(hold);
   }
 
   /** Call in turn. Never throws. */
   async function renew(hold: Hold): Promise<void> {
     const { claim } = hold;
-    if (closed || holds.get(keyOf(claim)) !== hold) return;
+    // Once the run was told the claim is lost, or gave it back, a late answer changes nothing.
+    const over = () => holds.get(keyOf(claim)) !== hold;
+    if (closed || over()) return;
     try {
       const verdict = await claimsOf(claim).renew(claim.item, generationOf(claim));
+      if (over()) return;
       if (verdict.kind === "lost") lose(claim);
       else keep(claim, verdict.expiresAtMs);
     } catch (error) {
-      options.onProblem(claim, error);
-      // Nothing may be pushed once the claim has run out, whether or not anyone took it.
-      if (now() >= hold.expiresAtMs) lose(claim);
-      else renewAt(hold, now() + RETRY_AFTER_MS);
+      if (!over()) renewAt(hold, now() + RETRY_AFTER_MS);
+      tell(() => options.onProblem(claim, error));
+    }
+  }
+
+  /** Call in turn. The claim as it is now, renewed first when too little time is left to act. */
+  async function readyToAct(claim: RunClaim): Promise<HoldVerdict> {
+    const claims = claimsOf(claim);
+    const generation = generationOf(claim);
+    const verdict = await claims.check(claim.item, generation);
+    if (verdict.kind === "lost" || verdict.expiresAtMs - now() >= ACT_BEFORE_END_MS) return verdict;
+    const renewed = await claims.renew(claim.item, generation);
+    if (renewed.kind === "held" && holds.has(keyOf(claim))) keep(claim, renewed.expiresAtMs);
+    return renewed;
+  }
+
+  /** Call in turn. A push that failed says nothing about the claim, so that is asked by itself. */
+  async function loseIfGone(claim: RunClaim): Promise<void> {
+    try {
+      const verdict = await claimsOf(claim).check(claim.item, generationOf(claim));
+      if (verdict.kind === "lost") lose(claim);
+    } catch {
+      // Not known. The next renewal finds out, or the claim runs out.
     }
   }
 
@@ -172,23 +232,30 @@ export function createRunLocks(options: RunLocksOptions): RunLocks {
     resume(claim) {
       return inTurn(claim, async () => {
         const verdict = await claimsOf(claim).check(claim.item, generationOf(claim));
-        if (verdict.kind === "lost") return false;
+        if (verdict.kind === "lost") {
+          // This answer tells the caller, so `onLost` must not tell it again later.
+          drop(claim);
+          return false;
+        }
         keep(claim, verdict.expiresAtMs);
         return true;
       });
     },
     push(claim, work) {
       return inTurn(claim, async () => {
-        const outcome = await claimsOf(claim).push(claim.item, generationOf(claim), work);
-        if (outcome === "lost") lose(claim);
-        return outcome;
+        try {
+          const outcome = await claimsOf(claim).push(claim.item, generationOf(claim), work);
+          if (outcome === "lost") lose(claim);
+          return outcome;
+        } catch (error) {
+          await loseIfGone(claim);
+          throw error;
+        }
       });
     },
     async actWhileHeld(claim, effect) {
       // Only the check waits its turn. A slow effect must not hold up a renewal.
-      const verdict = await inTurn(claim, () =>
-        claimsOf(claim).check(claim.item, generationOf(claim)),
-      );
+      const verdict = await inTurn(claim, () => readyToAct(claim));
       if (verdict.kind === "lost") {
         lose(claim);
         return { kind: "lost" };
@@ -198,14 +265,14 @@ export function createRunLocks(options: RunLocksOptions): RunLocks {
     release(claim) {
       drop(claim);
       return inTurn(claim, async () => {
-        // A renewal that was under way may have kept it again.
+        // A take or a resume that was under way may have kept it again.
         drop(claim);
         await claimsOf(claim).release(claim.item, generationOf(claim));
       });
     },
     async close() {
       closed = true;
-      for (const hold of holds.values()) if (hold.timer) clearTimeout(hold.timer);
+      for (const hold of holds.values()) stopTimers(hold);
       await Promise.all(turns.values());
     },
   };

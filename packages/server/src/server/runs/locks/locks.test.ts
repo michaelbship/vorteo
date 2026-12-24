@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,8 +10,8 @@ import { createIssueWorkClaims } from "../../factory/lean/machines/issue-work-cl
 import { CLAIM_TTL_MS, type ClaimStore } from "./claim-lock.js";
 import type { ClaimKeys } from "./claim-signature.js";
 import { createWorkItemStore } from "./git-refs.js";
-import { createJobClaims } from "./job-claims.js";
-import { createRunLocks, type RunClaim } from "./run-locks.js";
+import { createJobClaims, removeUnreadableJobClaim } from "./job-claims.js";
+import { createRunLocks, type RunClaim, type RunLocksOptions } from "./run-locks.js";
 import type { WorkClaims } from "./work-claims.js";
 import { claimRefOf, type JobItem } from "./work-item.js";
 
@@ -53,7 +53,13 @@ function jobClaims(store: ClaimStore, installation: string, keys: ClaimKeys | nu
   return createJobClaims({ repository, installation, store, now, keys });
 }
 
-function host(claims: WorkClaims) {
+const seal = (payload: Uint8Array) => createHash("sha512").update(payload).digest("base64");
+const testKeys: ClaimKeys = {
+  sign: seal,
+  verify: (_installation, payload, signature) => seal(payload) === signature,
+};
+
+function host(claims: WorkClaims, listeners: Partial<RunLocksOptions> = {}) {
   const lost: RunClaim[] = [];
   const problems: unknown[] = [];
   const locks = createRunLocks({
@@ -61,6 +67,7 @@ function host(claims: WorkClaims) {
     now,
     onLost: (claim) => lost.push(claim),
     onProblem: (_claim, error) => problems.push(error),
+    ...listeners,
   });
   return { ...locks, lost, problems };
 }
@@ -138,12 +145,7 @@ describe("claims held by runs", () => {
 
   it("refuses a signed claim copied from another job, and an unsigned one", async () => {
     const { refs, store } = sharedRefs();
-    const seal = (payload: Uint8Array) => createHash("sha512").update(payload).digest("base64");
-    const keys: ClaimKeys = {
-      sign: seal,
-      verify: (_installation, payload, signature) => seal(payload) === signature,
-    };
-    const signed = jobClaims(store, "host_a", keys);
+    const signed = jobClaims(store, "host_a", testKeys);
     await host(signed).take(claimOf("run-a"));
     const release: JobItem = { ...merge, name: "release" };
     const { revision, body } = refs.get(claimRefOf(merge))!;
@@ -161,6 +163,121 @@ describe("claims held by runs", () => {
     refs.clear();
     await host(jobClaims(store, "host_b")).take(claimOf("run-b"));
     await expect(host(signed).take(claimOf("run-a"))).rejects.toThrow();
+
+    // Only a person's repair clears it, and only the very claim that was looked at.
+    const options = { repository, installation: "host_a", store, keys: testKeys };
+    const repair = (at: string) => removeUnreadableJobClaim(options, "merge", at);
+    const unreadable = refs.get(claimRefOf(merge))!.revision;
+    expect(await repair("another")).toBe("changed");
+    expect(await repair(unreadable)).toBe("removed");
+    expect(await host(signed).take(claimOf("run-a"))).toMatchObject({ kind: "taken" });
+    expect(await repair(refs.get(claimRefOf(merge))!.revision)).toBe("readable");
+  });
+
+  it("reports a lost claim although its renewal never answers", async () => {
+    const claims = jobClaims(sharedRefs().store, "host_a");
+    const a = host({ ...claims, renew: () => new Promise(() => {}) });
+    await a.take(claimOf("run-a"));
+    await vi.advanceTimersByTimeAsync(CLAIM_TTL_MS - MINUTE);
+    expect(a.lost).toEqual([]);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(a.lost).toEqual([claimOf("run-a")]);
+  });
+
+  it("goes on renewing when the listener for problems throws", async () => {
+    const shared = sharedRefs();
+    const onProblem = vi.fn(() => {
+      throw new Error("The listener failed.");
+    });
+    const a = host(jobClaims(shared.store, "host_a"), { onProblem });
+    await a.take(claimOf("run-a"));
+    shared.setOnline(false);
+    await vi.advanceTimersByTimeAsync(CLAIM_TTL_MS / 2 + MINUTE);
+    expect(onProblem).toHaveBeenCalled();
+    shared.setOnline(true);
+    await vi.advanceTimersByTimeAsync(CLAIM_TTL_MS);
+    expect(await a.resume(claimOf("run-a"))).toBe(true);
+    expect(a.lost).toEqual([]);
+  });
+
+  it("does not report a loss again after resume has said so", async () => {
+    const { refs, store } = sharedRefs();
+    const a = host(jobClaims(store, "host_a"));
+    await a.take(claimOf("run-a"));
+    refs.clear();
+    expect(await a.resume(claimOf("run-a"))).toBe(false);
+    await vi.advanceTimersByTimeAsync(2 * CLAIM_TTL_MS);
+    expect(a.lost).toEqual([]);
+  });
+
+  it("renews a claim about to run out before it acts on it", async () => {
+    const { refs, store } = sharedRefs();
+    const a = host(jobClaims(store, "host_a"));
+    await a.take(claimOf("run-a"));
+    await a.close();
+    await vi.advanceTimersByTimeAsync(CLAIM_TTL_MS - MINUTE);
+    const endsAt = () => JSON.parse(refs.get(claimRefOf(merge))!.body).record.expiresAt * 1000;
+    const left = await a.actWhileHeld(claimOf("run-a"), async () => endsAt() - Date.now());
+    expect(left).toEqual({ kind: "done", value: CLAIM_TTL_MS });
+  });
+
+  it("keeps or releases a claim that its own late renewal changed", async () => {
+    const { store } = sharedRefs();
+    const generation = "0b9a3c52-8a0e-4d6b-9c1f-2f7a4f0c9e11";
+    let late = false;
+    const claims = jobClaims(
+      {
+        ...store,
+        async compareAndSwap(item, expected, body) {
+          if (late) {
+            late = false;
+            await jobClaims(store, "host_a").renew(item, generation);
+          }
+          return store.compareAndSwap(item, expected, body);
+        },
+      },
+      "host_a",
+    );
+    await claims.take(merge, generation);
+    late = true;
+    expect(await claims.renew(merge, generation)).toMatchObject({ kind: "held" });
+    late = true;
+    await claims.release(merge, generation);
+    const next = host(jobClaims(store, "host_b"));
+    expect(await next.take(claimOf("run-b"))).toMatchObject({ kind: "taken" });
+    await next.close();
+  });
+
+  it("goes by the duration a claim states, and keeps facts it does not know", async () => {
+    const { refs, store } = sharedRefs();
+    const ref = claimRefOf(merge);
+    const generation = "0b9a3c52-8a0e-4d6b-9c1f-2f7a4f0c9e11";
+    const nonce = "6b1f3c52-8a0e-4d6b-9c1f-2f7a4f0c9e11";
+    const fourHours = 4 * 60 * 60;
+    const expiresAt = Date.now() / 1000 + fourHours;
+    // Written out in full: no job claim exists yet, and from the first one on this must not change.
+    const files = `{"files":["a.ts"]}`;
+    const bytes = `["vorteo/lock/job/v1","owner/repo","merge","host_a","${generation}","${nonce}",${fourHours},${expiresAt},false,${files}]`;
+    const body = `{"kind":"signed-job","repository":"owner/repo","job":"merge","record":{"version":1,"installation":"host_a","generation":"${generation}","nonce":"${nonce}","durationSeconds":${fourHours},"expiresAt":${expiresAt},"released":false,"extensions":${files}},"signature":"${seal(Buffer.from(bytes))}"}`;
+    refs.set(ref, { revision: "first", body });
+
+    const other = host(jobClaims(store, "host_b", testKeys));
+    vi.advanceTimersByTime((fourHours - 60) * 1000);
+    expect(await other.take(claimOf("run-b"))).toMatchObject({ kind: "elsewhere" });
+    // Run out, and seen unchanged for longer than this Host's own claims last. Not for four hours.
+    vi.advanceTimersByTime(CLAIM_TTL_MS + 2 * MINUTE);
+    expect(await other.take(claimOf("run-b"))).toMatchObject({ kind: "elsewhere" });
+    vi.advanceTimersByTime(CLAIM_TTL_MS);
+    expect(await other.take(claimOf("run-b"))).toMatchObject({ kind: "taken" });
+    await other.close();
+
+    vi.setSystemTime(expiresAt * 1000 - MINUTE);
+    refs.set(ref, { revision: "first", body });
+    const holder = jobClaims(store, "host_a", testKeys);
+    expect(await holder.renew(merge, generation)).toMatchObject({ kind: "held" });
+    expect(JSON.parse(refs.get(ref)!.body).record.extensions).toEqual({ files: ["a.ts"] });
+    refs.set(ref, { revision: "first", body: body.replace("a.ts", "b.ts") });
+    await expect(holder.check(merge, generation)).rejects.toThrow("signature is invalid");
   });
 
   it("holds an issue for one run through Factory's own claim", async () => {
@@ -168,6 +285,7 @@ describe("claims held by runs", () => {
     const base = "a".repeat(40);
     const item = { kind: "issue", repository, number: 3 } as const;
     let head: string | null = null;
+    let afterPush = () => {};
     const port = createUnsignedHostLeasePort({
       repository,
       installation: "host_a",
@@ -180,6 +298,7 @@ describe("claims held by runs", () => {
           if (head !== work.expectedHead) return false;
           if (!(await store.compareAndSwap({ ...item, number }, expected, body))) return false;
           head = work.head;
+          afterPush();
           return true;
         },
       },
@@ -206,78 +325,109 @@ describe("claims held by runs", () => {
     expect(await a.push(claim, work)).toBe("pushed");
     expect(head).toBe(work.head);
 
+    // The claim runs out after the push landed and before it was confirmed.
+    const next = { ...work, expectedHead: work.head, head: "c".repeat(40) };
+    const before = refs.get(claimRefOf(item))!;
+    const pushedAt = Date.now();
+    afterPush = () => vi.setSystemTime(pushedAt + CLAIM_TTL_MS);
+    await expect(a.push(claim, next)).rejects.toThrow("Could not confirm the push");
+    expect(head).toBe(next.head);
+    expect(a.lost).toEqual([claim]);
+    afterPush = () => {};
+    vi.setSystemTime(pushedAt);
+    refs.set(claimRefOf(item), before);
+    expect(await a.resume(claim)).toBe(true);
+
     // Somebody else's claim is in its place. The run learns of it at its next renewal.
     refs.delete(claimRefOf(item));
     await vi.advanceTimersByTimeAsync(CLAIM_TTL_MS);
-    expect(a.lost).toEqual([claim]);
+    expect(a.lost).toEqual([claim, claim]);
   });
 });
 
-// The proof that a push cannot outlive its claim has to come from Git itself.
-it("refuses a push from a Host that lost the job while it was about to push", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "vorteo-job-claim-"));
-  const remote = join(directory, "remote");
-  const git = (...args: string[]) =>
-    execFileSync(
-      "git",
-      ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args],
-      {
-        encoding: "utf8",
-        input: "",
-      },
-    ).trim();
-  let ahead = 0;
-  function gitHost(installation: string) {
-    const cwd = join(directory, installation);
-    git("init", "--quiet", "--bare", cwd);
-    git("-C", cwd, "remote", "add", "origin", remote);
-    const store = createWorkItemStore({
-      cwd,
-      repository,
-      localRemote: remote,
-      chargeMutation: async () => {},
-    });
-    const clock = () => new Date(Date.now() + ahead);
-    return host(createJobClaims({ repository, installation, store, now: clock, keys: null }));
-  }
-  try {
-    git("init", "--quiet", "--bare", remote);
-    const a = gitHost("host_a");
-    const b = gitHost("host_b");
-    const source = join(directory, "host_a");
-    const tree = git("-C", source, "mktree");
-    const commit = (message: string, ...parents: string[]) =>
-      git("-C", source, "commit-tree", tree, ...parents.flatMap((p) => ["-p", p]), "-m", message);
-    const base = commit("base");
-    const next = commit("next", base);
-    git("-C", source, "push", "--quiet", "origin", `${base}:refs/heads/main`);
-    const main = () => git("-C", remote, "rev-parse", "refs/heads/main");
-    const work = { ref: "refs/heads/main", expectedHead: base, sourceGitDirectory: source };
+// The proof that a push cannot outlive its claim has to come from Git itself. The hook is a shell
+// script, so this does not run on Windows.
+it.skipIf(process.platform === "win32")(
+  "refuses a push from a Host that lost the job while it was about to push",
+  async () => {
+    const directory = mkdtempSync(join(tmpdir(), "vorteo-job-claim-"));
+    const remote = join(directory, "remote");
+    const git = (...args: string[]) =>
+      execFileSync(
+        "git",
+        ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args],
+        {
+          encoding: "utf8",
+          input: "",
+        },
+      ).trim();
+    let ahead = 0;
+    function gitHost(installation: string) {
+      const cwd = join(directory, installation);
+      git("init", "--quiet", "--bare", cwd);
+      git("-C", cwd, "remote", "add", "origin", remote);
+      const store = createWorkItemStore({
+        cwd,
+        repository,
+        localRemote: remote,
+        chargeMutation: async () => {},
+      });
+      const clock = () => new Date(Date.now() + ahead);
+      return host(createJobClaims({ repository, installation, store, now: clock, keys: null }));
+    }
+    try {
+      git("init", "--quiet", "--bare", remote);
+      const a = gitHost("host_a");
+      const b = gitHost("host_b");
+      const source = join(directory, "host_a");
+      const tree = git("-C", source, "mktree");
+      const commit = (message: string, ...parents: string[]) =>
+        git("-C", source, "commit-tree", tree, ...parents.flatMap((p) => ["-p", p]), "-m", message);
+      const base = commit("base");
+      const next = commit("next", base);
+      git("-C", source, "push", "--quiet", "origin", `${base}:refs/heads/main`);
+      const main = () => git("-C", remote, "rev-parse", "refs/heads/main");
+      const work = { ref: "refs/heads/main", expectedHead: base, sourceGitDirectory: source };
 
-    await a.take(claimOf("run-a"));
-    await expect(a.push(claimOf("run-a"), { ...work, head: commit("rewritten") })).rejects.toThrow(
-      "drop commits",
-    );
-    await b.take(claimOf("run-b"));
-    const stale = a.push(claimOf("run-a"), {
-      ...work,
-      head: next,
-      async authorize() {
-        // The holder has passed every check. Its clock stands still while another Host's moves on.
-        ahead = CLAIM_TTL_MS + MINUTE;
-        expect(await b.take(claimOf("run-b"))).toMatchObject({ kind: "taken" });
-        ahead = 0;
-      },
-    });
-    expect(await stale).toBe("lost");
-    expect(a.lost).toEqual([claimOf("run-a")]);
-    expect(main()).toBe(base);
+      await a.take(claimOf("run-a"));
+      await expect(
+        a.push(claimOf("run-a"), { ...work, head: commit("rewritten") }),
+      ).rejects.toThrow("drop commits");
+      await b.take(claimOf("run-b"));
+      const stale = a.push(claimOf("run-a"), {
+        ...work,
+        head: next,
+        async authorize() {
+          // The holder has passed every check. Its clock stands still while another Host's moves on.
+          ahead = CLAIM_TTL_MS + MINUTE;
+          expect(await b.take(claimOf("run-b"))).toMatchObject({ kind: "taken" });
+          ahead = 0;
+        },
+      });
+      expect(await stale).toBe("lost");
+      expect(a.lost).toEqual([claimOf("run-a")]);
+      expect(main()).toBe(base);
 
-    expect(await b.push(claimOf("run-b"), { ...work, head: next })).toBe("pushed");
-    expect(main()).toBe(next);
-    await Promise.all([a.close(), b.close()]);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-  // Git is slow to start on a busy machine.
-}, 60_000);
+      expect(await b.push(claimOf("run-b"), { ...work, head: next })).toBe("pushed");
+      expect(main()).toBe(next);
+
+      // Another commit lands on the branch before the push can be confirmed. It landed all the same.
+      const landed = commit("landed", next);
+      const followed = commit("followed", landed);
+      git("-C", source, "push", "--quiet", "origin", `${followed}:refs/heads/other`);
+      writeFileSync(
+        join(remote, "hooks", "post-receive"),
+        `#!/bin/sh\ngit update-ref refs/heads/main ${followed} ${landed}\n`,
+        { mode: 0o700 },
+      );
+      const last = { ...work, expectedHead: next, head: landed };
+      expect(await b.push(claimOf("run-b"), last)).toBe("pushed");
+      expect(main()).toBe(followed);
+      await Promise.all([a.close(), b.close()]);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+    // Git is slow to start on a busy machine.
+  },
+  60_000,
+);

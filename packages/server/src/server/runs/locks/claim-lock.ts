@@ -40,6 +40,8 @@ export interface ClaimFormat<R extends ClaimBase, F> {
   /** Throws when the body is not a valid claim on this item. */
   decode(item: WorkItem, body: string): Promise<R>;
   encode(item: WorkItem, fields: F): Promise<EncodedClaim<R>>;
+  /** How long this claim was made to last. Left out, every claim lasts `CLAIM_TTL_MS`. */
+  lastsMs?(record: R): number;
 }
 
 /** A change to one branch that lands together with a change to the claim, or not at all. */
@@ -53,6 +55,11 @@ export interface WorkUpdate {
   sourceGitDirectory?: string;
   /** Refuse a `head` that does not contain `expectedHead`. */
   fastForwardOnly?: boolean;
+  /**
+   * Call the push landed once the claim is at its new value, even when the branch has moved on
+   * since. Both land or neither does. Without this, a branch that moved on reads as a refusal.
+   */
+  claimProvesPush?: boolean;
   /** The last check before the push. Throw to refuse. */
   authorize(): Promise<void>;
 }
@@ -121,10 +128,10 @@ export interface ClaimLockOptions<R extends ClaimBase, F> {
  * half is what protects a live holder from a reader whose clock runs fast.
  */
 export function mayTakeOver(
-  { expiresAtMs, since }: { expiresAtMs: number; since: number },
+  { expiresAtMs, since, lastsMs }: { expiresAtMs: number; since: number; lastsMs?: number },
   nowMs: number,
 ): boolean {
-  return expiresAtMs <= nowMs && since + CLAIM_TTL_MS <= nowMs;
+  return expiresAtMs <= nowMs && since + (lastsMs ?? CLAIM_TTL_MS) <= nowMs;
 }
 
 export type ClaimLock<R extends ClaimBase, F> = ReturnType<typeof createClaimLock<R, F>>;
@@ -226,7 +233,11 @@ export function createClaimLock<R extends ClaimBase, F>(options: ClaimLockOption
       if (claim && !claim.record.released) {
         const { record } = claim;
         if (isMine(record, generation) && isActive(record)) return { kind: "held", claim };
-        const lapsed = mayTakeOver({ expiresAtMs: record.expiresAt * 1000, since }, now());
+        const expiresAtMs = record.expiresAt * 1000;
+        const lapsed = mayTakeOver(
+          { expiresAtMs, since, lastsMs: format.lastsMs?.(record) },
+          now(),
+        );
         if (!lapsed) return { kind: "foreign", record, since };
       }
       const saved = await save(claim?.revision ?? null);

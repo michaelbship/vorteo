@@ -287,12 +287,14 @@ export function createGitRefs(options: GitRefsOptions): GitRefs {
       const nextClaim = await writeObject(nextBody);
       if (nextClaim === expectedClaim)
         throw new Error("A Factory work-ref update must advance the claim ref.");
+      const landed = (tips: { claim: string | null; work: string | null }) =>
+        tips.claim === nextClaim && (work.claimProvesPush === true || tips.work === work.head);
       await importWorkObject(work);
       const env = await chargedEnvironment();
       const before = await readTips(claimRef, workRef);
       await work.authorize();
       if (before.claim !== expectedClaim || before.work !== work.expectedHead)
-        return before.claim === nextClaim && before.work === work.head;
+        return landed(before);
       try {
         await pushAtomic({
           claimRef,
@@ -305,12 +307,11 @@ export function createGitRefs(options: GitRefsOptions): GitRefs {
         });
       } catch (error) {
         const observed = await readTips(claimRef, workRef);
-        if (observed.claim === nextClaim && observed.work === work.head) return true;
+        if (landed(observed)) return true;
         if (observed.claim !== expectedClaim || observed.work !== work.expectedHead) return false;
         throw error;
       }
-      const after = await readTips(claimRef, workRef);
-      return after.claim === nextClaim && after.work === work.head;
+      return landed(await readTips(claimRef, workRef));
     },
     async compareAndSwap(ref, expected, body) {
       if (expected !== null && !objectId.test(expected)) {

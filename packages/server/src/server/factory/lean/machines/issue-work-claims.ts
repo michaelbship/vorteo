@@ -70,6 +70,7 @@ export function createIssueWorkClaims(options: {
         throw new Error("Name the provider that built the commit of an issue.");
       const claim = await held(issue, generation);
       if (!claim) return "lost";
+      let mayHaveLanded = false;
       try {
         await port.publishWork({
           issue,
@@ -79,10 +80,19 @@ export function createIssueWorkClaims(options: {
           head: work.head,
           sourceGitDirectory: work.sourceGitDirectory,
           builderProviderType: work.builderProviderType,
-          authorize: async () => work.authorize?.(),
+          async authorize() {
+            await work.authorize?.();
+            // The port refuses a claim that has run out here, so then nothing is sent.
+            mayHaveLanded = claim.record.expiresAt * 1000 > options.now().getTime();
+          },
         });
         return "pushed";
       } catch (error) {
+        // The claim may have run out or changed since, which says nothing about the push.
+        if (mayHaveLanded)
+          throw new Error("Could not confirm the push. Look at the branch before trying again.", {
+            cause: error,
+          });
         if ((await check(item, generation)).kind === "lost") return "lost";
         throw error;
       }

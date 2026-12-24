@@ -17,8 +17,8 @@ export interface WorkClaims {
   release(item: WorkItem, generation: string): Promise<void>;
   /**
    * Pushes a branch and the claim in one step. "lost" means nothing was pushed. It throws when
-   * the claim is still held and the push did not land or could not be confirmed. Look at the
-   * branch before trying again.
+   * the push could not be confirmed, or did not land though the claim is still held. Look at the
+   * branch before trying again, and at the claim: it may be lost as well.
    */
   push(item: WorkItem, generation: string, work: ClaimedPush): Promise<"pushed" | "lost">;
 }

@@ -107,6 +107,16 @@ export interface RunDriver {
   pause(runId: string): Promise<void>;
   resume(runId: string): Promise<void>;
   stop(runId: string): Promise<void>;
+  /** The run no longer holds its lock: its steps are stopped and it ends. */
+  loseClaim(runId: string): Promise<void>;
+  /**
+   * Begins no step for the run until `letStart`, while it is not known whether the run still
+   * holds its lock. Steps at work carry on, and stops, questions and ends are made as ever. Kept
+   * in memory only: after a restart the caller says again whether to hold.
+   */
+  holdStarts(runId: string): void;
+  /** Ends `holdStarts`. Call `recover` afterwards to begin what waited. */
+  letStart(runId: string): void;
   /** After a restart: makes again every effect whose move is in the record, then carries on. */
   recover(runId: string): Promise<Decision>;
   /** Waits until nothing more is being made for the run. */
@@ -169,9 +179,12 @@ function stopMade(moves: Move[], ticket: Ticket): boolean {
   return moves.some((move) => move.move === "stop-made" && sameTicket(move.ticket, ticket));
 }
 
-/** Whether the run is being stopped: its open steps are about to be closed, and none may begin. */
+/**
+ * Whether the run is being stopped, by Stop or by losing its lock: its open steps are about to be
+ * closed, and none may begin.
+ */
 function isStopping(moves: Move[]): boolean {
-  return moves.some((move) => move.move === "stop-pressed");
+  return moves.some((move) => move.move === "stop-pressed" || move.move === "claim-lost");
 }
 
 /** Tickets whose stop is in the record and has not been made: closed, or out of time. */
@@ -223,6 +236,8 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
   /** Stops being made now, by run and ticket, so two recoveries make one stop. */
   const stopping = new Map<string, Promise<void>>();
   const failures = new Map<string, unknown>();
+  /** Runs that begin no step for now. */
+  const held = new Set<string>();
 
   function fail(runId: string, error: unknown): void {
     if (onError) onError(runId, error);
@@ -300,12 +315,15 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
     for (let round = 0; round < MOST_ROUNDS; round += 1) {
       const record = await store.read(runId);
       const decision = decide(await graphOf(record), record.moves);
+      const due = held.has(runId)
+        ? decision.actions.filter((action) => action.kind !== "start-step")
+        : decision.actions;
       const effects: Effect[] = [];
-      for (const action of decision.actions) {
+      for (const action of due) {
         const effect = await write(runId, action);
         if (effect) effects.push(effect);
       }
-      if (effects.length || !decision.actions.length) {
+      if (effects.length || !due.length) {
         reserveStarts(runId, effects);
         return { decision, effects };
       }
@@ -372,6 +390,8 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
       // stays open after Stop until its own stop is written, so Stop is looked for by itself.
       const { open, ended } = decide(await graphOf(record), record.moves);
       if (ended !== null || isStopping(record.moves)) return null;
+      // Held while its lock is in doubt. The start stays owed, and recovery makes it later.
+      if (held.has(runId)) return null;
       if (!open.some((candidate) => sameTicket(candidate, ticket))) return null;
       let link: Promise<StepLink>;
       try {
@@ -526,7 +546,7 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
       }
       const link = linkOf(moves, ticket);
       if (link) checks.push({ run, ticket, step: action.step, given: action.given, link });
-      else effects.push({ kind: "start", action });
+      else if (!held.has(runId)) effects.push({ kind: "start", action });
     }
     reserveStarts(runId, effects);
     return { effects, checks };
@@ -635,6 +655,23 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
         ),
       );
       follow(runId);
+    },
+    async loseClaim(runId) {
+      await inTurn(runId, () =>
+        appendWhen(
+          runId,
+          { move: "claim-lost" },
+          (record, decision) =>
+            decision.ended === null && !record.moves.some((move) => move.move === "claim-lost"),
+        ),
+      );
+      follow(runId);
+    },
+    holdStarts(runId) {
+      held.add(runId);
+    },
+    letStart(runId) {
+      held.delete(runId);
     },
     async recover(runId) {
       const { effects, checks } = await inTurn(runId, () => owed(runId));
