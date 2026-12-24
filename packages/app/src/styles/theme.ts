@@ -1016,7 +1016,8 @@ function buildAppearanceTheme(id: AppearanceId) {
     fontFamily: {
       ...base.fontFamily,
       ui: appearanceFont(appearance.previewBodyFont),
-      display: appearanceFont(appearance.previewDisplayFont),
+      // Headings use the body font: the condensed display face read as a different app.
+      display: appearanceFont(appearance.previewBodyFont),
     },
   };
 }

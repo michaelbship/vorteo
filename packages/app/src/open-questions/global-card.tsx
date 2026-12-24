@@ -331,15 +331,21 @@ function useOpenQuestionEntries(
 /** Opens the full-page Open questions view from the modal header. */
 function FullPageQuestionsButton({ onPress }: { onPress: () => void }) {
   return (
-    <Button
-      variant="ghost"
-      size="sm"
-      onPress={onPress}
-      accessibilityLabel="Open all open questions as a full page"
-      testID="global-open-questions-full-page"
-    >
-      Full page
-    </Button>
+    <Tooltip enabledOnDesktop enabledOnMobile={false}>
+      <TooltipTrigger asChild>
+        <Button
+          variant="ghost"
+          size="sm"
+          leftIcon={Maximize2}
+          onPress={onPress}
+          accessibilityLabel="Open all open questions as a full page"
+          testID="global-open-questions-full-page"
+        />
+      </TooltipTrigger>
+      <TooltipContent side="bottom">
+        <TooltipText label="Full page" />
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -730,7 +736,7 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     paddingLeft: theme.spacing[2],
   },
-  questionRowText: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
+  questionRowText: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
   modalApprovals: {
     borderRadius: theme.borderRadius.lg,
     borderWidth: 1,
