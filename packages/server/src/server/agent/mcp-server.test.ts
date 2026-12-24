@@ -6958,25 +6958,33 @@ describe("preset fence (#360)", () => {
   });
 
   it("refuses team launches on a governance read failure and keeps the legacy fence in report mode", async () => {
-    const empty = {
-      ...supervisor,
-      id: "empty-team",
-      config: {
-        ...supervisor.config,
-        profileLaunch: { ...supervisor.config.profileLaunch!, workers: [] },
-      },
-    };
+    const withLaunch = (id: string, profileLaunch: object) =>
+      ({ ...supervisor, id, config: { ...supervisor.config, profileLaunch } }) as ManagedAgent;
+    const profile = { id: "lead", name: "Lead", provider: "codex" };
+    const linked = withLaunch("linked-team", { profile, workers: [worker] });
+    // No links, saved as an linked list or not saved at all: the thread chooses freely.
+    const free = [
+      withLaunch("empty-links", { profile: { ...profile, workerProfileIds: [] }, workers: [] }),
+      withLaunch("absent-links", { profile }),
+    ];
+    const off = withLaunch("delegation-off", {
+      profile: { ...profile, delegation: "off" },
+      workers: [],
+    });
+    const extra = Object.fromEntries([linked, off, ...free].map((agent) => [agent.id, agent]));
     const lookup = {
-      getAgent: (id: string) => (id === empty.id ? empty : agents[id]),
+      getAgent: (id: string) => extra[id] ?? agents[id],
       getStored: async () => {
         throw new Error("Storage unavailable");
       },
       logger: createTestLogger(),
     };
     const launch = { kind: "launch" as const, profileId: worker.id };
-    await expect(checkPresetFence(lookup, "create_agent", empty.id, launch)).rejects.toMatchObject({
-      code: "worker-governance-unavailable",
-    });
+    await expect(checkPresetFence(lookup, "create_agent", linked.id, launch)).rejects.toMatchObject(
+      {
+        code: "worker-governance-unavailable",
+      },
+    );
     await expect(
       checkPresetFence(lookup, "create_agent", agents.child!.id, launch),
     ).resolves.toBeUndefined();
@@ -6999,10 +7007,18 @@ describe("preset fence (#360)", () => {
     await expect(
       checkPresetFence(movedLookup, "create_agent", moved.id, launch),
     ).rejects.toMatchObject({ code: "worker-governance-unavailable" });
+    const stored = { ...lookup, getStored: async () => null };
     for (const path of ["create_agent", "remote_create_agent", "session_create_agent"] as const) {
-      await expect(
-        checkPresetFence({ ...lookup, getStored: async () => null }, path, empty.id, launch),
-      ).rejects.toMatchObject({ code: "delegation-disabled" });
+      await expect(checkPresetFence(stored, path, off.id, launch)).rejects.toMatchObject({
+        code: "delegation-disabled",
+      });
+      for (const chooser of free) {
+        for (const profileId of [worker.id, "any-other-profile", null]) {
+          await expect(
+            checkPresetFence(stored, path, chooser.id, { kind: "launch", profileId }),
+          ).resolves.toBeUndefined();
+        }
+      }
     }
   });
 

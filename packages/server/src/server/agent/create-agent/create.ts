@@ -82,6 +82,7 @@ import {
 } from "./node-request.js";
 import type { ExecutionNodeRegistry } from "../../nodes/registry.js";
 import { checkPresetFence } from "../lead-launch/fence.js";
+import { launchDelegationOff, linkedWorkers } from "../worker-limit.js";
 import {
   LEAD_LAUNCH_ID_LABEL,
   LEAD_LAUNCH_REQUESTED_BY_LABEL,
@@ -1139,7 +1140,7 @@ function followsProfileOrder(
   if (!callerId) return true;
   const caller = dependencies.agentManager.getAgent(callerId);
   const launch = caller?.config.profileLaunch;
-  return Boolean(caller) && !launch?.worker && launch?.workers === undefined;
+  return Boolean(caller) && !launch?.worker && !linkedWorkers(launch);
 }
 
 async function resolveSessionCreateAgent(
@@ -1560,8 +1561,14 @@ async function resolveMcpProfileInput(
   // assertConfirmedLeadLaunch. It resolves against every preset, not only the worker's.
   const confirmedLead = Boolean(caller && input.leadLaunch);
   const launch = confirmedLead ? undefined : caller?.config.profileLaunch;
-  if (caller && launch?.workers !== undefined)
-    return await resolveTeamWorkerInput(dependencies, input, launch.workers, caller);
+  // Only the profile's own setting refuses. No links, absent or empty, means free choice.
+  if (caller && launchDelegationOff(caller.config.profileLaunch))
+    throw new WorkerLaunchRefusal(
+      "This profile has delegation turned off, so this thread cannot start workers.",
+      "delegation-disabled",
+    );
+  const team = linkedWorkers(launch);
+  if (caller && team) return await resolveTeamWorkerInput(dependencies, input, team, caller);
   return (
     (await routeHelperProfile(dependencies, input, caller, launch?.worker)) ??
     resolvePinnedMcpProfile(dependencies, input, caller, launch?.worker, confirmedLead)
@@ -1651,7 +1658,7 @@ async function resolveTeamWorkerInput(
   const worker = workers.find((member) => member.id === input.profileId);
   if (!worker)
     throw new WorkerLaunchRefusal(
-      "Choose a preset from your frozen worker team.",
+      "Start workers only on this profile's linked profiles.",
       "preset-required",
     );
   if (input.detached)
