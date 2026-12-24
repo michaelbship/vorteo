@@ -803,6 +803,9 @@ jobs:
         if: ${{ env.PASEO_PREBUILT_SERVER_STACK != '1' }}
         run: npm run build:app-deps
 
+      - name: Check anonymous browser startup and crash detection
+        run: node --test scripts/live-dev-boot-smoke.test.mjs
+
       - name: Run app unit tests
         run: npm run test --workspace=@getpaseo/app
 
