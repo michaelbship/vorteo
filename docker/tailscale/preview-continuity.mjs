@@ -36,7 +36,7 @@ import {
 import { once } from "node:events";
 import http from "node:http";
 import os from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -153,28 +153,57 @@ function lastJsonLine(output) {
   return null;
 }
 
-/** Runs a project hook command in the service checkout and captures bounded output. */
-export async function runHookCommand(command, { cwd, env = {}, timeoutMs = 10 * 60_000 } = {}) {
+/**
+ * Runs a project hook command in the service checkout and captures bounded
+ * output. The command gets its own process group, so a timeout stops whatever
+ * it started too, not only the shell.
+ */
+export async function runHookCommand(
+  command,
+  { cwd, env = {}, timeoutMs = 10 * 60_000, killGraceMs = 5_000 } = {},
+) {
   const child = spawn("sh", ["-c", command], {
     cwd,
     env: { ...process.env, ...env },
     stdio: ["ignore", "pipe", "pipe"],
+    detached: true,
   });
   let stdout = "";
   let stderr = "";
   let failure = null;
+  let timedOut = false;
+  let grace = null;
   const keep = (current, chunk) => (current + chunk).slice(-MAX_HOOK_OUTPUT);
   child.stdout.on("data", (chunk) => (stdout = keep(stdout, chunk)));
   child.stderr.on("data", (chunk) => (stderr = keep(stderr, chunk)));
   child.on("error", (error) => {
     failure = error;
   });
-  const timer = setTimeout(() => child.kill("SIGTERM"), timeoutMs);
+  const signalGroup = (signal) => {
+    try {
+      process.kill(-child.pid, signal);
+    } catch {
+      child.kill(signal);
+    }
+  };
+  const timer = setTimeout(() => {
+    timedOut = true;
+    signalGroup("SIGTERM");
+    grace = setTimeout(() => {
+      signalGroup("SIGKILL");
+      // A process that left the group may still hold the pipes open.
+      child.stdout.destroy();
+      child.stderr.destroy();
+    }, killGraceMs);
+    grace.unref?.();
+  }, timeoutMs);
   timer.unref?.();
   // A command that cannot start still closes, after reporting its error.
   const [code, signal] = await once(child, "close");
   clearTimeout(timer);
+  clearTimeout(grace);
   if (failure) return { code: 127, stdout, stderr: String(failure.message) };
+  if (timedOut) return { code: 124, stdout, stderr: `${stderr}\ntimed out after ${timeoutMs} ms` };
   return { code: code ?? (signal ? 143 : 1), stdout, stderr };
 }
 
@@ -231,6 +260,51 @@ function tokenMatches(expected, given) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+/**
+ * True only for a request a page of this preview made to its own origin.
+ * Browsers attach these headers themselves, so another site cannot forge them.
+ */
+function fromSamePage(req) {
+  const site = req.headers["sec-fetch-site"];
+  if (typeof site === "string") return site === "same-origin";
+  const origin = req.headers.origin;
+  if (typeof origin !== "string") return false;
+  try {
+    const host = new URL(origin).host;
+    return host === req.headers.host || host === req.headers["x-forwarded-host"];
+  } catch {
+    return false;
+  }
+}
+
+/** A checkout as shown to a request without the control token: no full path, no error text. */
+function publicSource(source) {
+  if (!source) return source;
+  const { error, ...rest } = source;
+  return {
+    ...rest,
+    cwd: typeof source.cwd === "string" ? basename(source.cwd) : null,
+    ...(error ? { error: "unreadable" } : {}),
+  };
+}
+
+/**
+ * Status for anyone who can open the preview, including scripts running in
+ * it. Hook error output can quote tokens and URLs, so only its presence shows.
+ */
+function publicStatus(full) {
+  return {
+    ...full,
+    source: {
+      ...full.source,
+      actual: publicSource(full.source.actual),
+      intended: publicSource(full.source.intended),
+    },
+    integration: { ...full.integration, error: null },
+    backend: { ...full.backend, error: null },
+  };
+}
+
 const TAB_SCRIPT = `(() => {
   if (window.__vorteoPreviewTab) return;
   window.__vorteoPreviewTab = true;
@@ -284,7 +358,7 @@ async function load() {
     row("Pending work", s.integration.pending.map(show).join("<br>") || "none") +
     row("Conflicts", s.integration.conflicts.map(show).join("<br>") || "none") +
     row("Excluded", s.integration.excluded.map(show).join("<br>") || "none") +
-    row("Last integration", show(s.integration.state) + (s.integration.error ? " · " + show(s.integration.error) : "")) +
+    row("Last integration", show(s.integration.state) + (s.integration.hasError ? " · failed, details through the agent command" : "")) +
     row("Last working page served", show(s.stalePages.count ? s.stalePages.count + " times" : "never"));
 }
 load(); setInterval(load, 5000);
@@ -306,6 +380,7 @@ export function createContinuity({
   now = Date.now,
   tabTimeoutMs = 75_000,
   recheckMs = 5_000,
+  sourceTtlMs = 2_000,
   port = null,
 } = {}) {
   const tabs = new Map();
@@ -332,6 +407,25 @@ export function createContinuity({
   let updating = null;
   let recheck = null;
   let saving = Promise.resolve();
+  let reading = null;
+  const sources = new Map();
+
+  /**
+   * Reading a checkout runs git and hashes every changed file. Anyone who can
+   * open the preview can ask for status, so callers share one read per
+   * directory and its answer for a short while.
+   */
+  const cachedSource = (directory) => {
+    const hit = sources.get(directory);
+    if (hit && (hit.pending || now() - hit.at < sourceTtlMs)) return hit.promise;
+    const entry = { pending: true, at: 0, promise: null };
+    entry.promise = readSource(directory).finally(() => {
+      entry.pending = false;
+      entry.at = now();
+    });
+    sources.set(directory, entry);
+    return entry.promise;
+  };
 
   const save = () => {
     if (!stateFile) return saving;
@@ -388,13 +482,20 @@ export function createContinuity({
     if (state.backend.pendingUpdate) scheduleRecheck();
   };
 
-  const evidence = async () => {
-    if (!fetchEvidence) return null;
+  const readEvidence = async () => {
     try {
       return normalizeEvidence(await fetchEvidence());
     } catch {
       return null;
     }
+  };
+  /** Concurrent callers share one request to the app. */
+  const evidence = () => {
+    if (!fetchEvidence) return Promise.resolve(null);
+    reading ??= readEvidence().finally(() => {
+      reading = null;
+    });
+    return reading;
   };
 
   const ack = ({ tabId, applied, closed } = {}) => {
@@ -414,8 +515,8 @@ export function createContinuity({
 
   const status = async () => {
     const [actual, intended, reported] = await Promise.all([
-      readSource(cwd).catch((error) => ({ cwd, error: String(error.message).slice(0, 300) })),
-      intendedSource ? readSource(intendedSource).catch(() => null) : null,
+      cachedSource(cwd).catch((error) => ({ cwd, error: String(error.message).slice(0, 300) })),
+      intendedSource ? cachedSource(intendedSource).catch(() => null) : null,
       evidence(),
     ]);
     const served = { client: reported?.client ?? null, backend: reported?.backend ?? null };
@@ -455,8 +556,12 @@ export function createContinuity({
       },
       tabs: tabList,
       freshness,
-      integration: state.integration,
-      backend: { ...state.backend, occupied: reported?.occupied ?? null },
+      integration: { ...state.integration, hasError: state.integration.error !== null },
+      backend: {
+        ...state.backend,
+        hasError: state.backend.error !== null,
+        occupied: reported?.occupied ?? null,
+      },
       stalePages: state.stalePages,
     };
   };
@@ -486,6 +591,7 @@ export function createContinuity({
           error: String(error?.message ?? error).slice(-2000),
         };
       }
+      sources.clear();
       await save();
       return { ok: state.integration.state === "ok", integration: state.integration };
     })().finally(() => {
@@ -503,15 +609,8 @@ export function createContinuity({
     recheck.unref?.();
   }
 
-  /**
-   * Applies a backend update only when the app reports no occupants. Otherwise
-   * the update is recorded as waiting and retried; unknown occupancy counts as
-   * occupied, because in-memory state cannot be restored after the fact.
-   */
-  async function requestBackendUpdate({ force = false } = {}) {
-    if (!updateBackend) return { ok: false, reason: "no-hook" };
-    if (updating) return updating;
-    const reported = await evidence();
+  const applyBackendUpdate = async (force) => {
+    const reported = fetchEvidence ? await readEvidence() : null;
     const occupied = reported?.occupied ?? null;
     if (!force && occupied !== 0) {
       if (!state.backend.pendingUpdate) {
@@ -522,25 +621,35 @@ export function createContinuity({
       scheduleRecheck();
       return { ok: false, reason: occupied === null ? "occupancy-unknown" : "occupied", occupied };
     }
-    updating = (async () => {
-      try {
-        await updateBackend({ occupied });
-        state.backend = {
-          pendingUpdate: false,
-          deferredSince: null,
-          updatedAt: new Date(now()).toISOString(),
-          error: null,
-        };
-        await save();
-        return { ok: true };
-      } catch (error) {
-        state.backend.pendingUpdate = true;
-        state.backend.deferredSince ??= new Date(now()).toISOString();
-        state.backend.error = String(error?.message ?? error).slice(-2000);
-        await save();
-        return { ok: false, reason: "failed", error: state.backend.error };
-      }
-    })().finally(() => {
+    try {
+      await updateBackend({ occupied });
+      state.backend = {
+        pendingUpdate: false,
+        deferredSince: null,
+        updatedAt: new Date(now()).toISOString(),
+        error: null,
+      };
+      await save();
+      return { ok: true };
+    } catch (error) {
+      state.backend.pendingUpdate = true;
+      state.backend.deferredSince ??= new Date(now()).toISOString();
+      state.backend.error = String(error?.message ?? error).slice(-2000);
+      await save();
+      return { ok: false, reason: "failed", error: state.backend.error };
+    }
+  };
+
+  /**
+   * Applies a backend update only when the app reports no occupants. Otherwise
+   * the update is recorded as waiting and retried; unknown occupancy counts as
+   * occupied, because in-memory state cannot be restored after the fact.
+   * The in-flight request is claimed before anything is awaited, so callers
+   * that arrive together share one run and the hook never runs twice at once.
+   */
+  function requestBackendUpdate({ force = false } = {}) {
+    if (!updateBackend) return Promise.resolve({ ok: false, reason: "no-hook" });
+    updating ??= applyBackendUpdate(force).finally(() => {
       updating = null;
     });
     return updating;
@@ -603,15 +712,21 @@ export function createContinuity({
       if (req.method === "GET" && name === "tab.js") {
         return send(res, 200, TAB_SCRIPT, "text/javascript; charset=utf-8");
       }
-      if (req.method === "GET" && name === "status") return send(res, 200, await status());
+      const trusted = tokenMatches(state.controlToken, req.headers["x-vorteo-preview-token"]);
+      if (req.method === "GET" && name === "status") {
+        const full = await status();
+        return send(res, 200, trusted ? full : publicStatus(full));
+      }
       if (req.method !== "POST") return send(res, 404, { error: "not found" });
       const body = await readBody(req);
       if (body === null) return send(res, 400, { error: "bad request" });
-      if (name === "ack") return send(res, ack(body) ? 200 : 400, { ok: true });
-      // Everything below changes the service, so a page inside the preview must not reach it.
-      if (!tokenMatches(state.controlToken, req.headers["x-vorteo-preview-token"])) {
-        return send(res, 403, { error: "forbidden" });
+      if (name === "ack") {
+        // Another site open in the same browser must not be able to forge tabs.
+        if (!fromSamePage(req)) return send(res, 403, { error: "forbidden" });
+        return send(res, ack(body) ? 200 : 400, { ok: true });
       }
+      // Everything below changes the service, so a page inside the preview must not reach it.
+      if (!trusted) return send(res, 403, { error: "forbidden" });
       if (name === "integrate") return send(res, 200, await runIntegration());
       if (name === "backend-update") {
         return send(res, 200, await requestBackendUpdate({ force: body.force === true }));
@@ -741,6 +856,8 @@ async function main(argv) {
   }
   const request = { port: saved.port, token: saved.controlToken };
   try {
+    // If the proxy is gone, another program may have taken its port: keep the token.
+    if (!processAlive(saved.pid)) throw new Error("not running");
     let answer;
     if (action === "status")
       answer = await cliRequest({ ...request, method: "GET", name: "status" });
@@ -766,6 +883,16 @@ async function main(argv) {
     const { controlToken: _hidden, ...record } = saved;
     process.stdout.write(`${JSON.stringify({ running: false, saved: record })}\n`);
     if (action !== "status") process.exitCode = 1;
+  }
+}
+
+function processAlive(pid) {
+  if (!Number.isInteger(pid) || pid < 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
   }
 }
 

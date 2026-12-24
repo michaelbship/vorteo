@@ -10,6 +10,7 @@ import {
   commandHooks,
   createContinuity,
   readPreviewSource,
+  runHookCommand,
 } from "./preview-continuity.mjs";
 import { createReviewProxy } from "./preview-review-proxy.mjs";
 
@@ -46,7 +47,10 @@ async function listen(server) {
 }
 
 async function request(port, path, { method = "GET", body, headers = {} } = {}) {
-  const options = { method, headers: { "sec-fetch-dest": "document", ...headers } };
+  const options = {
+    method,
+    headers: { "sec-fetch-dest": "document", "sec-fetch-site": "same-origin", ...headers },
+  };
   if (body !== undefined) options.body = JSON.stringify(body);
   const response = await fetch(`http://127.0.0.1:${port}${path}`, options);
   return { status: response.status, headers: response.headers, text: await response.text() };
@@ -124,8 +128,12 @@ test("a broken build keeps the last working page and a failed integration keeps 
       res.end("<html><body>build failed</body></html>");
       return;
     }
-    res.writeHead(200, { "content-type": "text/html" });
-    res.end("<html><head></head><body>working</body></html>");
+    res.writeHead(200, {
+      "content-type": "text/html",
+      "content-security-policy": "script-src 'nonce-n1'",
+    });
+    const visitor = req.headers.cookie ? "page for ada" : "working";
+    res.end(`<html><head></head><body>${visitor}</body></html>`);
   });
   const upstreamPort = await listen(upstream);
   let attempts = 0;
@@ -151,12 +159,21 @@ test("a broken build keeps the last working page and a failed integration keeps 
   assert.equal(good.status, 200);
   assert.match(good.text, /working/);
   assert.match(good.text, /__vorteo_preview\/tab\.js/);
+  // The injected tag rides on the page's nonce, so the policy is not widened.
+  assert.equal(good.headers.get("content-security-policy"), "script-src 'nonce-n1'");
+  const signedIn = await request(port, "/account", { headers: { cookie: "session=ada" } });
+  assert.match(signedIn.text, /page for ada/);
 
   broken = true;
   const kept = await request(port, "/");
   assert.equal(kept.status, 200);
   assert.equal(kept.headers.get("x-vorteo-preview-stale"), "last-working-page");
   assert.match(kept.text, /working/);
+  assert.equal(kept.headers.get("content-security-policy"), "script-src 'nonce-n1'");
+  // One visitor's page is never kept, so it cannot be answered to another.
+  const stranger = await request(port, "/account");
+  assert.equal(stranger.status, 500);
+  assert.doesNotMatch(stranger.text, /ada/);
   // A page that never loaded has nothing to fall back to.
   assert.equal((await request(port, "/other")).status, 500);
 
@@ -230,7 +247,12 @@ test("unknown occupancy defers a backend update unless it is forced", async () =
   });
   assert.equal((await continuity.requestBackendUpdate()).reason, "occupancy-unknown");
   assert.equal(updates, 0);
-  assert.deepEqual(await continuity.requestBackendUpdate({ force: true }), { ok: true });
+  // Two callers at once, such as an agent and the retry timer, share one run.
+  const both = await Promise.all([
+    continuity.requestBackendUpdate({ force: true }),
+    continuity.requestBackendUpdate({ force: true }),
+  ]);
+  assert.deepEqual(both, [{ ok: true }, { ok: true }]);
   assert.equal(updates, 1);
   continuity.close();
 });
@@ -242,7 +264,7 @@ test("a page inside the preview can acknowledge but cannot change the service", 
     readSource: async () => fixedSource,
     integrate: async () => {
       integrations += 1;
-      return {};
+      throw new Error("push failed for https://user:hunter2@example.invalid");
     },
   });
   const proxy = createReviewProxy({
@@ -260,6 +282,12 @@ test("a page inside the preview can acknowledge but cannot change the service", 
     body: { tabId: "tab", applied: "rev-1" },
   });
   assert.equal(ack.status, 200);
+  const forged = await request(port, `${CONTINUITY_PREFIX}ack`, {
+    method: "POST",
+    body: { tabId: "forged", applied: "rev-1" },
+    headers: { "sec-fetch-site": "cross-site" },
+  });
+  assert.equal(forged.status, 403);
   const denied = await request(port, `${CONTINUITY_PREFIX}integrate`, { method: "POST", body: {} });
   assert.equal(denied.status, 403);
   assert.equal(integrations, 0);
@@ -273,6 +301,19 @@ test("a page inside the preview can acknowledge but cannot change the service", 
   const status = JSON.parse((await request(port, `${CONTINUITY_PREFIX}status`)).text);
   assert.equal(status.tabs.length, 1);
   assert.equal(JSON.stringify(status).includes(continuity.controlToken), false);
+  // Without the token: that something failed, but not the hook's words or the full path.
+  assert.equal(status.integration.hasError, true);
+  assert.equal(JSON.stringify(status).includes("hunter2"), false);
+  assert.equal(status.source.actual.cwd, "app");
+  const trusted = JSON.parse(
+    (
+      await request(port, `${CONTINUITY_PREFIX}status`, {
+        headers: { "x-vorteo-preview-token": continuity.controlToken },
+      })
+    ).text,
+  );
+  assert.match(trusted.integration.error, /hunter2/);
+  assert.equal(trusted.source.actual.cwd, "/srv/app");
 });
 
 test("an integration hook command reports its result on its last line and fails by exit code", async (t) => {
@@ -288,4 +329,10 @@ test("an integration hook command reports its result on its last line and fails 
 
   const failing = commandHooks({ cwd, integrateCommand: "echo broken >&2; exit 3" });
   await assert.rejects(failing.integrate({ source: fixedSource }), /exited 3: broken/);
+
+  // A hook that leaves something running is stopped with everything it started.
+  const started = Date.now();
+  const stuck = await runHookCommand("sleep 30 & sleep 30", { cwd, timeoutMs: 100 });
+  assert.equal(stuck.code, 124);
+  assert.equal(Date.now() - started < 4_000, true);
 });

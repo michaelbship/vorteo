@@ -114,56 +114,74 @@ function withOrigin(sources, origin) {
   return kept;
 }
 
+function nonceOf(directive) {
+  const source = directive?.sources.find((entry) => /^'nonce-.+'$/i.test(entry));
+  return source ? source.slice(7, -1) : null;
+}
+
+function rewritePolicy(policy, origin, { frames, nonceSuffices }) {
+  const directives = parsePolicy(policy);
+  const find = (name) => directives.find((directive) => directive.name === name);
+  const defaultSrc = find("default-src");
+
+  const ensure = (name, fallback) => {
+    const existing = find(name);
+    if (existing) {
+      existing.sources = withOrigin(existing.sources, origin);
+      return existing;
+    }
+    if (!fallback) return null;
+    const created = {
+      name,
+      sources: withOrigin([...fallback.sources], origin),
+    };
+    directives.push(created);
+    return created;
+  };
+
+  // A tag that carries the page's own nonce already loads. Adding the source
+  // as well would admit every script that source can serve.
+  const pageNonce = nonceSuffices
+    ? nonceOf(find("script-src-elem") ?? find("script-src") ?? defaultSrc)
+    : null;
+  let nonce = pageNonce;
+  if (!pageNonce) {
+    const scriptSrc = ensure("script-src", defaultSrc);
+    const scriptSrcElem = find("script-src-elem") ? ensure("script-src-elem") : null;
+    const governing = scriptSrcElem ?? scriptSrc;
+    const strict = governing?.sources.some((source) => source.toLowerCase() === "'strict-dynamic'");
+    if (strict) nonce = nonceOf(governing);
+  }
+  // Frames fall back to child-src, then default-src. Copy the nearest
+  // fallback so a frame-src we add is never broader than what applied.
+  const childSrc = find("child-src") ? ensure("child-src") : null;
+  if (frames) ensure("frame-src", childSrc ?? defaultSrc);
+  return {
+    text: directives
+      .map((directive) => [directive.name, ...directive.sources].join(" "))
+      .join("; "),
+    nonce,
+  };
+}
+
 /**
  * Rewrites one Content-Security-Policy header value (which may hold several
  * comma-joined policies) so `origin` may load scripts and frames. Returns the
  * new value and, when a policy relies on 'strict-dynamic', the first nonce the
  * injected tag must carry. Policies with neither the directive nor default-src
  * already allow the origin and are left alone. Nothing else is loosened.
+ * With `nonceSuffices`, a policy whose script directive has a nonce is not
+ * widened at all: the nonce is returned for the tag instead.
  */
-export function rewriteCsp(value, origin, { frames = true } = {}) {
+export function rewriteCsp(value, origin, { frames = true, nonceSuffices = false } = {}) {
   let nonce = null;
   const policies = String(value)
     .split(",")
     .map((policy) => {
       if (policy.trim() === "") return policy;
-      const directives = parsePolicy(policy);
-      const find = (name) => directives.find((directive) => directive.name === name);
-      const defaultSrc = find("default-src");
-
-      const ensure = (name, fallback) => {
-        const existing = find(name);
-        if (existing) {
-          existing.sources = withOrigin(existing.sources, origin);
-          return existing;
-        }
-        if (!fallback) return null;
-        const created = {
-          name,
-          sources: withOrigin([...fallback.sources], origin),
-        };
-        directives.push(created);
-        return created;
-      };
-
-      const scriptSrc = ensure("script-src", defaultSrc);
-      const scriptSrcElem = find("script-src-elem") ? ensure("script-src-elem") : null;
-      // Frames fall back to child-src, then default-src. Copy the nearest
-      // fallback so a frame-src we add is never broader than what applied.
-      const childSrc = find("child-src") ? ensure("child-src") : null;
-      if (frames) ensure("frame-src", childSrc ?? defaultSrc);
-
-      const governing = scriptSrcElem ?? scriptSrc;
-      if (!nonce && governing) {
-        const lower = governing.sources.map((source) => source.toLowerCase());
-        if (lower.includes("'strict-dynamic'")) {
-          const nonceSource = governing.sources.find((source) => /^'nonce-.+'$/i.test(source));
-          if (nonceSource) nonce = nonceSource.slice(7, -1);
-        }
-      }
-      return directives
-        .map((directive) => [directive.name, ...directive.sources].join(" "))
-        .join("; ");
+      const rewritten = rewritePolicy(policy, origin, { frames, nonceSuffices });
+      nonce ??= rewritten.nonce;
+      return rewritten.text;
     });
   return { value: policies.join(", "), nonce };
 }
@@ -442,17 +460,56 @@ function keepPage(pages, url, page) {
   if (pages.size > MAX_KEPT_PAGES) pages.delete(pages.keys().next().value);
 }
 
-/** Answers with the last copy of this document that loaded, when there is one. */
+const NOT_REPLAYED = new Set([
+  "age",
+  "cache-control",
+  "content-length",
+  "date",
+  "etag",
+  "expires",
+  "last-modified",
+  "set-cookie",
+]);
+
+/**
+ * A kept copy is answered to anyone who asks for the same address, so only a
+ * document that was not made for one visitor may be kept.
+ */
+function mayKeepPage(req, upRes) {
+  if (req.headers.cookie || req.headers.authorization) return false;
+  if (upRes.headers["set-cookie"]) return false;
+  const vary = headerValue(upRes.headers, "vary").toLowerCase();
+  if (/(?:^|,)\s*(?:\*|cookie|authorization)\s*(?:,|$)/.test(vary)) return false;
+  return !/\b(?:private|no-store)\b/i.test(headerValue(upRes.headers, "cache-control"));
+}
+
+/** The headers the page was sent with, less the ones that describe that one response. */
+function replayHeaders(outHeaders) {
+  const kept = [];
+  for (let i = 0; i < outHeaders.length; i += 2) {
+    if (!NOT_REPLAYED.has(outHeaders[i].toLowerCase())) kept.push(outHeaders[i], outHeaders[i + 1]);
+  }
+  return kept;
+}
+
+/**
+ * Answers with the last copy of this document that loaded, when there is one.
+ * It goes out under the headers it first had, so the app's security policy
+ * still applies and still matches any nonce in the body.
+ */
 function sendLastWorkingPage(res, { pages, continuity }, url) {
   const page = pages.get(url);
   if (!page || res.headersSent) return false;
   continuity.recordStalePage();
-  res.writeHead(200, {
-    "content-type": page.contentType,
-    "content-length": page.body.length,
-    "cache-control": "no-store",
-    "x-vorteo-preview-stale": "last-working-page",
-  });
+  res.writeHead(200, [
+    ...page.headers,
+    "content-length",
+    String(page.body.length),
+    "cache-control",
+    "no-store",
+    "x-vorteo-preview-stale",
+    "last-working-page",
+  ]);
   res.end(page.body);
   return true;
 }
@@ -465,13 +522,13 @@ function documentHeaders(upRes, reviewOrigin, continuity) {
     drop: ["content-length", "content-encoding", "content-md5", "digest", "content-digest"],
   });
   const sources = [];
-  if (reviewOrigin) sources.push([reviewOrigin, true]);
-  if (continuity) sources.push(["'self'", false]);
+  if (reviewOrigin) sources.push([reviewOrigin, { frames: true }]);
+  if (continuity) sources.push(["'self'", { frames: false, nonceSuffices: true }]);
   for (let i = 0; i < filtered.length; i += 2) {
     let value = filtered[i + 1];
     if (filtered[i].toLowerCase() === "content-security-policy") {
-      for (const [source, frames] of sources) {
-        const rewritten = rewriteCsp(value, source, { frames });
+      for (const [source, how] of sources) {
+        const rewritten = rewriteCsp(value, source, how);
         value = rewritten.value;
         nonce ??= rewritten.nonce;
       }
@@ -540,9 +597,9 @@ function handleRequest(req, res, options) {
       (continuity ? continuity.tabScriptTag(nonce) : "");
     stages.push(createInjector(tags));
     const status = upRes.statusCode ?? 0;
-    if (continuity && status >= 200 && status < 300) {
-      const contentType = headerValue(upRes.headers, "content-type");
-      stages.push(createPageKeeper((body) => keepPage(pages, req.url, { body, contentType })));
+    if (continuity && status >= 200 && status < 300 && mayKeepPage(req, upRes)) {
+      const kept = replayHeaders(outHeaders);
+      stages.push(createPageKeeper((body) => keepPage(pages, req.url, { body, headers: kept })));
     }
     stages.push(res);
     pipeline(...stages, (error) => {
