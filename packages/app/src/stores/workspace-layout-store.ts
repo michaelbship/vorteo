@@ -7,6 +7,7 @@ import { WorkspaceLayoutPersistedStateSchema } from "./workspace-layout-storage"
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { WorkspaceTab, WorkspaceTabTarget } from "@/workspace-tabs/model";
 import type { WorkspaceTabSlot } from "@/workspace-tabs/navigation-slot";
+import { createThreadViewStash } from "@/stores/workspace-thread-views";
 import {
   defaultWorkspaceLayoutIds,
   type WorkspaceLayoutIdSource,
@@ -36,7 +37,7 @@ import {
   moveTabToPaneInLayout,
   normalizeLayout,
   dropEmptyExplorerDraftTabs,
-  openNavigationTabInLayout,
+  openThreadViewInLayout,
   openTabInLayoutBackground,
   replaceTabTargetInLayout,
   revealTargetInLayout,
@@ -108,7 +109,7 @@ export interface OpenWorkspaceTabInput {
   intent: WorkspaceTabOpenIntent;
   /** Keeps an explicitly opened agent visible even when it is archived. */
   pin?: boolean;
-  /** Going to a thread: it replaces the thread navigation showed before instead of adding a tab. */
+  /** Going to a thread: opens that thread's own view of the workspace instead of adding a tab. */
   slot?: WorkspaceTabSlot;
   placement?: WorkspaceTabPlacement;
   insertionPosition?: WorkspaceTabInsertionPosition;
@@ -1104,6 +1105,7 @@ export function createWorkspaceLayoutStore(
     WorkspaceLayoutPersistedStateSchema,
     { skipUnchanged: true },
   );
+  const threadViews = createThreadViewStash(storage);
   // Read alongside the layout so restore can decide synchronously which Explorer drafts to keep.
   let savedDraftIds: ReadonlySet<string> | null = null;
   return create<WorkspaceLayoutStore>()(
@@ -1235,13 +1237,23 @@ export function createWorkspaceLayoutStore(
               target: normalizedTarget,
               now: Date.now(),
             });
-          } else if (input.slot === "navigation") {
-            result = openNavigationTabInLayout({
+          } else if (input.slot === "navigation" && normalizedTarget.kind === "agent") {
+            const view = openThreadViewInLayout({
               ...placement,
-              insertionPosition: input.insertionPosition,
               target: normalizedTarget,
               now: Date.now(),
+              savedView: threadViews.peek(normalizedWorkspaceKey, normalizedTarget.agentId),
             });
+            if (view?.leaving) {
+              threadViews.put(
+                normalizedWorkspaceKey,
+                view.leaving.agentId,
+                stripEphemeralTabsFromLayout(normalizeLayout(view.leaving.layout)),
+              );
+            }
+            // The view on screen is the live one; a saved copy of it would only go stale.
+            threadViews.drop(normalizedWorkspaceKey, normalizedTarget.agentId);
+            result = view;
           } else {
             result = revealTargetInLayout({
               ...placement,
@@ -1272,6 +1284,7 @@ export function createWorkspaceLayoutStore(
           const shouldPinAgent = input.pin === true && normalizedTarget.kind === "agent";
           set((state) => ({
             ...withoutFocusRestoration(state, normalizedWorkspaceKey),
+            ...reconcileRememberedSidePane(state, normalizedWorkspaceKey, nextLayout),
             ...advancePanelRevision(state, normalizedWorkspaceKey, result.tabId, normalizedTarget),
             // A tab brought to the front dismisses the sheet over it.
             ...(input.intent === "background" ? {} : dismissSheets(state, normalizedWorkspaceKey)),

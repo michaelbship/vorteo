@@ -2,14 +2,14 @@ import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
 
 /**
- * Going to a thread (a sidebar row, a notification, a "go to thread" link) shows it in the
- * workspace's one navigation tab, replacing the thread that navigation showed before. Threads
- * opened beside the current one (the Threads card, the tab strip, a split) are ordinary tabs and
- * stay.
+ * Going to a thread (a sidebar row, a notification, a "go to thread" link) opens that thread's own
+ * view of its workspace: the thread alone in the tab strip, plus whatever the owner opened beside
+ * it the last time they were there (other threads, terminals, files, splits). Those tabs belong to
+ * that view; they do not follow the owner to the next thread.
  *
- * The mark rides in the tab's `state`, which thread tabs do not otherwise use: the saved layout
- * schema is strict, so a new field would make an older interface discard the whole layout, while
- * `state` already round-trips through every build.
+ * The thread a view belongs to is marked in its tab's `state`, which thread tabs do not otherwise
+ * use: the saved layout schema is strict, so a new field would make an older interface discard the
+ * whole layout, while `state` already round-trips through every build.
  */
 export type WorkspaceTabSlot = "navigation";
 

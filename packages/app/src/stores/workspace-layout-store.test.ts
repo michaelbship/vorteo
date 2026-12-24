@@ -1514,60 +1514,83 @@ describe("workspace-layout-store actions", () => {
     expect(state.explorerSidebarPaneIdByWorkspace[workspaceKey]).toBe(explorerSidebarPaneId);
   });
 
-  it("going to a thread replaces the thread navigation showed before and keeps every other tab", async () => {
+  it("going to a thread shows it alone, and each thread keeps the tabs opened beside it", async () => {
     await AsyncStorage.removeItem("workspace-layout-state");
+    await AsyncStorage.removeItem("workspace-thread-views");
     const workspaceKey = createWorkspaceKey();
-    const openThreads = (store: ReturnType<typeof createWorkspaceLayoutStore>) =>
-      collectAllTabs(store.getState().layoutByWorkspace[workspaceKey].root).flatMap((tab) =>
-        tab.target.kind === "agent" ? [tab.target.agentId] : [],
+    type Store = ReturnType<typeof createWorkspaceLayoutStore>;
+    // The main strip: every tab outside the Explorer sidebar.
+    const strip = (store: Store) =>
+      contentTabs(collectAllTabs(store.getState().layoutByWorkspace[workspaceKey].root)).map(
+        (tab) => (tab.target.kind === "agent" ? tab.target.agentId : tab.target.kind),
       );
-    const goTo = (store: ReturnType<typeof createWorkspaceLayoutStore>, agentId: string) =>
+    const goTo = (store: Store, agentId: string) =>
       store.getState().openTab({
         workspaceKey,
         target: { kind: "agent", agentId },
         intent: "reveal",
         slot: "navigation",
       });
-    const openBeside = (store: ReturnType<typeof createWorkspaceLayoutStore>, agentId: string) =>
-      store
-        .getState()
-        .openTab({ workspaceKey, target: { kind: "agent", agentId }, intent: "reveal" });
+    const openBeside = (store: Store, target: WorkspaceTab["target"]) =>
+      store.getState().openTab({ workspaceKey, target, intent: "reveal" });
 
     // A layout saved by a build that added a tab for every thread visited.
     const source = createWorkspaceLayoutStore(createDeterministicWorkspaceLayoutIds());
     await source.persist.rehydrate();
-    openBeside(source, "old-1");
-    openBeside(source, "old-2");
-    await vi.waitFor(async () => {
-      expect(await AsyncStorage.getItem("workspace-layout-state")).toContain("old-2");
-    });
-    const upgraded = createWorkspaceLayoutStore(createDeterministicWorkspaceLayoutIds());
-    await upgraded.persist.rehydrate();
-    expect(openThreads(upgraded)).toEqual(["old-1", "old-2"]);
+    openBeside(source, { kind: "agent", agentId: "old-1" });
+    openBeside(source, { kind: "terminal", terminalId: "term-1" });
+    openBeside(source, { kind: "agent", agentId: "old-2" });
+    expect(strip(source)).toEqual(["old-1", "terminal", "old-2"]);
 
-    // Existing tabs are never closed on a guess; from here visits stop piling up.
-    goTo(upgraded, "a");
-    const tabB = goTo(upgraded, "b");
-    expect(openThreads(upgraded)).toEqual(["old-1", "old-2", "b"]);
+    // The pile leaves the strip on the next visit, to a thread already in it or to a new one.
+    goTo(source, "old-1");
+    expect(strip(source)).toEqual(["old-1", "terminal"]);
+    goTo(source, "a");
+    expect(strip(source)).toEqual(["a"]);
+    const tabB = goTo(source, "b");
+    expect(strip(source)).toEqual(["b"]);
     expect(
-      findPaneById(upgraded.getState().layoutByWorkspace[workspaceKey].root, "main")?.focusedTabId,
+      findPaneById(source.getState().layoutByWorkspace[workspaceKey].root, "main")?.focusedTabId,
     ).toBe(tabB);
 
-    // A thread opened beside the current one stays, and so does a thread that was already open.
-    openBeside(upgraded, "beside");
-    goTo(upgraded, "c");
-    goTo(upgraded, "old-1");
-    goTo(upgraded, "d");
-    expect(openThreads(upgraded)).toEqual(["old-1", "old-2", "d", "beside"]);
+    // Tabs opened beside a thread stay while the owner is there, and do not follow them away.
+    openBeside(source, { kind: "agent", agentId: "beside" });
+    const splitTabId = openBeside(source, { kind: "terminal", terminalId: "term-b" });
+    source
+      .getState()
+      .splitPane(workspaceKey, { tabId: splitTabId!, targetPaneId: "main", position: "right" });
+    goTo(source, "b");
+    expect(strip(source)).toEqual(["b", "beside", "terminal"]);
+    goTo(source, "c");
+    expect(strip(source)).toEqual(["c"]);
+    expect(collectAllPanes(source.getState().layoutByWorkspace[workspaceKey].root)).toHaveLength(1);
 
-    // The navigation tab is remembered across a reload.
+    // Returning brings the view back as it was left, split included, and the first one too.
+    goTo(source, "b");
+    expect(strip(source)).toEqual(["b", "beside", "terminal"]);
+    expect(collectAllPanes(source.getState().layoutByWorkspace[workspaceKey].root)).toHaveLength(2);
+    goTo(source, "old-1");
+    expect(strip(source)).toEqual(["old-1", "terminal"]);
+
+    // A thread opened beside another still gets its own view from the sidebar, new or saved.
+    goTo(source, "beside");
+    expect(strip(source)).toEqual(["beside"]);
+    openBeside(source, { kind: "agent", agentId: "c" });
+    goTo(source, "c");
+    expect(strip(source)).toEqual(["c"]);
+    goTo(source, "beside");
+    expect(strip(source)).toEqual(["beside", "c"]);
+
+    // Views survive a reload, and the layout blob stays readable by a build without them.
     await vi.waitFor(async () => {
-      expect(await AsyncStorage.getItem("workspace-layout-state")).toContain('"d"');
+      expect(await AsyncStorage.getItem("workspace-thread-views")).toContain("term-b");
+      expect(await AsyncStorage.getItem("workspace-layout-state")).toContain("beside");
     });
     const reloaded = createWorkspaceLayoutStore(createDeterministicWorkspaceLayoutIds());
     await reloaded.persist.rehydrate();
-    goTo(reloaded, "e");
-    expect(openThreads(reloaded)).toEqual(["old-1", "old-2", "e", "beside"]);
+    expect(strip(reloaded)).toEqual(["beside", "c"]);
+    goTo(reloaded, "b");
+    expect(strip(reloaded)).toEqual(["b", "beside", "terminal"]);
   });
 
   it("persists and rehydrates independent Changes state through validated storage", async () => {
