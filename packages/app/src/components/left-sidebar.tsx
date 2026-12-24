@@ -121,6 +121,7 @@ import {
 import { useSidebarDisplayPreferenceSection } from "@/components/sidebar/display-preferences/menu";
 import { SidebarInsetContext, SidebarSeparator } from "@/components/sidebar/sidebar-separator";
 import { DesktopSidebarSections } from "@/components/sidebar/desktop-sidebar-sections";
+import { useSidebarListTop, useSidebarPinsPlace } from "@/components/sidebar/list-top";
 import { reportSidebarTopBlockEnd, useSidebarScrollTop } from "@/components/sidebar/list-reach";
 import {
   SidebarStickyShortcuts,
@@ -755,8 +756,8 @@ function useHomeBarLayout(input: {
 /**
  * Where the lists that span every project sit. A floating frame scrolls them, pins included, with
  * the list. A docked frame holds them in a fixed panel of its upper box, or in the footer while
- * Home links are rows, and keeps pins in the list; its phone sheet has one box, so there the panel
- * scrolls too.
+ * Home links are rows, and keeps pins with the list (see useSidebarPinsPlace); its phone sheet has
+ * one box, so there the panel scrolls too.
  */
 function useSidebarGlobalsPlacement() {
   const docked = useIsDockedChrome();
@@ -764,7 +765,6 @@ function useSidebarGlobalsPlacement() {
   return {
     fixedPanel: docked && homePanel,
     footerGlobals: docked && !homePanel,
-    pinnedInList: docked,
   };
 }
 
@@ -1566,6 +1566,7 @@ function MobileSidebar({
   );
 
   const placement = useSidebarGlobalsPlacement();
+  const pinsPlace = useSidebarPinsPlace(sidebarStructure, groupMode);
   const navigation = useMemo(
     () =>
       placement.footerGlobals ? (
@@ -1573,11 +1574,20 @@ function MobileSidebar({
       ) : (
         <View style={styles.scrollingNavGroup} testID="home-globals-panel">
           <SidebarNavRows onBeforeNavigate={closeSidebar} />
-          <SidebarGlobalCards onBeforeNavigate={closeSidebar} />
+          <SidebarGlobalCards
+            onBeforeNavigate={closeSidebar}
+            showPinned={pinsPlace.inGlobalCards}
+          />
         </View>
       ),
-    [closeSidebar, placement.footerGlobals],
+    [closeSidebar, pinsPlace.inGlobalCards, placement.footerGlobals],
   );
+  const listTop = useSidebarListTop({
+    place: pinsPlace,
+    groupMode,
+    navigation,
+    onBeforeNavigate: closeSidebar,
+  });
   const [mobileSidebarHeight, setMobileSidebarHeight] = useState<number | null>(null);
   const { width: mobileWindowWidth } = useWindowDimensions();
   const [mobileSidebarWidth, setMobileSidebarWidth] = useState(() =>
@@ -1617,7 +1627,7 @@ function MobileSidebar({
       groupMode={groupMode}
       workspaceEntries={workspaceEntriesByKey}
       projects={projects}
-      listTopComponent={navigation}
+      listTopComponent={listTop.scrolling}
       onBeforeNavigate={closeSidebar}
     >
       <SidebarWorkspaceList
@@ -1639,8 +1649,8 @@ function MobileSidebar({
         onImportSession={handleImportSession}
         parentGestureRef={closeGestureRef}
         dragGestureHostActive={active}
-        showPinnedSection={placement.pinnedInList}
-        listTopComponent={navigation}
+        showPinnedSection={pinsPlace.inTodaysList}
+        listTopComponent={listTop.scrolling}
         listHeaderComponent={undefined}
       />
     </FolderSidebarSwitch>
@@ -1884,6 +1894,7 @@ function DesktopSidebar({
   });
   // The footer moves into the docked lower box; the parts and their order stay the same.
   const placement = useSidebarGlobalsPlacement();
+  const pinsPlace = useSidebarPinsPlace(sidebarStructure, groupMode);
   const twoPanel = resolveDesktopSidebarPanels({ docked, compact, homePanel: true }).length === 2;
 
   const startWidthRef = useRef(visibleSidebarWidth);
@@ -2062,16 +2073,21 @@ function DesktopSidebar({
         testID="home-globals-panel"
       >
         <SidebarNavRows />
-        <SidebarGlobalCards />
+        <SidebarGlobalCards showPinned={pinsPlace.inGlobalCards} />
       </View>
     );
-  }, [placement.fixedPanel, placement.footerGlobals]);
+  }, [pinsPlace.inGlobalCards, placement.fixedPanel, placement.footerGlobals]);
   // Only this floating layout scrolls every page row and global section away with the list.
   const stickyShortcuts = !placement.fixedPanel && !placement.footerGlobals;
   useEffect(() => {
     if (!stickyShortcuts || compact) reportSidebarTopBlockEnd(0);
     return () => reportSidebarTopBlockEnd(0);
   }, [compact, stickyShortcuts]);
+  const listTop = useSidebarListTop({
+    place: pinsPlace,
+    groupMode,
+    navigation: desktopNavigation,
+  });
   const sidebarTop = (
     <View style={styles.sidebarDragArea}>
       <DesktopSidebarTopRow toolbar={toolbar} controlHeight={theme.shape.sidebarControlHeight}>
@@ -2102,6 +2118,7 @@ function DesktopSidebar({
   const desktopWorkspaceSection = (
     <View style={styles.workspaceSection}>
       {stickyShortcuts ? <SidebarStickyShortcuts /> : null}
+      {listTop.still}
       <SidebarSkeletonReveal
         loading={isSidebarSkeletonLoading({
           isInitialLoad,
@@ -2116,7 +2133,7 @@ function DesktopSidebar({
           groupMode={groupMode}
           workspaceEntries={workspaceEntriesByKey}
           projects={projects}
-          listTopComponent={desktopNavigation}
+          listTopComponent={listTop.scrolling}
         >
           <SidebarWorkspaceList
             collapsedProjectKeys={collapsedProjectKeys}
@@ -2134,8 +2151,8 @@ function DesktopSidebar({
             onRefresh={handleRefresh}
             onAddProject={handleOpenProject}
             onImportSession={handleImportSession}
-            showPinnedSection={placement.pinnedInList}
-            listTopComponent={desktopNavigation}
+            showPinnedSection={pinsPlace.inTodaysList}
+            listTopComponent={listTop.scrolling}
             listHeaderComponent={undefined}
           />
         </FolderSidebarSwitch>

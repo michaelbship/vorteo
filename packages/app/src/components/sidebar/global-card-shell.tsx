@@ -384,7 +384,7 @@ export function GlobalCard({
               ) : null}
             </View>
           </TaskCardHeader>
-          <SidebarDisclosureBody expanded={expanded}>
+          <SidebarDisclosureBody expanded={expanded} immediate={dragged.dragging}>
             <SectionBody
               style={bodyStyle}
               onLayout={onBodyLayout}
