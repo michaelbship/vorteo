@@ -1,0 +1,234 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { graphSchema, type SavedGraph } from "../graph/schema.js";
+import type { RunStart, StepLink, Ticket } from "../record/moves.js";
+import { createRunRecordStore, type RunRecordStore } from "../record/store.js";
+import {
+  createRunDriver,
+  type QuestionToAsk,
+  type RunDriver,
+  type RunPorts,
+  type StepToStart,
+} from "./driver.js";
+
+const AT = "2026-01-02T03:04:05.000Z";
+const RUN = "run-1";
+const RESULT = { summary: "", values: {}, commit: null, attachments: [] };
+
+function agent(name: string) {
+  return { kind: "step", name, doer: { by: "agent-profile", profile: name } };
+}
+
+const reviewed: SavedGraph = graphSchema.parse({
+  format: 1,
+  id: "reviewed-change",
+  version: 1,
+  name: "Reviewed change",
+  spendingLimitTokens: null,
+  items: [
+    agent("Plan"),
+    {
+      kind: "together",
+      sides: [
+        { name: "a", items: [agent("Review A")] },
+        { name: "b", items: [agent("Review B")] },
+      ],
+    },
+    {
+      kind: "step",
+      name: "Tests",
+      doer: { by: "command", command: { kind: "check", text: "npm test" } },
+    },
+  ],
+});
+
+const runStart: RunStart = {
+  format: 1,
+  runId: RUN,
+  startedAt: AT,
+  request: "Fix the login page",
+  directory: "/work",
+  fromCommit: null,
+  startedBy: { agentId: "agent-1" },
+  inner: null,
+  graph: { id: reviewed.id, version: reviewed.version },
+  spendingLimitTokens: null,
+};
+
+interface Outside {
+  ports: RunPorts;
+  starts: StepToStart[];
+  stops: { ticket: Ticket; link: StepLink | null; why: string; step: string | null }[];
+  questions: QuestionToAsk[];
+  checks: string[];
+  ends: string[];
+  /** Step names that cannot start. */
+  broken: Set<string>;
+}
+
+let home: string;
+let store: RunRecordStore;
+
+function outside(): Outside {
+  const seen: Outside = {
+    starts: [],
+    stops: [],
+    questions: [],
+    checks: [],
+    ends: [],
+    broken: new Set(),
+    ports: {
+      loadGraph: async () => reviewed,
+      async startStep(start) {
+        // The move must be on disk before anything outside the record happens.
+        const { moves } = await store.read(start.run.runId);
+        const written = moves.some(
+          (move) => move.move === "about-to-start" && move.ticket.place === start.ticket.place,
+        );
+        if (!written) throw new Error("started before the record said so");
+        if (seen.broken.has(start.step.name)) throw new Error("no account has room");
+        seen.starts.push(start);
+        return { kind: "thread", agentId: `thread-${start.step.name}` };
+      },
+      async stopStep({ ticket, link, why, step }) {
+        seen.stops.push({ ticket, link, why, step: step?.name ?? null });
+      },
+      async askYou(question) {
+        seen.questions.push(question);
+      },
+      async checkStep({ step }) {
+        seen.checks.push(step.name);
+      },
+      async runEnded(_run, end) {
+        seen.ends.push(end);
+      },
+    },
+  };
+  return seen;
+}
+
+function driverFor(seen: Outside): RunDriver {
+  return createRunDriver({ store, ports: seen.ports });
+}
+
+function ticketOf(seen: Outside, name: string): Ticket {
+  const start = seen.starts.findLast((candidate) => candidate.step.name === name);
+  if (!start) throw new Error(`${name} was never started`);
+  return start.ticket;
+}
+
+function names(seen: Outside): string[] {
+  return seen.starts.map((start) => start.step.name);
+}
+
+beforeEach(async () => {
+  home = await mkdtemp(path.join(os.tmpdir(), "paseo-run-driver-"));
+  store = createRunRecordStore({ home, now: () => new Date(AT) });
+});
+
+afterEach(async () => {
+  await rm(home, { recursive: true, force: true });
+});
+
+describe("run driver", () => {
+  it("starts every step once, also when two sides finish at the same moment", async () => {
+    const seen = outside();
+    const driver = driverFor(seen);
+
+    await driver.start(runStart);
+    expect(names(seen)).toEqual(["Plan"]);
+
+    await driver.finish(RUN, { ticket: ticketOf(seen, "Plan"), outcome: "done", result: RESULT });
+    expect(names(seen).toSorted()).toEqual(["Plan", "Review A", "Review B"]);
+
+    const verdicts = await Promise.all(
+      ["Review A", "Review B"].map((name) =>
+        driver.finish(RUN, { ticket: ticketOf(seen, name), outcome: "done", result: RESULT }),
+      ),
+    );
+    expect(verdicts.map((verdict) => verdict.kind)).toEqual(["accepted", "accepted"]);
+    expect(names(seen).filter((name) => name === "Tests")).toEqual(["Tests"]);
+
+    const tests = ticketOf(seen, "Tests");
+    await driver.finish(RUN, { ticket: tests, outcome: "passed", result: RESULT });
+    const again = await driver.finish(RUN, { ticket: tests, outcome: "passed", result: RESULT });
+    expect(again.kind).toBe("already");
+    expect(seen.ends).toEqual(["Done"]);
+    expect((await driver.advance(RUN)).ended).toBe("Done");
+  });
+
+  it("after a restart looks at steps that were at work and starts none of them twice", async () => {
+    const before = outside();
+    const first = driverFor(before);
+    await first.start(runStart);
+    await first.finish(RUN, { ticket: ticketOf(before, "Plan"), outcome: "done", result: RESULT });
+
+    const after = outside();
+    await driverFor(after).recover(RUN);
+
+    expect(after.checks.toSorted()).toEqual(["Review A", "Review B"]);
+    expect(names(after)).toEqual([]);
+  });
+
+  it("starts again a step whose start was written but never made", async () => {
+    await store.create(runStart);
+    const plan: Ticket = { place: "0", try: 1, attempt: 1 };
+    await store.append(RUN, { move: "about-to-start", ticket: plan });
+
+    const seen = outside();
+    await driverFor(seen).recover(RUN);
+
+    expect(seen.starts.map((start) => start.ticket)).toEqual([plan]);
+    expect(seen.checks).toEqual([]);
+    const { moves } = await store.read(RUN);
+    expect(moves.map((move) => move.move)).toEqual(["about-to-start", "started"]);
+  });
+
+  it("turns a step that cannot start into trouble You are asked about", async () => {
+    const seen = outside();
+    seen.broken.add("Plan");
+    const driver = driverFor(seen);
+
+    await driver.start(runStart);
+    expect(names(seen)).toEqual([]);
+    expect(seen.questions).toMatchObject([{ place: "0", outcome: "failed" }]);
+
+    // A restart asks the open question again under the same number, so the port can tell that
+    // the question is the same one.
+    const restarted = outside();
+    await driverFor(restarted).recover(RUN);
+    expect(restarted.questions).toEqual(seen.questions);
+    expect(names(restarted)).toEqual([]);
+
+    const refused = await driver.answer(RUN, "0", { choice: "skip-side" });
+    expect(refused.kind).toBe("refused");
+
+    seen.broken.clear();
+    expect((await driver.answer(RUN, "0", { choice: "redo" })).kind).toBe("accepted");
+    expect(ticketOf(seen, "Plan")).toEqual({ place: "0", try: 1, attempt: 2 });
+  });
+
+  it("stops the step at work, ends the run and refuses a late finish", async () => {
+    const seen = outside();
+    const driver = driverFor(seen);
+    await driver.start(runStart);
+    const plan = ticketOf(seen, "Plan");
+
+    await driver.stop(RUN);
+
+    expect(seen.stops).toEqual([
+      {
+        ticket: plan,
+        link: { kind: "thread", agentId: "thread-Plan" },
+        why: "stop",
+        step: "Plan",
+      },
+    ]);
+    expect(seen.ends).toEqual(["Stopped"]);
+    const late = await driver.finish(RUN, { ticket: plan, outcome: "done", result: RESULT });
+    expect(late.kind).toBe("refused");
+  });
+});
