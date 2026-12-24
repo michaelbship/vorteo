@@ -1,6 +1,6 @@
 ### Interface
 
-- On a phone, a used-up account in Quotas reads "Out" with its full return time on the line below. The time no longer stands there twice.
+- On a phone with a Strata theme, a used-up account in Quotas reads "Out" with its full return time on the line below. The time no longer stands there twice.
 
 ## Maintenance review
 

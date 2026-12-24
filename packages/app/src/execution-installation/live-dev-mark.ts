@@ -114,7 +114,9 @@ export function resolveLiveDevMark(
   liveDev: LiveDevStatus | null,
   error: string | null,
 ): LiveDevMark | null {
-  if (liveDev?.mode !== "live" && !page.marker && page.source !== "live") return null;
+  // A development bundle alone is not Live dev: a plain Expo server serves one too, with no
+  // coordinator behind it. The coordinator's marker or its own status says so.
+  if (liveDev?.mode !== "live" && !page.marker) return null;
   const branch = liveDev?.checkout?.branch ?? null;
   const openState = openLiveState(liveDev);
   if (page.source === "live" && openState !== "live") {

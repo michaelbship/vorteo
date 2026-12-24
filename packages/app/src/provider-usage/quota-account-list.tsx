@@ -7,7 +7,8 @@ import {
   type PressableStateCallbackType,
   type ViewStyle,
 } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
+import { Hourglass } from "lucide-react-native";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { taskCardStyles, TASK_CARD_BODY_INSET } from "@/agent-stream/task-card-styles";
 import {
   sectionDividerBleedStyle,
@@ -21,7 +22,7 @@ import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { usePanelStore } from "@/stores/panel-store";
 import { hoverStyle } from "@/styles/hover";
-import { ICON_SIZE } from "@/styles/theme";
+import { ICON_SIZE, type Theme } from "@/styles/theme";
 
 import { compareAccounts } from "@/agent-profiles/account-presets";
 
@@ -39,6 +40,7 @@ import { LIMIT_OBSERVATION_DETAIL_ID } from "./quota-reading";
 import { quotaCellSeries } from "./quota-timeline";
 import { ProviderReconnectControl } from "./reconnect-control";
 import { ProviderResetControl } from "./reset-control";
+import { resetExpiryCountdown, type ExpiringReset } from "./reset-state";
 import { formatCountdown, formatResetMoment, formatUtcMoment } from "./reset-time";
 import {
   accountPast,
@@ -53,8 +55,13 @@ import {
   type LaneLabel,
 } from "./runway";
 import { DayAxis, LANE_ROW_HEIGHT, RunwayLane } from "./runway-lane";
+import { useIsStrataTheme } from "@/styles/use-is-strata-theme";
 import { usageTone } from "./tone";
 import type { ProviderUsageTone, ProviderUsageView } from "./types";
+import { resetAccountIds, useExpiringResets } from "./use-reset-expiry";
+
+const ExpiryIcon = withUnistyles(Hourglass);
+const expiryIconColor = (theme: Theme) => ({ color: theme.colors.destructive });
 
 const OBSERVED_NOTE = "From last limit message";
 
@@ -79,36 +86,59 @@ const ROW_HOVER_BLEED = 8;
 const CARET_GAP = 4;
 /** Room reserved in the name column for the trailing disclosure arrow. */
 const CARET_ROOM = ICON_SIZE.sm + CARET_GAP;
-/** The list width from which a row holds the whole name and what comes next beside its lane. */
-const ROOMY_WIDTH = 640;
+/** A reset-expiry hourglass and the space before it, at the far right of every row. */
+const EXPIRY_ICON = 11;
+const EXPIRY_SLOT = EXPIRY_ICON + 4;
+/** The list width from which a row has room to say what comes next beside the reading. */
+const ROOMY_WIDTH = 420;
+/** The same for whole-name rows, which also hold the whole name beside the lane. */
+const WHOLE_NAME_ROOMY_WIDTH = 640;
 /** Room for a reset with its window, such as "5-hour window resets 3:26 PM", on one line. */
 const NEXT_WIDTH = 172;
 
 /**
  * A row's fixed columns. The name and the trailing text never size to their content, so every
- * row's lane spans the same stretch and sits under the one axis. Two accounts of one provider
- * differ only at the end of the name, so a narrow list gives the name a line of its own above
- * the lane instead of cutting it.
+ * row's lane spans the same stretch and sits under the one axis.
+ *
+ * Every theme but Strata's keeps one line per account: a short name column and the nearest
+ * thing ahead. The Strata plugin's themes show the whole name on up to two lines and every reset
+ * time, and a narrow list there gives the name a line of its own above the lane.
  */
 interface RowColumns {
-  /** Room beside the lane for the name and for what comes next; else they stand above and below. */
+  /** The Strata layout: whole names and every reset time. */
+  wholeNames: boolean;
+  /** Room beside the lane for what comes next and, in whole-name rows, for the name. */
   roomy: boolean;
+  /** Whole-name rows without that room: the name above the lane, the times below it. */
+  stacked: boolean;
   name: ViewStyle;
   trail: ViewStyle;
   axis: ViewStyle;
 }
 
-function rowColumns(width: number): RowColumns {
+/** The name and trailing columns of one layout, before the arrow and the hourglass are added. */
+function columnSizes(wholeNames: boolean, roomy: boolean) {
+  if (wholeNames) return { name: 184, trail: roomy ? NEXT_WIDTH + COLUMN_GAP + 84 : 56 };
+  if (!roomy) return { name: 84, trail: 38 };
+  return { name: 104, trail: 164 };
+}
+
+function rowColumns(width: number, expirySlot: boolean, wholeNames: boolean): RowColumns {
   // Unmeasured counts as roomy: the popover is, and a narrow host settles a frame later.
-  const roomy = width === 0 || width >= ROOMY_WIDTH;
-  const name = CARET_ROOM + 184;
-  const trail = roomy ? NEXT_WIDTH + COLUMN_GAP + 84 : 56;
+  const roomy = width === 0 || width >= (wholeNames ? WHOLE_NAME_ROOMY_WIDTH : ROOMY_WIDTH);
+  const stacked = wholeNames && !roomy;
+  const sizes = columnSizes(wholeNames, roomy);
+  const name = CARET_ROOM + sizes.name;
+  // The hourglass slot is added to every row at once, so the readings stay in one column.
+  const trail = sizes.trail + (expirySlot ? EXPIRY_SLOT : 0);
   return {
+    wholeNames,
     roomy,
-    name: { width: roomy ? name : "100%" },
+    stacked,
+    name: { width: stacked ? "100%" : name },
     trail: { width: trail },
     axis: {
-      paddingLeft: TASK_CARD_BODY_INSET + (roomy ? name + COLUMN_GAP : 0),
+      paddingLeft: TASK_CARD_BODY_INSET + (stacked ? 0 : name + COLUMN_GAP),
       paddingRight: TASK_CARD_BODY_INSET + trail + COLUMN_GAP,
     },
   };
@@ -160,7 +190,15 @@ export function QuotaAccountList({
   const measure = useCallback((event: LayoutChangeEvent) => {
     setWidth(Math.round(event.nativeEvent.layout.width));
   }, []);
-  const columns = useMemo(() => rowColumns(width), [width]);
+  const resetIds = useMemo(() => resetAccountIds(accounts), [accounts]);
+  const expiring = useExpiringResets(serverId, resetIds, now);
+  const expirySlot = expiring.size > 0;
+  // The owner keeps one line per account everywhere but on the Strata plugin's own themes.
+  const wholeNames = useIsStrataTheme();
+  const columns = useMemo(
+    () => rowColumns(width, expirySlot, wholeNames),
+    [width, expirySlot, wholeNames],
+  );
   return (
     <View style={styles.list} onLayout={measure}>
       {top === "order" && line ? <AccountOrderBox line={line} now={now} /> : null}
@@ -173,6 +211,8 @@ export function QuotaAccountList({
           key={row.account.providerId}
           row={row}
           shortLabel={shortLabels.get(row.account.providerId) ?? null}
+          expiring={expiring.get(row.account.providerId) ?? null}
+          expirySlot={expirySlot}
           only={rows.length === 1}
           serverId={serverId}
           view={view}
@@ -261,9 +301,45 @@ function useConnection(account: QuotaAccount, serverId: string | null, view: Pro
   return { action, usage };
 }
 
+/**
+ * The far-right slot every row keeps while any account has a reset credit about to expire: a red
+ * hourglass on the rows that do, nothing on the rest. Its tooltip and label say how long is left.
+ */
+function ResetExpirySlot({
+  expiring,
+  now,
+  testID,
+}: {
+  expiring: ExpiringReset | null;
+  now: number;
+  testID: string;
+}) {
+  if (!expiring) return <View style={styles.expirySlot} />;
+  const message = `Reset expires in ${resetExpiryCountdown(expiring, now)}`;
+  return (
+    <Tooltip delayDuration={200} enabledOnDesktop enabledOnMobile>
+      <TooltipTrigger asChild>
+        <View
+          style={styles.expirySlot}
+          accessibilityRole="image"
+          accessibilityLabel={message}
+          testID={testID}
+        >
+          <ExpiryIcon size={EXPIRY_ICON} strokeWidth={2} uniProps={expiryIconColor} />
+        </View>
+      </TooltipTrigger>
+      <TooltipContent maxWidth={260}>
+        <TooltipText label={message} />
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 function AccountRow({
   row,
   shortLabel,
+  expiring,
+  expirySlot,
   only,
   serverId,
   view,
@@ -273,6 +349,10 @@ function AccountRow({
 }: {
   row: RankedAccount;
   shortLabel: string | null;
+  /** The account's reset credit that expires within the week, when it has one. */
+  expiring: ExpiringReset | null;
+  /** Whether rows keep the hourglass slot, which they do together. */
+  expirySlot: boolean;
   only: boolean;
   serverId: string | null;
   view: ProviderUsageView;
@@ -301,16 +381,20 @@ function AccountRow({
     [account, runway, now],
   );
   const labels = useMemo(() => runwayLabels(account, runway, now), [account, runway, now]);
-  const next =
-    labels.length > 0 ? (
-      <ComingNext
-        labels={labels}
-        beside={columns.roomy}
-        testID={`global-quota-next-${account.providerId}`}
-      />
-    ) : null;
+  // Whole-name rows list every reset; one-line rows name only the nearest thing ahead.
+  const shownLabels = columns.wholeNames ? labels : nearestOnly(labels);
+  const next = (
+    <ComingNext
+      labels={shownLabels}
+      columns={columns}
+      testID={`global-quota-next-${account.providerId}`}
+    />
+  );
   const past = useMemo(() => accountPast(account, runway, now), [account, runway, now]);
   const summary = runwaySummary(account, runway, now);
+  const expiryLabel = expiring
+    ? `, reset credit expires in ${resetExpiryCountdown(expiring, now)}`
+    : "";
   const description = [
     `${account.name}, 7-day runway centered on now: ${runwayDescription(runway, now)}`,
     ...limits.gaps.map((gap) => gap.label),
@@ -330,12 +414,12 @@ function AccountRow({
   const rowToggleStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
       styles.rowToggle,
-      !columns.roomy && styles.rowToggleStacked,
+      columns.stacked && styles.rowToggleStacked,
       !reconnectBeside && styles.rowToggleFullBleed,
       styles.rowToggleHoverable,
       pressed && styles.rowTogglePressed,
     ],
-    [columns.roomy, reconnectBeside],
+    [columns.stacked, reconnectBeside],
   );
   return (
     <View
@@ -350,16 +434,16 @@ function AccountRow({
           style={rowToggleStyle}
           accessibilityRole="button"
           accessibilityState={toggleState}
-          accessibilityLabel={`${account.name}, ${summary}`}
+          accessibilityLabel={`${account.name}, ${summary}${expiryLabel}`}
           testID={`global-quota-toggle-${account.providerId}`}
         >
           <View style={[styles.nameCell, columns.name]}>
-            <Text style={styles.name} numberOfLines={2}>
+            <Text style={styles.name} numberOfLines={columns.wholeNames ? 2 : 1}>
               {account.name}
             </Text>
             {shortLabel ? (
               <Text
-                style={styles.shortTag}
+                style={[styles.shortTag, columns.wholeNames && styles.shortTagWhole]}
                 numberOfLines={1}
                 testID={`global-quota-tag-${account.providerId}`}
               >
@@ -383,16 +467,23 @@ function AccountRow({
           {reconnectBeside ? null : (
             <View style={[styles.trail, columns.trail]}>
               {columns.roomy ? next : null}
-              <View style={styles.reading}>
+              <View style={columns.wholeNames ? styles.reading : styles.readingOneLine}>
                 <MultiLimitBadges
                   reading={multiLimit}
                   compact={!columns.roomy}
                   testIDPrefix={`global-quota-${account.providerId}`}
                 />
               </View>
+              {expirySlot ? (
+                <ResetExpirySlot
+                  expiring={expiring}
+                  now={now}
+                  testID={`global-quota-reset-expiry-${account.providerId}`}
+                />
+              ) : null}
             </View>
           )}
-          {columns.roomy ? null : next}
+          {columns.stacked ? next : null}
         </Pressable>
         {reconnectBeside ? <View style={[styles.trail, columns.trail]}>{reconnect}</View> : null}
       </View>
@@ -406,22 +497,36 @@ function AccountRow({
   );
 }
 
-/** When each limit resets or runs out: beside the lane, or on a line of its own below it. */
+/** The nearest thing ahead in a few words, as a one-line row has room for. */
+function nearestOnly(labels: readonly LaneLabel[]): readonly LaneLabel[] {
+  const first = labels[0];
+  return first ? [{ ...first, parts: first.parts.slice(0, 1) }] : labels;
+}
+
+/**
+ * When each limit resets or runs out: beside the lane, or on a line of its own below it. A
+ * one-line row gives it what the reading leaves of the trail, cut short where it must be.
+ */
 function ComingNext({
   labels,
-  beside,
+  columns,
   testID,
 }: {
   labels: readonly LaneLabel[];
-  beside: boolean;
+  columns: RowColumns;
   testID: string;
 }) {
+  if (labels.length === 0) return null;
+  const oneLine = !columns.wholeNames;
+  const beside = columns.roomy;
+  const besideStyle = oneLine ? styles.nextOneLine : styles.nextBeside;
   return (
-    <View style={beside ? styles.nextBeside : styles.nextBelow} testID={testID}>
+    <View style={beside ? besideStyle : styles.nextBelow} testID={testID}>
       {labels.map((label) => (
         <Text
           key={`${label.at}-${label.parts[0]?.text}`}
           style={[styles.next, beside && styles.nextTextBeside]}
+          numberOfLines={oneLine ? 1 : undefined}
         >
           {label.parts.map((part) => (
             <Text
@@ -496,6 +601,7 @@ function AccountDetail({
             serverId={serverId}
             providerId={account.providerId}
             name={account.name}
+            now={now}
             compact
           />
         </View>
@@ -778,7 +884,8 @@ const styles = StyleSheet.create((theme) => ({
   // The name takes the first line whole; the lane and the reading wrap under it.
   rowToggleStacked: { flexWrap: "wrap", rowGap: 0, paddingTop: theme.spacing[1] },
   shortTag: {
-    flexShrink: 0,
+    flexShrink: 2,
+    minWidth: 0,
     color: theme.colors.foregroundExtraMuted,
     fontSize: theme.fontSize.sm - 2,
     fontWeight: theme.fontWeight.medium,
@@ -805,8 +912,13 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "flex-end",
     gap: COLUMN_GAP,
   },
+  // A whole name leaves its short tag uncut.
+  shortTagWhole: { flexShrink: 0 },
   reading: { flex: 1, minWidth: 0, alignItems: "flex-end" },
+  // In a one-line row the reading keeps its size and what comes next takes the rest.
+  readingOneLine: { flexShrink: 0 },
   nextBeside: { width: NEXT_WIDTH },
+  nextOneLine: { flexShrink: 1, minWidth: 0 },
   nextTextBeside: { textAlign: "right" },
   // Two times share the line where they fit, and wrap whole where they do not.
   nextBelow: {
@@ -822,6 +934,14 @@ const styles = StyleSheet.create((theme) => ({
     fontVariant: ["tabular-nums"],
   },
   nextMuted: { color: theme.colors.foregroundExtraMuted },
+  // Pulled in against the trail's gap, so the slot costs exactly what the column grew by.
+  expirySlot: {
+    width: EXPIRY_ICON,
+    marginLeft: EXPIRY_SLOT - EXPIRY_ICON - COLUMN_GAP,
+    flexShrink: 0,
+    alignItems: "flex-end",
+    justifyContent: "center",
+  },
   reconnectBelow: { flexDirection: "row", justifyContent: "flex-end", paddingBottom: 4 },
   detail: { gap: theme.spacing[3], paddingTop: theme.spacing[1], paddingBottom: theme.spacing[3] },
   status: { color: theme.colors.statusWarning, fontSize: theme.fontSize.sm - 1 },

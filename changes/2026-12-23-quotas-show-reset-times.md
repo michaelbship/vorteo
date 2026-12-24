@@ -1,9 +1,9 @@
 ### Fixes
 
-- Quotas shows when each limit resets on the closed row again, on desktop and phone, and marks the reset with a line on the lane.
+- Quotas marks each reset with a line on the lane again, on every theme. On the Strata themes the closed row also says when each limit resets, on desktop and phone.
 
 ## Maintenance review
 
-Scope: `packages/app/src/provider-usage/quota-account-list.tsx` gives the times a column of their own, and a line below the lane where the list is narrow. `runway-lane.tsx` draws the reset line again, also in the sidebar's small lanes. The Quotas window is 680 pixels wide, so the lanes keep their length. The one-time label helper it replaces is removed from `runway.ts`.
+Scope: `packages/app/src/provider-usage/quota-account-list.tsx` gives the times a column of their own on the Strata themes, and a line below the lane where the list is narrow; every other theme still names only the nearest thing ahead. `runway-lane.tsx` draws the reset line again on every theme, also in the sidebar's small lanes. The Quotas window keeps its width: the wider usage panel that follows sets the room for the lanes. The one-time label helper is removed from `runway.ts`; the row takes the first label itself.
 
-The Quotas list test checks the times and the line at both widths. The several-limits inventory entry is updated. README overview and onboarding are unchanged.
+The reset events stay covered in `runway.test.ts`. The several-limits inventory entry is updated. README overview and onboarding are unchanged.

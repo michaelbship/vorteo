@@ -60,4 +60,6 @@ test.each([
 
 test("shows no mark outside Live dev", () => {
   expect(resolveLiveDevMark(served(null), { ...LIVE_DEV, mode: "reliable" }, null)).toBeNull();
+  // A plain development server, with no coordinator and so no marker or status.
+  expect(resolveLiveDevMark(served(null, { source: "live" }), null, null)).toBeNull();
 });

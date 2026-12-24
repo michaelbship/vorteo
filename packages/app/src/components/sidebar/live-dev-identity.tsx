@@ -1,11 +1,10 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Text,
   View,
   type LayoutChangeEvent,
   type PressableStateCallbackType,
   type StyleProp,
-  type TextStyle,
   type ViewStyle,
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -20,6 +19,7 @@ import { MenuItem, MenuSeparator } from "@/components/ui/menu";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { registerLiveDevMark } from "@/execution-installation/live-dev-button";
 import { openLiveDevInterface } from "@/execution-installation/live-dev-document";
 import type {
   LiveDevInterface,
@@ -75,7 +75,8 @@ function interfaceOptions(mark: LiveDevMark) {
   ];
 }
 
-function LiveDevGlyph({ mark }: { mark: LiveDevMark }) {
+/** The small mark that follows the installation's name. */
+export function LiveDevGlyph({ mark }: { mark: LiveDevMark }) {
   const Glyph = GLYPHS[STATE_GLYPH[mark.state]];
   return (
     <View testID="sidebar-live-dev-mark" pointerEvents="none">
@@ -87,10 +88,12 @@ function LiveDevGlyph({ mark }: { mark: LiveDevMark }) {
 interface LiveDevIdentityProps {
   name: string;
   versionText: string;
+  /** One sentence naming the version, the commits since its release and the commit. */
+  buildText: string;
   mark: LiveDevMark;
   style: (state: PressableStateCallbackType) => StyleProp<ViewStyle>;
-  nameStyle: StyleProp<TextStyle>;
-  versionStyle: StyleProp<TextStyle>;
+  /** The button's face: the footer's logo, name with the mark, and version. */
+  children: ReactNode;
   onLayout: (event: LayoutChangeEvent) => void;
   onOpenUpdates: () => void;
   onOpenInstallationType: () => void;
@@ -103,8 +106,10 @@ interface LiveDevIdentityProps {
  * that belong to it.
  */
 export function LiveDevIdentity(props: LiveDevIdentityProps) {
-  const { name, versionText, mark, onOpenUpdates, onOpenInstallationType } = props;
+  const { name, buildText, mark, onOpenUpdates, onOpenInstallationType } = props;
   const [open, setOpen] = useState(false);
+  // The floating button stays away only while this mark is on the page.
+  useEffect(registerLiveDevMark, []);
   const options = useMemo(() => interfaceOptions(mark), [mark]);
   const chooseInterface = useCallback((target: SwitchValue) => {
     if (target === "none") return;
@@ -119,9 +124,8 @@ export function LiveDevIdentity(props: LiveDevIdentityProps) {
           <View style={styles.heading}>
             <View style={styles.headingText}>
               <Text style={styles.title}>{mark.title}</Text>
-              <Text style={styles.meta} numberOfLines={1}>
-                {mark.branch ? `${versionText} · ${mark.branch}` : versionText}
-              </Text>
+              {mark.branch ? <Text style={styles.meta}>{mark.branch}</Text> : null}
+              <Text style={styles.meta}>{buildText}</Text>
             </View>
             <StatusBadge label={mark.label} variant={mark.tone} />
           </View>
@@ -162,8 +166,7 @@ function LiveDevIdentityTrigger({
   versionText,
   mark,
   style,
-  nameStyle,
-  versionStyle,
+  children,
   onLayout,
   testID,
   open,
@@ -191,27 +194,12 @@ function LiveDevIdentityTrigger({
       onLayout={onLayout}
       testID={testID}
     >
-      <View style={styles.nameRow}>
-        <Text style={[nameStyle, styles.name]} numberOfLines={1} testID="sidebar-installation-name">
-          {name}
-        </Text>
-        <LiveDevGlyph mark={mark} />
-      </View>
-      <Text style={versionStyle} numberOfLines={1}>
-        {versionText}
-      </Text>
+      {children}
     </PressHighlight>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  nameRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-    minWidth: 0,
-  },
-  name: { flexShrink: 1 },
   framed: { borderWidth: theme.borderWidth[1], borderColor: theme.colors.border },
   panel: { padding: theme.spacing[3], gap: theme.spacing[2] },
   heading: { flexDirection: "row", alignItems: "flex-start", gap: theme.spacing[2] },

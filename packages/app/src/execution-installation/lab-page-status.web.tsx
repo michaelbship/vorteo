@@ -641,9 +641,11 @@ export function LabPageStatus({
     };
   }, [onUnlock]);
 
-  // A healthy live page needs no floating button; the sidebar names its state. Everything else
-  // gets the button back, also when the app itself stops, because it works without the app.
-  const healthy = ready && !locked && documentSource() === "live";
+  // A healthy live page needs no floating button while a sidebar draws the Live dev mark.
+  // Everything else gets the button back: a sidebar that is not drawn or that a live edit
+  // broke, and the app itself stopping, because the button works without the app.
+  const markDrawn = useLiveDevButton((button) => button.marks > 0);
+  const healthy = ready && !locked && markDrawn && documentSource() === "live";
   useLayoutEffect(() => {
     const marker = document.getElementById("vorteo-live-dev-marker");
     if (!healthy || !marker) return;

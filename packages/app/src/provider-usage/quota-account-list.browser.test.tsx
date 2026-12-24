@@ -10,9 +10,8 @@ import { quotaAccounts } from "./global-quota";
 import type { ProviderUsage, ProviderUsageView } from "./types";
 
 // Browser-only navigation boundary; the actual usage components and stores run unchanged.
-const navigate = vi.hoisted(() => vi.fn());
 vi.mock("expo-router", () => ({
-  router: { push: vi.fn(), replace: vi.fn(), navigate },
+  router: { push: vi.fn(), replace: vi.fn() },
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
   usePathname: () => "/",
   useLocalSearchParams: () => ({}),
@@ -129,9 +128,7 @@ const surface: React.CSSProperties = {
   boxSizing: "border-box",
 };
 
-const onLeave = vi.fn();
-
-async function render(width: number, usage: ProviderUsageView = view, style = surface) {
+async function render(width: number, usage: ProviderUsageView = view) {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   await page.viewport(width, 1000);
@@ -142,14 +139,14 @@ async function render(width: number, usage: ProviderUsageView = view, style = su
   await act(async () => {
     root!.render(
       <QueryClientProvider client={cache!}>
-        <div style={style}>
+        <div style={surface}>
           <QuotaAccountList
             accounts={quotaAccounts(usage, now)}
             serverId={null}
             view={usage}
             now={now}
           />
-          <QuotaFooter view={usage} onLeave={onLeave} />
+          <QuotaFooter view={usage} />
         </div>
       </QueryClientProvider>,
     );
@@ -192,40 +189,6 @@ test("the header uses the main Google allowance while expanded rows show both po
       .getByTestId("global-quota-window-" + providerId + "-" + row.id)
       .getByRole("progressbar");
     await expect.element(meter).toHaveAttribute("aria-valuenow", String(row.remainingPct));
-  }
-});
-
-test("a closed row shows the whole account name and every reset time", async () => {
-  const names = ["Claude · Personal (sample)", "Claude · Workshop (sample)"];
-  const accounts = names.map((displayName, index) => ({
-    ...providers.find((entry) => entry.providerId === "claude-1")!,
-    providerId: `claude-${index + 1}`,
-    displayName,
-  }));
-  const usage: ProviderUsageView = {
-    kind: "ready",
-    isRefreshing: false,
-    payload: { requestId: "usage", fetchedAt, providers: accounts },
-  };
-  for (const [viewport, width] of [
-    [390, 366],
-    [1280, 678],
-  ] as const) {
-    await render(viewport, usage, { ...surface, width });
-    for (const [index, name] of names.entries()) {
-      const row = page.getByTestId(`global-quota-toggle-claude-${index + 1}`);
-      const label = row.getByText(name, { exact: true }).element();
-      expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth);
-      expect(label.scrollHeight).toBeLessThanOrEqual(label.clientHeight);
-      const next = page.getByTestId(`global-quota-next-claude-${index + 1}`).element();
-      expect(next.textContent).toMatch(/resets .*\d{1,2}:\d{2}/);
-      for (const time of next.children) {
-        expect(time.scrollWidth).toBeLessThanOrEqual(time.clientWidth);
-      }
-    }
-    await page.screenshot({ path: `.vitest-screenshots/quota-names-${viewport}.png` });
-    act(() => root?.unmount());
-    container?.remove();
   }
 });
 
@@ -291,10 +254,6 @@ for (const width of [390]) {
       page.getByTestId("global-quota-lane-claude-4").element().getAttribute("aria-label"),
     ).toMatch(/out of quota until .+, then unknown$/);
     await expect.element(page.getByTestId("global-quota-claude-4-out")).toHaveTextContent(/^Out$/);
-    // Its return time stands once, in full, on the line below.
-    await expect
-      .element(page.getByTestId("global-quota-next-claude-4"))
-      .toHaveTextContent(/^limit lifts .*\d{1,2}:\d{2} [AP]M, then not known$/);
     await page.getByTestId("global-quota-toggle-claude-4").click();
     await expect
       .element(page.getByTestId("global-quota-observed-claude-4"))
@@ -314,11 +273,6 @@ for (const width of [390]) {
     expect(page.getByTestId("global-quota-freshness").element().textContent).toBe(
       "Live · oldest reading 2m ago",
     );
-
-    // Opening Usage first closes what holds the list, so no backdrop stays over that screen.
-    await page.getByTestId("global-quota-open-usage").click();
-    expect(onLeave).toHaveBeenCalledBefore(navigate);
-    expect(navigate).toHaveBeenCalledExactlyOnceWith("/usage");
 
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
     await page.screenshot({ path: `.vitest-screenshots/global-quota-card-${width}.png` });

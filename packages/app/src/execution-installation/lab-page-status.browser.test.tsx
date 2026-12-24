@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { attachDraggableMarker, LabPageStatus } from "./lab-page-status.web";
-import { useLiveDevButton } from "./live-dev-button";
+import { registerLiveDevMark, useLiveDevButton } from "./live-dev-button";
 
 const STORAGE_KEY = "vorteo.live-dev-marker.position";
 
@@ -190,8 +190,14 @@ describe("LabPageStatus and the coordinator's button", () => {
     const root = createRoot(container);
     const shown = () => getComputedStyle(marker!).display !== "none";
     const show = (status: ReactNode) => act(async () => root.render(status));
+    let removeMark = () => {};
     try {
+      // Without the sidebar's mark the button is the only sign of Live dev, so it stays.
       await show(<LabPageStatus ready />);
+      expect(shown()).toBe(true);
+      await act(async () => {
+        removeMark = registerLiveDevMark();
+      });
       expect(shown()).toBe(!hidden);
       await show(<LabPageStatus ready={false} serverState="failed" />);
       expect(shown()).toBe(true);
@@ -204,6 +210,7 @@ describe("LabPageStatus and the coordinator's button", () => {
       expect(shown()).toBe(true);
     } finally {
       await act(async () => {
+        removeMark();
         root.unmount();
       });
       container.remove();

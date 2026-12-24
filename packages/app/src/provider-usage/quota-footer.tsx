@@ -1,4 +1,3 @@
-import { router } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { ChevronDown, ChevronRight } from "lucide-react-native";
@@ -9,10 +8,7 @@ import {
   useSectionDividerBleed,
 } from "@/components/sidebar/global-card-shell";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
-import { useIsCompactFormFactor } from "@/constants/layout";
-import { usePanelStore } from "@/stores/panel-store";
 import { ICON_SIZE } from "@/styles/theme";
-import { buildUsageRoute } from "@/utils/host-routes";
 import { quotaFreshness } from "./global-quota";
 import { LaneSwatch, type LaneSample } from "./runway-lane";
 import type { ProviderUsageView } from "./types";
@@ -47,17 +43,10 @@ const KEY_ENTRIES: readonly KeyEntry[] = [
 ];
 
 /**
- * Freshness, the lane key and the way to the Usage screen, which lists every provider sign-in.
- * `onLeave` closes what holds the footer first: a popover left open keeps its backdrop over that
- * screen's controls.
+ * Freshness and the lane key. It no longer links to the Usage screen: that screen lists provider
+ * sign-ins, not these accounts, and Host settings shows the same reports and settings.
  */
-export function QuotaFooter({ view, onLeave }: { view: ProviderUsageView; onLeave?: () => void }) {
-  const isCompact = useIsCompactFormFactor();
-  const openUsage = useCallback(() => {
-    onLeave?.();
-    if (isCompact) usePanelStore.getState().showMobileAgent();
-    router.navigate(buildUsageRoute());
-  }, [isCompact, onLeave]);
+export function QuotaFooter({ view }: { view: ProviderUsageView }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     setNow(Date.now());
@@ -100,14 +89,6 @@ export function QuotaFooter({ view, onLeave }: { view: ProviderUsageView; onLeav
           <Text style={[styles.muted, keyOpen && styles.keyOpen]}>Legend</Text>
           <QuotaCaret expanded={keyOpen} />
         </Pressable>
-        <Pressable
-          onPress={openUsage}
-          accessibilityRole="link"
-          testID="global-quota-open-usage"
-          hitSlop={6}
-        >
-          <Text style={styles.link}>Open Usage</Text>
-        </Pressable>
       </View>
       {keyOpen ? (
         <View style={styles.key} testID="global-quota-key">
@@ -142,7 +123,6 @@ const styles = StyleSheet.create((theme) => ({
   muted: { color: theme.colors.foregroundExtraMuted, fontSize: theme.fontSize.sm - 1 },
   stale: { color: theme.colors.statusWarning },
   keyToggle: { flexDirection: "row", alignItems: "center", gap: 2 },
-  link: { color: theme.colors.accentText, fontSize: theme.fontSize.sm - 1 },
   keyOpen: { color: theme.colors.foregroundMuted },
   key: { flexDirection: "row", flexWrap: "wrap", columnGap: theme.spacing[3], rowGap: 6 },
   keyEntry: { flexDirection: "row", alignItems: "center", gap: 6, width: "45%" },

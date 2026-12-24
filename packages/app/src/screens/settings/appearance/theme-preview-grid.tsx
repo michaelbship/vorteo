@@ -496,7 +496,8 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 44,
     paddingHorizontal: theme.spacing[2],
     borderRadius: theme.borderRadius.md,
-    borderColor: theme.colors.border,
+    // No hard outline on the standard themes; the chosen card keeps its accent ring and fill.
+    borderColor: theme.colors.controlBorder,
     justifyContent: "flex-start",
   },
   namedCardSelected: {

@@ -1,6 +1,6 @@
 ### Improvements
 
-- In Settings, Host Identity, Node exceptions and Auto-name threads replace Installation, Environment exceptions and Metadata generation; searching for the earlier names still finds them.
+- In Settings, Node exceptions and Auto-name threads replace Environment exceptions and Metadata generation; searching for the earlier names still finds them.
 
 ## Maintenance review
 
